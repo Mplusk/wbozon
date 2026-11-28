@@ -509,12 +509,20 @@ def _record_activation(state, name, record):
 def _timer_command(action):
     timer = _OUTPUTS[4][1]
     if action == 'enable':
-        args = ['--no-reload', 'enable', timer]
-    elif action == 'start':
-        args = ['--job-mode=fail', 'start', timer]
-    else:
+        # Install this timer's single WantedBy link directly. Enabling through
+        # the manager dirties its unit cache, including unrelated loaded units.
+        parent = Path('/etc/systemd/system/timers.target.wants')
+        _trusted_directory(parent)
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            os.symlink('../' + timer, timer, dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return
+    if action != 'start':
         raise ValueError('Invalid timer transition')
-    subprocess.run(['/usr/bin/systemctl', *args], stdin=subprocess.DEVNULL,
+    subprocess.run(['/usr/bin/systemctl', '--job-mode=fail', 'start', timer], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, check=True,
                    env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'})
 

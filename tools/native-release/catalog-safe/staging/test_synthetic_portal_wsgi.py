@@ -36,7 +36,9 @@ class WrapperTests(unittest.TestCase):
         path = Path(__file__).with_name('synthetic_portal_wsgi.py')
         spec = importlib.util.spec_from_file_location('test_synthetic_wsgi', path)
         self.wrapper = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {'synthetic_portal_seed': seed, 'portal': portal}):
+        coordinator = types.SimpleNamespace(run=lambda _atomic, clock: clock())
+        with patch.dict(sys.modules, {'synthetic_portal_seed': seed, 'portal': portal,
+                                     'content_factory_catalog_run': coordinator}):
             spec.loader.exec_module(self.wrapper)
         self.environ = {'PATH_INFO': '/__fixture__/catalog', 'REQUEST_METHOD': 'GET',
                         'QUERY_STRING': '', 'REMOTE_ADDR': '127.0.0.1',

@@ -41,8 +41,6 @@ def main():
             or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
             or os.environ.get('CATALOG_SYNTHETIC_STAGING') != '1'):
         raise RuntimeError('Requires an explicitly enabled disposable GitHub-hosted VM')
-    if datetime.now(ZoneInfo('Europe/Moscow')).hour < 3:
-        raise RuntimeError('Fixture requires actual time after 03:00 Moscow')
     print('STAGE synthetic preflight', flush=True)
     workspace = Path(os.environ.get('GITHUB_WORKSPACE', '')).resolve(strict=True)
     python = Path(os.environ.get('CATALOG_STAGING_PYTHON', ''))

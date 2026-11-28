@@ -5,12 +5,21 @@ import json
 import re
 import stat
 import sys
+from datetime import datetime
+from functools import partial
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from synthetic_portal_seed import seed_session, verify_existing
 
 # Check the marker before create_portal() can initialize any SQLite schema.
 verify_existing()
+# Exercise a due run at any CI start time. Only the eligibility clock in
+# this disposable worker changes. Lease duration and provider timeouts use real time.
+import content_factory_catalog_run
+def _due_time():
+    return datetime.now(ZoneInfo('Europe/Moscow')).replace(hour=12).timestamp()
+content_factory_catalog_run.run = partial(content_factory_catalog_run.run, clock=_due_time)
 from portal import create_portal
 application = create_portal()
 if application.catalog_atomic is None or application.model_catalog is None:
