@@ -11,12 +11,13 @@ import stat
 
 PATH = '/internal/content-factory/catalog/refresh'
 _HASH_PATH = '/etc/3dprinta-portal/model-catalog-token.sha256'
+_PARENTS = ('/etc', '/etc/3dprinta-portal')
 _AUTH = re.compile(r'Bearer ([A-Za-z0-9_-]{43})\Z')
 _HASH = re.compile(rb'[a-f0-9]{64}\Z')
 
 
 def _read_digest():
-    for path in ('/etc', '/etc/3dprinta-portal'):
+    for path in _PARENTS:
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError('Invalid credential directory')
