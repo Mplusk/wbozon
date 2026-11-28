@@ -4,7 +4,7 @@ name: Synthetic n8n catalog isolation
 on:
   push:
     branches: ['codex/model-catalog-nightly-20261128']
-    paths: ['content-factory-prototype/github-actions/**', 'content-factory-prototype/catalog-lease-prototype/**', '.github/workflows/n8n-catalog-isolation.yml']
+    paths: ['content-factory-prototype/github-actions/**', 'content-factory-prototype/catalog-lease-prototype/**', 'content-factory-prototype/catalog-fence-prototype/**', '.github/workflows/n8n-catalog-isolation.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,9 @@ jobs:
           persist-credentials: false
       - name: Test synthetic lease prototype
         working-directory: content-factory-prototype/catalog-lease-prototype
+        run: python3 -m unittest -v
+      - name: Test synthetic fence prototype including known failures
+        working-directory: content-factory-prototype/catalog-fence-prototype
         run: python3 -m unittest -v
   isolated-n8n:
     if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
