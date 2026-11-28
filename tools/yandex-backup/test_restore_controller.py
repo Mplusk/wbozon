@@ -113,6 +113,54 @@ class Fixture:
             return AESGCM(self.current).decrypt(blob[:12], blob[12:], b"ozon")
 
 
+@unittest.skipUnless(os.name == 'posix', 'Linux-style cgroup fixture required')
+class PreviousHostCompatibilityTests(unittest.TestCase):
+    """Exercise the restore barrier without the newly added Host method."""
+    class PreviousHost:
+        unit = 'cf-synthetic-portal.service'
+        def __init__(self):
+            self.state = {'ActiveState': 'inactive', 'MainPID': '0', 'ControlGroup': ''}
+            self.settled_count = 0
+        def settled(self): self.settled_count += 1
+        def props(self): return dict(self.state)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'cgroup.controllers').write_text('cpu memory')
+        self.tree = self.root / 'system.slice' / self.PreviousHost.unit
+        self.tree.mkdir(parents=True)
+        (self.tree / 'cgroup.procs').write_text('')
+        self.host = self.PreviousHost()
+        self.path_patch = patch.object(controller, 'Path', side_effect=lambda path: self.root if path == '/sys/fs/cgroup' else Path(path))
+        self.slice_patch = patch.object(controller, 'unit_properties', return_value={'Slice': 'system.slice'})
+        self.path_patch.start(); self.addCleanup(self.path_patch.stop)
+        self.slice_patch.start(); self.addCleanup(self.slice_patch.stop)
+
+    def test_previous_host_empty_tree_is_accepted(self):
+        self.assertFalse(hasattr(self.host, 'portal_quiescent'))
+        controller._portal_quiescent(self.host)
+        self.assertEqual(self.host.settled_count, 2)
+
+    def test_previous_host_live_descendant_fails_closed(self):
+        child = self.tree / 'worker'
+        child.mkdir()
+        (child / 'cgroup.procs').write_text('123\n')
+        with self.assertRaises(controller.ReleaseError): controller._portal_quiescent(self.host)
+
+    def test_previous_host_restarted_between_observations_fails_closed(self):
+        original = self.host.props
+        with patch.object(self.host, 'props', side_effect=[original(), {**original(), 'ActiveState': 'active'}]):
+            with self.assertRaises(controller.ReleaseError): controller._portal_quiescent(self.host)
+
+    def test_previous_host_wrong_slice_and_symlink_fail_closed(self):
+        with patch.object(controller, 'unit_properties', return_value={'Slice': 'unexpected.slice'}):
+            with self.assertRaises(controller.ReleaseError): controller._portal_quiescent(self.host)
+        (self.tree / 'bad').symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(controller.ReleaseError): controller._portal_quiescent(self.host)
+
+
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "getuid") and os.getuid() == 0,
                      "isolated Linux root fixture required")
 class ControllerTests(unittest.TestCase):

@@ -28,3 +28,9 @@ jobs:
           set -euo pipefail
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUN_SYNTHETIC_SYSTEMD_TESTS=1 \
             python3 -B -m unittest -v test_restore_portal_quiescence test_restore_systemd_synthetic
+      - name: Verify compatibility with the previous host controller
+        working-directory: tools/yandex-backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest -v test_restore_controller.PreviousHostCompatibilityTests

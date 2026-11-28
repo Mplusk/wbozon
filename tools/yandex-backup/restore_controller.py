@@ -12,9 +12,56 @@ import shutil
 import stat
 
 from native_release import secure, syncdir
-from release_host import ReleaseError, atomic_json
+from release_host import ReleaseError, atomic_json, unit_properties
 import restore_files
 import restore_prepare
+
+
+def _portal_quiescent(host):
+    """Check the cgroup with either the current or the prior installed Host.
+
+    The prior root controller has no portal_quiescent method. Keeping this
+    compatibility path lets the restore fix fail closed with either version;
+    this alone does not authorize or perform a controller upgrade.
+    """
+    current = getattr(host, 'portal_quiescent', None)
+    if callable(current):
+        return current()
+    expected = '/system.slice/' + host.unit
+    root = Path('/sys/fs/cgroup')
+    if not (root / 'cgroup.controllers').is_file():
+        raise ReleaseError('cgroup v2 unavailable')
+    if unit_properties(host.unit, ['Slice']).get('Slice') != 'system.slice':
+        raise ReleaseError('unexpected portal slice')
+    host.settled()
+    before = host.props()
+    if (before.get('ActiveState') != 'inactive' or before.get('MainPID') != '0'
+            or before.get('ControlGroup') not in ('', expected)):
+        raise ReleaseError('portal is not quiescent')
+    tree = root / 'system.slice' / host.unit
+    try:
+        st = tree.lstat()
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            raise ReleaseError('invalid portal cgroup')
+        def inspect(directory):
+            if (directory / 'cgroup.procs').read_text().split():
+                raise ReleaseError('portal cgroup still has processes')
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        raise ReleaseError('invalid portal cgroup child')
+                    if entry.is_dir(follow_symlinks=False):
+                        inspect(directory / entry.name)
+        try:
+            inspect(tree)
+        except OSError as exc:
+            raise ReleaseError('portal cgroup unreadable') from exc
+    host.settled()
+    if host.props() != before:
+        raise ReleaseError('portal changed during quiescence inspection')
 
 
 def _snapshot_dir(host, journal):
@@ -120,7 +167,7 @@ def activate(txn, files, work, current_key):
             host.stop()
             if host.props()["MainPID"] != "0":
                 raise ReleaseError("portal did not stop")
-            host.portal_quiescent()
+            _portal_quiescent(host)
             data = Path(host.cfg["databases"][0]).parent.resolve(strict=True)
             if Path(host.cfg["databases"][1]).parent.resolve(strict=True) != data:
                 raise ReleaseError("unexpected data directory")
@@ -187,7 +234,7 @@ def recover(txn, journal):
         host.stop()
         if host.props()["MainPID"] != "0":
             raise ReleaseError("portal still running during restore recovery")
-        host.portal_quiescent()
+        _portal_quiescent(host)
         if not committed and state == "modifying":
             before = _snapshot_dir(host, journal)
             restore_files._validate_records(before, journal.get("records"))
