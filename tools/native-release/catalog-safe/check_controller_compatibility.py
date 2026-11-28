@@ -85,6 +85,10 @@ def check_restore():
     path = 'tools/yandex-backup/restore_controller.py'
     before = ast.parse(predecessor(path))
     after = ast.parse((ROOT / path).read_text(encoding='utf-8'))
+    for name in ('activate', 'recover'):
+        function = next(node for node in after.body if isinstance(node, ast.FunctionDef) and node.name == name)
+        if sum(isinstance(node, ast.Expr) and dump(node) == _CALL for node in ast.walk(function)) != 1:
+            raise ValueError('Restore barrier must be called once in each restore path')
     old_normalizer, new_normalizer = ComparableRestore(), ComparableRestore()
     old = old_normalizer.visit(copy.deepcopy(before))
     new = new_normalizer.visit(copy.deepcopy(after))
@@ -100,7 +104,8 @@ def check_restore():
     fallback = next(node for node in after.body if isinstance(node, ast.FunctionDef) and node.name == '_portal_quiescent')
     expected_dispatch = ast.parse('current = getattr(host, "portal_quiescent", None)\n'
                                   'if callable(current):\n    return current()').body
-    if (len(fallback.args.args) != 1 or fallback.args.args[0].arg != 'host' or
+    expected_args = ast.parse('def f(host):\n    pass').body[0].args
+    if (dump(fallback.args) != dump(expected_args) or fallback.decorator_list or fallback.returns is not None or
             dump(ast.Module(body=fallback.body[1:3], type_ignores=[])) !=
             dump(ast.Module(body=expected_dispatch, type_ignores=[]))):
         raise ValueError('Unexpected previous-host compatibility dispatch')

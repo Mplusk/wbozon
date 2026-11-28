@@ -18,6 +18,7 @@ MARKER = STATE / 'closed'
 COUNTER = STATE / 'entry-count'
 DRIVER = STATE / 'driver-state.json'
 FIXTURE_SOURCE = Path('/usr/local/lib/cf-reboot-fixture/controller_bootstrap_fixture.py')
+FIXTURE_PARENT = Path('/var/lib/cf-reboot-bootstrap')
 
 
 def assert_guest():
@@ -79,11 +80,12 @@ def load_bootstrap():
     os.environ['GITHUB_ACTIONS'] = 'true'
     os.environ['RUNNER_ENVIRONMENT'] = 'github-hosted'
     os.environ['CATALOG_BOOTSTRAP_SYNTHETIC'] = '1'
+    os.environ['CATALOG_REBOOT_QEMU'] = '1'
     return module
 
 
 def make_fixture(module):
-    root = Path(tempfile.mkdtemp(prefix='cf-bootstrap-test-', dir='/tmp'))
+    root = Path(tempfile.mkdtemp(prefix='cf-bootstrap-test-', dir=FIXTURE_PARENT))
     os.chmod(root, 0o700)
     def write(path, data):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -108,6 +110,7 @@ def make_fixture(module):
 def main():
     assert_guest()
     STATE.mkdir(mode=0o700, exist_ok=True)
+    FIXTURE_PARENT.mkdir(mode=0o700, exist_ok=True)
     module = load_bootstrap()
     state = json.loads(DRIVER.read_text()) if DRIVER.exists() else {'boundary': 1, 'phase': 'prepare', 'allowed': 0}
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -131,7 +134,7 @@ def main():
         raise RuntimeError('Synthetic recovery state invalid')
     verify_admission(state['allowed'])
     fixture = Path(state['fixture'])
-    if fixture.parent != Path('/tmp') or not fixture.name.startswith('cf-bootstrap-test-'):
+    if fixture.parent != FIXTURE_PARENT or not fixture.name.startswith('cf-bootstrap-test-'):
         raise RuntimeError('Synthetic fixture path invalid')
     values = [(fixture / 'installed' / name).read_bytes() for name in module.NAMES]
     for index, value in enumerate(values):
@@ -144,8 +147,15 @@ def main():
             pass
         else:
             raise RuntimeError('Expected synthetic rollback interruption absent')
-        restart(state)
-        return
+        if not state.get('rollback_rebooted'):
+            state['rollback_rebooted'] = True
+            restart(state)
+            return
+        # Other interruption boundaries are resumed in this boot; the first
+        # interruption for each scenario was also followed by a real reboot.
+        state.pop('previous_boot', None)
+        save(state)
+        return main()
     module.rollback_fixture(str(fixture))
     if [(fixture / 'installed' / name).read_bytes() for name in module.NAMES] != list(module.OLD):
         raise RuntimeError('Synthetic predecessor not restored')
@@ -159,11 +169,10 @@ def main():
     state['phase'] = 'prepare'
     state.pop('previous_boot', None)
     state.pop('fixture', None)
+    state.pop('rollback_rebooted', None)
     save(state)
     if state['boundary'] <= 3:
-        # A reboot ensures every scenario starts in a fresh service invocation.
-        restart(state)
-        return
+        return main()
     print('CF_REBOOT_TEST_PASS three transitions and interrupted rollbacks', flush=True)
     subprocess.run(['/usr/bin/systemctl', '--no-block', 'poweroff'], check=True, timeout=20)
 

@@ -19,6 +19,20 @@ OLD_HASH = tuple(hashlib.sha256(x).digest() for x in OLD)
 NEW_HASH = tuple(hashlib.sha256(x).digest() for x in NEW)
 JOURNAL = 'controller-bootstrap.journal'
 
+def _fixture_parent(path):
+    """Select only a disposable test root, never production controller paths."""
+    if re.fullmatch(r'/tmp/cf-bootstrap-test-[A-Za-z0-9_-]{6,80}', path):
+        return '/tmp'
+    if (os.environ.get('CATALOG_REBOOT_QEMU') == '1' and
+            re.fullmatch(r'/var/lib/cf-reboot-bootstrap/cf-bootstrap-test-[A-Za-z0-9_-]{6,80}', path)):
+        from pathlib import Path
+        if (Path('/sys/class/dmi/id/product_uuid').read_text().strip().lower() ==
+                'cfe2026b-11aa-4c19-9ddd-001122334455' and
+                Path('/etc/cf-reboot-fixture-only').read_text() == 'disposable-qemu-only\n'):
+            return '/var/lib/cf-reboot-bootstrap'
+    raise ValueError('synthetic-only fixture path')
+
+
 def _dir(parent, name):
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
     s = os.fstat(fd)
@@ -67,12 +81,14 @@ def _write(parent, name, data):
 def install_fixture(path, fail_after=None):
     if (os.geteuid() != 0 or os.environ.get('GITHUB_ACTIONS') != 'true' or
         os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or
-        os.environ.get('CATALOG_BOOTSTRAP_SYNTHETIC') != '1' or
-        not re.fullmatch(r'/tmp/cf-bootstrap-test-[A-Za-z0-9_-]{6,80}', path)):
+        os.environ.get('CATALOG_BOOTSTRAP_SYNTHETIC') != '1'):
         raise ValueError('synthetic-only guard')
     with ExitStack() as stack:
-        tmp = os.open('/tmp', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        parent = _fixture_parent(path)
+        tmp = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         stack.callback(os.close, tmp)
+        if parent != '/tmp' and (os.fstat(tmp).st_uid != 0 or stat.S_IMODE(os.fstat(tmp).st_mode) != 0o700):
+            raise ValueError('untrusted synthetic parent')
         root = _dir(tmp, path.rsplit('/', 1)[1]); stack.callback(os.close, root)
         marker, _ = _read(root, '.synthetic-controller-root')
         if marker != MARKER or stat.S_IMODE(os.fstat(root).st_mode) != 0o700:
@@ -132,12 +148,14 @@ def rollback_fixture(path, fail_after=None):
     """
     if (os.geteuid() != 0 or os.environ.get('GITHUB_ACTIONS') != 'true' or
         os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or
-        os.environ.get('CATALOG_BOOTSTRAP_SYNTHETIC') != '1' or
-        not re.fullmatch(r'/tmp/cf-bootstrap-test-[A-Za-z0-9_-]{6,80}', path)):
+        os.environ.get('CATALOG_BOOTSTRAP_SYNTHETIC') != '1'):
         raise ValueError('synthetic-only guard')
     with ExitStack() as stack:
-        tmp = os.open('/tmp', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        parent = _fixture_parent(path)
+        tmp = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         stack.callback(os.close, tmp)
+        if parent != '/tmp' and (os.fstat(tmp).st_uid != 0 or stat.S_IMODE(os.fstat(tmp).st_mode) != 0o700):
+            raise ValueError('untrusted synthetic parent')
         root = _dir(tmp, path.rsplit('/', 1)[1]); stack.callback(os.close, root)
         if (_read(root, '.synthetic-controller-root')[0] != MARKER or
                 stat.S_IMODE(os.fstat(root).st_mode) != 0o700):

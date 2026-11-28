@@ -11,7 +11,6 @@ BOOTSTRAP = HERE.parent / 'controller_bootstrap_fixture.py'
 DRIVER_UNIT = '''[Unit]
 Description=Disposable synthetic reboot fixture
 After=local-fs.target
-RequiresMountsFor=/tmp
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I -B /usr/local/lib/cf-reboot-fixture/reboot_vm_guest.py
@@ -32,11 +31,9 @@ ExecStart=/usr/bin/python3 -I -B /usr/local/lib/cf-reboot-fixture/reboot_vm_gues
 
 SETUP = '''#!/bin/sh
 set -eu
-mkdir -m 0700 /var/lib/cf-reboot-fixture-tmp
-mount --bind /var/lib/cf-reboot-fixture-tmp /tmp
-printf '%s\\n' '/var/lib/cf-reboot-fixture-tmp /tmp none bind 0 0' >> /etc/fstab
 systemctl daemon-reload
 systemctl enable cf-reboot-driver.service
+systemctl mask systemd-networkd-wait-online.service cloud-init-local.service cloud-init.service cloud-config.service cloud-final.service
 systemctl start --no-block cf-reboot-driver.service
 '''
 

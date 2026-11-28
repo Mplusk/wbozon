@@ -123,7 +123,7 @@ jobs:
             sudo tee /var/lib/cf-admission-bootstrap-source/controller_bootstrap_fixture.py >/dev/null
           sudo chmod 0600 /var/lib/cf-admission-bootstrap-source/controller_bootstrap_fixture.py
           test "$(sudo stat -c '%u %a %h' /var/lib/cf-admission-bootstrap-source/controller_bootstrap_fixture.py)" = '0 600 1'
-          test "$(sudo sha256sum /var/lib/cf-admission-bootstrap-source/controller_bootstrap_fixture.py | cut -d' ' -f1)" = '2487180849446fc1463a3175b78c35f9646084dee7a9c613b691945c33ff42b9'
+          test "$(sudo sha256sum /var/lib/cf-admission-bootstrap-source/controller_bootstrap_fixture.py | cut -d' ' -f1)" = 'ac86e4b361308e53031c192f78da8c6d03c9e1eee84912cd41b1bf13552cb799'
           git show "$GITHUB_SHA:tools/native-release/catalog-safe/staging/run_admission_closure_fixture.py" |
             sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 \
               GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_ADMISSION_SYNTHETIC=1 CATALOG_BOOTSTRAP_INTEGRATION=1 \

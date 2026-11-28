@@ -193,7 +193,7 @@ def main():
                     not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or
                     stat.S_IMODE(st.st_mode) != 0o600 or
                     hashlib.sha256(source.read_bytes()).hexdigest() !=
-                    '2487180849446fc1463a3175b78c35f9646084dee7a9c613b691945c33ff42b9'):
+                    'ac86e4b361308e53031c192f78da8c6d03c9e1eee84912cd41b1bf13552cb799'):
                 raise RuntimeError('synthetic bootstrap source unavailable')
             spec = importlib.util.spec_from_file_location('synthetic_controller_bootstrap', source)
             if spec is None or spec.loader is None: raise RuntimeError('synthetic bootstrap unavailable')
