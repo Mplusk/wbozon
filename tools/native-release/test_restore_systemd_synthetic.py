@@ -1,6 +1,7 @@
 """Optional destructive-to-fixture systemd test, only on disposable CI VMs."""
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -8,6 +9,8 @@ import uuid
 from pathlib import Path
 
 import release_host
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'yandex-backup'))
+import restore_controller
 
 
 @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0
@@ -23,6 +26,15 @@ class SyntheticSystemdRestoreTests(unittest.TestCase):
         safe_to_cleanup = False
         host = release_host.Host.__new__(release_host.Host)
         host.unit = unit
+        # The installed predecessor exposes these same methods but has no
+        # portal_quiescent method. Exercise the compatibility path using real
+        # systemd and the predecessor's unmodified stop/props/settled behavior.
+        class PreviousHost:
+            stop = release_host.Host.stop
+            props = release_host.Host.props
+            settled = release_host.Host.settled
+        previous = PreviousHost()
+        previous.unit = unit
         unit_path = Path('/run/systemd/system') / unit
         description = 'synthetic-restore-fixture-' + unit
         try:
@@ -52,10 +64,14 @@ class SyntheticSystemdRestoreTests(unittest.TestCase):
                     time.sleep(.1)
                 else:
                     self.fail('synthetic service did not enter pending auto-restart')
+                with self.assertRaises(release_host.ReleaseError):
+                    restore_controller._portal_quiescent(previous)
                 host.stop()
                 host.portal_quiescent()
+                restore_controller._portal_quiescent(previous)
                 time.sleep(12)
                 host.portal_quiescent()
+                restore_controller._portal_quiescent(previous)
                 self.assertEqual(marker.read_text(), 'x', 'pending restart was not cancelled')
             finally:
                 if started:
