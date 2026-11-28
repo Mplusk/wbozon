@@ -85,6 +85,48 @@ class AtomicTests(unittest.TestCase):
         self.assertIsNone(self.make_service('b' * 32).read('openai'))
         with self.assertRaises(RuntimeError): self.service.read('openai')
 
+    def test_restart_allows_cooldown_limited_recovery_after_success(self):
+        first = self.service.claim('openai', '2026-11-28')
+        self.assertTrue(self.service.finish(first, ['gpt-first']))
+        for epoch, model in (('b' * 32, 'gpt-second'), ('c' * 32, 'gpt-third')):
+            self.active = epoch
+            fresh = self.make_service(epoch)
+            self.assertIsNone(fresh.read('openai'))
+            self.assertIsNone(fresh.attempt('openai'))
+            self.assertIsNone(fresh.claim('openai', '2026-11-28'))
+            self.now += 3600
+            claim = fresh.claim('openai', '2026-11-28')
+            self.assertIsNotNone(claim)
+            self.assertTrue(fresh.finish(claim, [model]))
+        self.active = 'd' * 32
+        fresh = self.make_service(self.active)
+        self.now += 3600
+        self.assertIsNone(fresh.claim('openai', '2026-11-28'))
+        self.assertIsNone(fresh.read('openai'))
+
+    def test_restart_preserves_last_failure_status(self):
+        first = self.service.claim('openai', '2026-11-28')
+        self.assertTrue(self.service.fail(first))
+        self.active = 'b' * 32
+        fresh = self.make_service(self.active)
+        self.assertEqual(fresh.attempt('openai'), {'attempted_at': first.started, 'outcome': 'unavailable'})
+        self.assertIsNone(fresh.claim('openai', '2026-11-28'))
+        self.now += 3600
+        self.assertIsNotNone(fresh.claim('openai', '2026-11-28'))
+
+    def test_restored_snapshot_preserves_exhausted_quota_after_restart(self):
+        for _ in range(3):
+            claim = self.service.claim('openai', '2026-11-28')
+            self.assertTrue(self.service.fail(claim))
+            self.now += 3600
+        with open(self.path, 'rb') as f: old_vault = f.read()
+        self.vault.save(self.slot, 'synthetic-other-key')
+        with open(self.path, 'wb') as f: f.write(old_vault)
+        self.active = 'b' * 32
+        fresh = self.make_service(self.active)
+        self.assertIsNone(fresh.claim('openai', '2026-11-28'))
+        self.assertEqual(fresh.attempt('openai')['outcome'], 'unavailable')
+
     def test_timeout_and_clock_rollback_reject_late_finish(self):
         claim = self.service.claim('openai', '2026-11-28')
         self.now = 999

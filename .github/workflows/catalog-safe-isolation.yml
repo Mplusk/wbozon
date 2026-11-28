@@ -12,6 +12,7 @@ on:
       - 'services/email-auth/portal.py'
       - 'services/email-auth/requirements.txt'
       - 'services/email-auth/Dockerfile'
+      - 'services/email-auth/.dockerignore'
       - 'tools/native-release/catalog-safe/**'
       - 'tools/native-release/release_host.py'
       - 'tools/native-release/test_catalog_restore_integration.py'

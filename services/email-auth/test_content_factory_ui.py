@@ -121,6 +121,13 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertIn('<option value="models/veo-test"></option>', page)
         self.assertIn('предварительно отобраны по названию', page)
 
+    def test_large_openai_catalog_does_not_hide_gemini(self):
+        catalog = {'openai': {'status':'ready', 'updated_at':0,
+                              'ids':['gpt-model-' + str(n) for n in range(1000)]},
+                   'gemini': {'status':'ready', 'updated_at':0, 'ids':['models/gemini-text']}}
+        page = content_factory_ui.render({'model_catalog':catalog}, csrf='token')
+        self.assertIn('<option value="models/gemini-text"></option>', page)
+
     def test_only_verified_or_partial_published_config_is_rendered(self):
         config = {"status": "partial", "generation_time": "10:00", "timezone": "Europe/Moscow",
                   "poll_cron": "*/5 * * * *",

@@ -129,7 +129,7 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                 if isinstance(provider_catalog.get('ids'), list):
                     ids.extend(provider_catalog['ids'][:1000])
             candidates = ([active_value] if isinstance(active_value, str) and active_value.strip() else [])
-            candidates += [item for item in ids[:1000] if isinstance(item, str)
+            candidates += [item for item in ids[:2000] if isinstance(item, str)
                            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}', item)
                            and _likely_model_for_field(item,current)
                            and not any(part.lower().startswith(('sk-', 'aiza')) for part in item.split('/'))]
@@ -169,6 +169,8 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
             models_body += ('<details class="details"><summary>Подключить обновление списка моделей</summary>'
                             '<p>Введите API-ключи для получения списка моделей. Ключи сохраняются в защищённом хранилище кабинета; '
                             'они не подключают модели к сценарию n8n. Обновление выполняется отдельно для каждого поставщика. '
+                            'Обновление выполняется после 03:00 по Москве; при ошибке предусмотрено до трёх попыток в день '
+                            'с интервалом не менее часа. Состояние таймера здесь пока не проверяется. '
                             'После перезапуска службы подсказки могут быть недоступны до следующего обновления.</p>')
             for provider, label in (('openai', 'OpenAI'), ('gemini', 'Google Gemini')):
                 models_body += ('<form class="save-form" method="post" action="/settings/content-factory/catalog/key" autocomplete="off">'

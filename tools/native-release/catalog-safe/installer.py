@@ -18,12 +18,12 @@ _ROOT_NAME = re.compile(r'cf-catalog-install-test-[A-Za-z0-9_-]{6,80}\Z')
 _STAGE = '.cf-catalog-stage-'
 _TEMPLATES = {
     'trigger.py': '0ac00c18fda4e00bcaa25f332185375327cabc9e23ec4c995b2955f0fe4eb348',
-    '3dprinta-model-catalog-refresh.service': 'a13b116b94958a477df127fc713aa74c25db0d8a390d0f0af731cb4611f75ebc',
-    '3dprinta-model-catalog-refresh.timer': 'b1b3f12f4fd1b3b124f476a2e959669c2c7818ada4df1e1a80410f2a97134a7f',
+    '3dprinta-model-catalog-refresh.service': 'b8211251620acc46d3d8d1468d363ef3cbecef6061e8452e3908476451a73cd7',
+    '3dprinta-model-catalog-refresh.timer': '2edee21cb48a9d4be557adc6d741f7d347f8e2f8146d52e73677248c87a7626f',
 }
 _TARGETS = (
-    ('etc/3dprinta-portal', 'model-catalog-token', 0o600, 'token'),
-    ('etc/3dprinta-portal', 'model-catalog-token.sha256', 0o644, 'digest'),
+    ('etc/3dprinta-model-catalog', 'token', 0o600, 'token'),
+    ('etc/3dprinta-model-catalog', 'token.sha256', 0o644, 'digest'),
     ('usr/local/libexec', '3dprinta-model-catalog-trigger.py', 0o644, 'trigger.py'),
     ('etc/systemd/system', '3dprinta-model-catalog-refresh.service', 0o644, '3dprinta-model-catalog-refresh.service'),
     ('etc/systemd/system', '3dprinta-model-catalog-refresh.timer', 0o644, '3dprinta-model-catalog-refresh.timer'),

@@ -15,7 +15,7 @@ the companion digest file, and never emits either value. It verifies the exact
 template SHA-256 values embedded in source.
 
 The five target paths are fixed relative to the fixture root: the two files in
-`etc/3dprinta-portal`, the Python trigger in `usr/local/libexec`, and the service
+`etc/3dprinta-model-catalog`, the Python trigger in `usr/local/libexec`, and the service
 and timer in `etc/systemd/system`. Files are created via a private O_EXCL staged
 inode, fsynced, linked into place without overwriting, and the directory is
 fsynced. A partial run or staged leftover prevents another run; it is never

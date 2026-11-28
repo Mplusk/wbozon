@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -26,7 +27,7 @@ class InstallerTests(unittest.TestCase):
         os.chmod(self.root, 0o700)
         marker = self.root / '.synthetic-catalog-root'
         marker.write_bytes(installer._MARKER); os.chmod(marker, 0o600)
-        for name in ('etc/3dprinta-portal', 'usr/local/libexec', 'etc/systemd/system'):
+        for name in ('etc/3dprinta-model-catalog', 'usr/local/libexec', 'etc/systemd/system'):
             (self.root / name).mkdir(parents=True, exist_ok=True, mode=0o755)
 
     def path(self, index):
@@ -62,6 +63,22 @@ class InstallerTests(unittest.TestCase):
             os.chmod(self.path(1), 0o666)
             self.assertFalse(endpoint.authenticate(environ))
 
+    @unittest.skipUnless(shutil.which('setpriv'), 'setpriv required for distinct-UID check')
+    def test_other_uid_can_read_digest_but_not_token(self):
+        installer.install_fixture(str(self.root))
+        # Synthetic directory only: allow traversal so a different UID can
+        # validate the intended 0644 digest and 0600 secret permissions.
+        os.chmod(self.root, 0o755)
+        command = ('from pathlib import Path\n'
+                   'digest=Path(' + repr(str(self.path(1))) + ')\n'
+                   'token=Path(' + repr(str(self.path(0))) + ')\n'
+                   'assert len(digest.read_bytes()) == 64\n'
+                   'try:\n token.read_bytes()\nexcept PermissionError:\n pass\n'
+                   'else:\n raise SystemExit(1)\n')
+        result = subprocess.run([shutil.which('setpriv'), '--reuid=65534', '--regid=65534', '--clear-groups',
+                                 sys.executable, '-I', '-B', '-c', command], capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
+
     def test_interrupted_publish_is_not_silently_retried(self):
         publish = installer._publish
         calls = []
@@ -96,7 +113,7 @@ class InstallerTests(unittest.TestCase):
         marker.unlink(); marker.symlink_to('/dev/null')
         with self.assertRaises(OSError): installer.install_fixture(str(self.root))
         marker.unlink(); marker.write_bytes(installer._MARKER); os.chmod(marker, 0o600)
-        target = self.root / 'etc/3dprinta-portal'
+        target = self.root / 'etc/3dprinta-model-catalog'
         target.rmdir(); target.symlink_to('/etc')
         with self.assertRaises(OSError): installer.install_fixture(str(self.root))
 

@@ -10,8 +10,8 @@ import re
 import stat
 
 PATH = '/internal/content-factory/catalog/refresh'
-_HASH_PATH = '/etc/3dprinta-portal/model-catalog-token.sha256'
-_PARENTS = ('/etc', '/etc/3dprinta-portal')
+_HASH_PATH = '/etc/3dprinta-model-catalog/token.sha256'
+_PARENTS = ('/etc', '/etc/3dprinta-model-catalog')
 _AUTH = re.compile(r'Bearer ([A-Za-z0-9_-]{43})\Z')
 _HASH = re.compile(rb'[a-f0-9]{64}\Z')
 

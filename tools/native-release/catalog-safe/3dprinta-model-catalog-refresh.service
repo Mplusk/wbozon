@@ -5,7 +5,7 @@ After=3dprinta-portal.service
 [Service]
 Type=oneshot
 DynamicUser=yes
-LoadCredential=cf-catalog-token:/etc/3dprinta-portal/model-catalog-token
+LoadCredential=cf-catalog-token:/etc/3dprinta-model-catalog/token
 ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/3dprinta-model-catalog-trigger.py
 TimeoutStartSec=40s
 NoNewPrivileges=yes

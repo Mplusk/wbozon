@@ -139,8 +139,14 @@ class AtomicCatalog:
             state = {**state, 'version': version, 'lease': None, 'cache': None, 'last_attempt': None}
         if state.get('epoch') != self.epoch:
             # Restart/restore invalidates old data; retain retry accounting so
-            # restarting cannot defeat the daily and cooldown bounds.
-            state = {**state, 'epoch': self.epoch, 'lease': None, 'cache': None}
+            # restarting cannot defeat the daily and cooldown bounds. A prior
+            # success must not prevent a bounded refresh of the now-hidden cache;
+            # retain failures so the last error is not concealed by a restart.
+            last_attempt = state['last_attempt']
+            if last_attempt is not None and last_attempt['outcome'] == 'refreshed':
+                last_attempt = None
+            state = {**state, 'epoch': self.epoch, 'lease': None, 'cache': None,
+                     'last_attempt': last_attempt}
         return version, key, state
 
     def _save(self, db, provider, state):
