@@ -47,8 +47,27 @@ synthetic keys and a synthetic, deliberately short-lived session. The real
 `restore_controller.recover`, `restore_files.snapshot/rollback`, systemd stop
 and portal cgroup-empty check are exercised, but the Transaction/Host facade,
 gate lock and nft admission barrier are synthetic stubs. The harness does not
-prove production release provenance, real restore admission, real provider
-behavior or an in-flight-helper/controller combination. Unit and network
+prove production release provenance, real restore admission or real provider
+behavior. A synthetic stalled HTTPS request is started immediately before
+`recover`; the fixture observes a live helper pidfd and waits for the helper
+and HTTP client to finish before the actual stop and rollback. It exercises
+natural timeout/drain only, not nft admission or forced-kill/D-state behavior.
+Unit and network
 cleanup is fail-closed; state, synthetic credentials and other fixture files
 are deliberately left for disposal of the disposable runner. Do not run it on
 the production server or on any persistent/shared host.
+
+The synthetic 401/429 cases intentionally make the TLS mock echo synthetic
+provider keys; the fixture checks the actual page, systemd journal, raw vault
+and decrypted catalogue state without printing them. It adjusts encrypted
+synthetic retry timestamps while the portal is stopped to avoid an hour wait;
+therefore these cases do not verify production quota timing. Mock event labels
+show that the mock handler selected each intended error and reached the send
+path; they do not prove delivery of its response. The fixture has not been run.
+The nonzero trigger-unit result does not prove a particular HTTP status. The
+canary search covers only this fixture's actual page, portal/trigger journals,
+raw main SQLite and decrypted catalogue-state slots; it is not a guarantee
+about every possible output, log, sidecar or encoded form. The fixture refuses
+all systemd drop-ins, including standard type-wide drop-ins such as
+`service.d/10-timeout-abort.conf`. On a runner with any such drop-in, it fails
+before starting units rather than assuming that file is safe.

@@ -10,6 +10,8 @@ import json
 import contextlib
 import os
 import re
+import select
+import select
 import shutil
 import signal
 import sqlite3
@@ -469,6 +471,23 @@ def main():
         with sqlite3.connect(str(vault)) as db:
             db.execute('INSERT OR REPLACE INTO vault(provider,blob) VALUES(?,?)',
                        ('cf_synthetic_after_snapshot', b'fixture-only'))
+            # Fixture-only accounting adjustment: let one OpenAI request start
+            # immediately and suppress the Gemini request during this phase.
+            # Production quota/cooldown behavior is tested independently.
+            now = int(time.time())
+            for provider in ('openai', 'gemini'):
+                slot = 'content_factory_catalog_atomic_' + provider
+                row = db.execute('SELECT blob FROM vault WHERE provider=?', (slot,)).fetchone()
+                if row is None: raise RuntimeError('Synthetic accounting unavailable')
+                blob = bytes(row[0])
+                state = json.loads(AESGCM(vault_key).decrypt(blob[:12], blob[12:], slot.encode('ascii')))
+                last = now - 7200 if provider == 'openai' else now
+                state.update(lease=None, attempt_count=1, last_started=last,
+                             last_attempt={'attempted_at': last, 'outcome': 'unavailable'})
+                nonce = os.urandom(12)
+                encrypted = nonce + AESGCM(vault_key).encrypt(
+                    nonce, json.dumps(state, separators=(',', ':')).encode(), slot.encode('ascii'))
+                db.execute('UPDATE vault SET blob=? WHERE provider=?', (encrypted, slot))
         with sqlite3.connect(vault.as_uri() + '?mode=ro', uri=True) as db:
             marker_row = db.execute('SELECT blob FROM vault WHERE provider=?', ('cf_synthetic_after_snapshot',)).fetchone()
             if marker_row is None or bytes(marker_row[0]) != b'fixture-only':
@@ -484,6 +503,10 @@ def main():
         stopped_before_rollback = [False]
         rollback_called = [False]
         completed = [False]
+        helper_poller = [None]
+        trigger_request = [None]
+        in_flight_observed = [False]
+        helper_exited_before_stop = [False]
 
         class FixtureGuard:
             def verify(self, *_args): pass
@@ -526,8 +549,22 @@ def main():
             def gate_lock(self, **_kwargs): return contextlib.nullcontext(FixtureGuard())
             def drain(self, name, _mark, **_kwargs):
                 pid, epoch, group = self.host.process(name)
-                if not host.workers_idle(pid, group): raise RuntimeError('Synthetic portal workers are not idle')
-                return pid, epoch, group
+                poller = helper_poller[0]
+                if poller is None or poller.poll(0) or trigger_request[0] is None:
+                    raise RuntimeError('Synthetic helper was not in flight at recovery start')
+                in_flight_observed[0] = True
+                deadline = time.monotonic() + 22
+                while time.monotonic() < deadline:
+                    if (poller.poll(0) and trigger_request[0].poll() is not None
+                            and host.workers_idle(pid, group)):
+                        if trigger_request[0].returncode == 0:
+                            raise RuntimeError('Hanging synthetic provider reported success')
+                        if self.host.process(name) != (pid, epoch, group):
+                            raise RuntimeError('Synthetic portal changed during drain')
+                        helper_exited_before_stop[0] = True
+                        return pid, epoch, group
+                    time.sleep(.1)
+                raise RuntimeError('Synthetic in-flight helper failed to drain')
             def start(self, _journal, _name, _guard):
                 command(['/usr/bin/systemctl', 'start', portal_unit])
             def complete(self, _journal, _name, _sha):
@@ -539,14 +576,59 @@ def main():
                    'old_sha': 'synthetic-sha', 'new_sha': 'synthetic-sha', 'restore': 1,
                    'restore_state': 'modifying', 'phase': 'restoring', 'records': records}
         atomic_json(txn.pending, journal)
+        # Start an actual portal helper against a deliberately stalled local
+        # synthetic HTTPS provider immediately before controller recovery.
+        # The fixture Txn.drain waits for the real helper/HTTP request to finish;
+        # production nft/gate admission remains intentionally stubbed.
+        (tls / 'mode').write_text('hang', encoding='ascii')
+        hang_started = tls / 'hang-start'
+        if hang_started.exists(): raise RuntimeError('Unexpected prior synthetic hang')
+        trigger_started = time.monotonic()
+        trigger_request[0] = subprocess.Popen(['/usr/bin/systemctl', 'start', trigger_unit],
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.DEVNULL, close_fds=True,
+                                              env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+        while not hang_started.is_file():
+            if trigger_request[0].poll() is not None or time.monotonic() - trigger_started >= 7:
+                raise RuntimeError('Synthetic hanging provider did not start')
+            time.sleep(.05)
+        pids = {int(value) for value in group.read_text(encoding='ascii').split()}
+        helpers = []
+        for pid in pids:
+            proc = Path('/proc') / str(pid)
+            args = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            if len(args) == 5 and args[3] == os.fsencode(service / 'content_factory_catalog_helper.py'):
+                fields = (proc / 'stat').read_text(encoding='ascii').rsplit(')', 1)[1].split()
+                parent = int(fields[1])
+                if (parent not in pids or args[4] != str(parent).encode('ascii')
+                        or (proc / 'cgroup').read_text(encoding='ascii').strip() != '0::/system.slice/' + portal_unit
+                        or os.stat(proc / 'ns/net').st_ino != net_inode):
+                    raise RuntimeError('Synthetic helper identity mismatch')
+                helpers.append(pid)
+        if len(helpers) != 1 or time.monotonic() - trigger_started >= 8:
+            raise RuntimeError('Synthetic in-flight helper unavailable')
+        helper_fd = os.pidfd_open(helpers[0], 0)
+        poller = select.poll(); poller.register(helper_fd, select.POLLIN)
+        if poller.poll(0):
+            os.close(helper_fd)
+            raise RuntimeError('Synthetic helper already exited')
+        helper_poller[0] = poller
         real_rollback = restore_files.rollback
         def checked_rollback(*args, **kwargs):
-            if not stopped_before_rollback[0]: raise RuntimeError('Rollback started before real stop')
+            if (not in_flight_observed[0] or not helper_exited_before_stop[0]
+                    or not poller.poll(0) or not stopped_before_rollback[0]):
+                raise RuntimeError('Rollback started before helper drained and portal stopped')
             host.portal_quiescent()
             rollback_called[0] = True
             return real_rollback(*args, **kwargs)
-        with patch.object(restore_files, 'rollback', side_effect=checked_rollback):
-            restore_controller.recover(txn, journal)
+        try:
+            with patch.object(restore_files, 'rollback', side_effect=checked_rollback):
+                restore_controller.recover(txn, journal)
+        finally:
+            os.close(helper_fd)
+            if trigger_request[0] is not None and trigger_request[0].poll() is None:
+                try: trigger_request[0].wait(timeout=30)
+                except subprocess.TimeoutExpired: raise RuntimeError('Synthetic trigger did not finish') from None
         if not rollback_called[0] or not completed[0] or txn.pending.exists():
             raise RuntimeError('Synthetic controller recovery incomplete')
         after_recovery_epoch = os.readlink('/run/systemd/units/invocation:3dprinta-portal.service')
@@ -564,7 +646,91 @@ def main():
         if (recovered.get('openai', {}).get('cache') is not None or
                 recovered.get('gemini', {}).get('cache') is not None):
             raise RuntimeError('Synthetic controller recovery revived an old cache')
-        print('PASS real restore-controller recovery with synthetic txn and guard, real stop and rollback')
+        print('PASS real restore-controller recovery drained an in-flight synthetic helper before stop and rollback')
+
+        # Exercise real helper/portal failure paths against a mock that echoes
+        # ONLY synthetic keys. Reset synthetic encrypted accounting offline to
+        # avoid waiting an hour between cases; this is not a quota test.
+        synthetic_secrets = (b'sk-synthetic-openai-key-only', b'synthetic-gemini-key-only',
+                             synthetic_token.encode('ascii'), inspect_token.encode('ascii'), session_token.encode('ascii'))
+        deadline = time.monotonic() + 8
+        while not (tls / 'hang-finished').is_file():
+            if time.monotonic() >= deadline: raise RuntimeError('Synthetic mock did not finish stalled request')
+            time.sleep(.1)
+        for mode, expected_status in (('echo-401', '401'), ('echo-error', '429')):
+            print('STAGE synthetic provider error ' + expected_status, flush=True)
+            host.stop(); host.portal_quiescent()
+            info = vault.lstat()
+            if (vault.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_mode & 0o077 or marker_path.is_symlink()
+                    or marker_path.read_text(encoding='ascii') != hashlib.sha256(secrets_data['fixture-marker']).hexdigest()):
+                raise RuntimeError('Synthetic vault changed before error test')
+            now = int(time.time())
+            day = datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+            with sqlite3.connect(str(vault)) as db:
+                db.execute('BEGIN IMMEDIATE')
+                for provider in ('openai', 'gemini'):
+                    slot = 'content_factory_catalog_atomic_' + provider
+                    row = db.execute('SELECT blob FROM vault WHERE provider=?', (slot,)).fetchone()
+                    if row is None: raise RuntimeError('Synthetic accounting unavailable')
+                    blob = bytes(row[0])
+                    state = json.loads(AESGCM(vault_key).decrypt(blob[:12], blob[12:], slot.encode('ascii')))
+                    state.update(day=day, lease=None, attempt_count=0, last_started=now - 7200,
+                                 last_attempt={'attempted_at': now - 7200, 'outcome': 'unavailable'})
+                    nonce = os.urandom(12)
+                    encrypted = nonce + AESGCM(vault_key).encrypt(
+                        nonce, json.dumps(state, separators=(',', ':')).encode(), slot.encode('ascii'))
+                    db.execute('UPDATE vault SET blob=? WHERE provider=?', (encrypted, slot))
+            (tls / 'mode').write_text(mode, encoding='ascii')
+            events = tls / 'events'
+            if events.exists(): events.unlink()
+            command(['/usr/bin/systemctl', 'start', portal_unit])
+            deadline = time.monotonic() + 40
+            while True:
+                try: inspect(); break
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    if time.monotonic() >= deadline: raise RuntimeError('Synthetic error portal unavailable') from None
+                    time.sleep(.2)
+            if (mock.poll() is not None or os.stat('/run/netns/' + net).st_ino != net_inode
+                    or os.stat('/proc/' + str(mock.pid) + '/ns/net').st_ino != net_inode):
+                raise RuntimeError('Synthetic provider namespace changed')
+            portal_pid = int(command(['/usr/bin/systemctl', 'show', portal_unit,
+                                      '--property=MainPID', '--value']).strip())
+            if os.stat('/proc/' + str(portal_pid) + '/ns/net').st_ino != net_inode:
+                raise RuntimeError('Synthetic portal namespace changed')
+            # The trigger must report failure. The separately checked mock
+            # event labels and sanitized attempt state prove which provider
+            # failures ran; this result alone does not reveal HTTP status.
+            result = subprocess.run(['/usr/bin/systemctl', 'start', trigger_unit], check=False,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=45, env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+            if result.returncode == 0: raise RuntimeError('Synthetic provider error reported success')
+            observed_events = events.read_text(encoding='ascii').splitlines() if events.is_file() else []
+            if observed_events != ['openai:' + expected_status, 'gemini:' + expected_status]:
+                raise RuntimeError('Synthetic provider error cases were not exercised')
+            failed = inspect()
+            for provider in ('openai', 'gemini'):
+                attempt = failed.get(provider, {}).get('attempt')
+                if not isinstance(attempt, dict) or attempt.get('outcome') != 'unavailable':
+                    raise RuntimeError('Synthetic provider failure status unavailable')
+            page = subprocess.run(page_args, input=page_headers, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  check=True, timeout=10, env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}).stdout
+            journal_log = command(['/usr/bin/journalctl', '--no-pager', '--quiet', '-u', portal_unit,
+                                   '-u', trigger_unit], timeout=15)
+            raw_vault = vault.read_bytes()
+            for secret in synthetic_secrets:
+                if secret in page or secret in journal_log or secret in raw_vault:
+                    raise RuntimeError('Synthetic credential appeared in observable output')
+            with sqlite3.connect(vault.as_uri() + '?mode=ro', uri=True) as db:
+                for provider in ('openai', 'gemini'):
+                    slot = 'content_factory_catalog_atomic_' + provider
+                    row = db.execute('SELECT blob FROM vault WHERE provider=?', (slot,)).fetchone()
+                    if row is None: raise RuntimeError('Synthetic error accounting missing')
+                    blob = bytes(row[0])
+                    clear = AESGCM(vault_key).decrypt(blob[:12], blob[12:], slot.encode('ascii'))
+                    if any(secret in clear for secret in synthetic_secrets):
+                        raise RuntimeError('Synthetic credential appeared in catalog state')
+            print('PASS synthetic provider error ' + expected_status + ' redacted in page, journal and vault')
     finally:
         # Fail closed on unknown ownership/state. StateDirectory and /etc
         # fixtures are intentionally left for disposal of the ephemeral VM.

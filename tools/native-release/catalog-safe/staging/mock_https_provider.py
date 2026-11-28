@@ -28,10 +28,12 @@ class Handler(BaseHTTPRequestHandler):
         mode = (self.server.fixture_root / 'mode').read_text(encoding='ascii').strip()
         if mode == 'hang':
             (self.server.fixture_root / 'hang-start').write_text('started', encoding='ascii')
-            # Bounded even if the fixture's stop/cleanup is broken.
-            time.sleep(40)
+            # Longer than the real request timeout, but still bounded if the
+            # fixture's stop/cleanup is broken.
+            time.sleep(12)
+            (self.server.fixture_root / 'hang-finished').write_text('finished', encoding='ascii')
             return
-        if mode not in ('ok', 'echo-error'):
+        if mode not in ('ok', 'echo-error', 'echo-401'):
             self.send_error(400)
             return
         if host == 'api.openai.com' and parsed.path == '/v1/models' and not parsed.query:
@@ -39,6 +41,7 @@ class Handler(BaseHTTPRequestHandler):
             if key != 'Bearer ' + OPENAI_KEY:
                 self.send_error(401)
                 return
+            provider = 'openai'
             response = {'data': [{'id': 'gpt-demo-alpha'}]}
         elif host == 'generativelanguage.googleapis.com' and parsed.path == '/v1beta/models':
             key = self.headers.get('x-goog-api-key', '')
@@ -47,6 +50,7 @@ class Handler(BaseHTTPRequestHandler):
                                                    {'pageSize': ['100'], 'pageToken': ['fixture-page-2']}):
                 self.send_error(401)
                 return
+            provider = 'gemini'
             if 'pageToken' not in query:
                 response = {'models': [{'name': 'models/gemini-demo-image'}],
                             'nextPageToken': 'fixture-page-2'}
@@ -55,8 +59,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
             return
-        if mode == 'echo-error':
-            status, response = 429, {'error': {'message': key}}
+        if mode in ('echo-error', 'echo-401'):
+            status, response = (429 if mode == 'echo-error' else 401), {'error': {'message': key}}
+            # A fixed label proves the intended synthetic error was sent; no
+            # URL, credential, request body or response body is recorded.
+            with (self.server.fixture_root / 'events').open('a', encoding='ascii') as event:
+                event.write(provider + ':' + str(status) + '\n')
         else:
             status = 200
         raw = json.dumps(response, separators=(',', ':')).encode('ascii')
