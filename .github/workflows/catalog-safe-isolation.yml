@@ -44,6 +44,7 @@ jobs:
         working-directory: tools/native-release/catalog-safe
         run: |
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_trigger
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_release_gate
       - name: Test synthetic portal fixture boundaries
         run: |
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest discover -s tools/native-release/catalog-safe/staging -p 'test_synthetic_portal_*.py' -v
