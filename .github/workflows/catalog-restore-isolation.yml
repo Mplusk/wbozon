@@ -21,6 +21,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Verify narrow source compatibility with the installed predecessor
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e 24b35fb10ced2b9b9d68462894dccd662628c749^{commit} || \
+            git fetch --no-tags --depth=1 origin 24b35fb10ced2b9b9d68462894dccd662628c749
+          python3 -B tools/native-release/catalog-safe/check_controller_compatibility.py
       - name: Verify synthetic restore barrier and delayed restart
         working-directory: tools/native-release
         shell: bash

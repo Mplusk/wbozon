@@ -52,6 +52,7 @@ jobs:
             -nic none -display none -monitor none -serial "file:$RUNNER_TEMP/cf-serial.log"
           status=$?
           set -e
+          grep -n -C 8 -E 'CF_REBOOT_TEST|Traceback|[Ee]rror|[Ee]xception|cf-reboot' "$RUNNER_TEMP/cf-serial.log" | tail -n 180 || true
           tail -n 120 "$RUNNER_TEMP/cf-serial.log" || true
           test "$status" -eq 0
           test "$(grep -c 'CF_REBOOT_TEST_RESTART' "$RUNNER_TEMP/cf-serial.log")" -ge 9
