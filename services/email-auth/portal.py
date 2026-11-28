@@ -710,7 +710,7 @@ def render_preview(provider, result, fetched_at, sensitive_values=(), lookup_nm_
 
 class Portal:
     native_provider = staticmethod(provider_read)
-    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None, external_key_store=None, oauth_store=None, finance_gate_dir=None, ai_gateway=None, budget_gateway=None, write_token_setup=False, ai_gateway_inspector=None, model_config_enabled=False, ai_cutover=None, ai_cutover_jobs=None, budget_vault_feature=False, budget_vault_path=None,model_catalog=None,model_catalog_schedule_path=None,catalog_setup_feature=False):
+    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None, external_key_store=None, oauth_store=None, finance_gate_dir=None, ai_gateway=None, budget_gateway=None, write_token_setup=False, ai_gateway_inspector=None, model_config_enabled=False, ai_cutover=None, ai_cutover_jobs=None, budget_vault_feature=False, budget_vault_path=None,model_catalog=None,model_catalog_schedule_path=None,catalog_setup_feature=False,catalog_atomic=None):
         if not re.fullmatch(r'[0-9a-f]{64}',read_token_hash): raise ValueError('Expected SHA256 token hash')
         if mcp_read_token_hash is not None and (not re.fullmatch(r'[0-9a-f]{64}',mcp_read_token_hash) or hmac.compare_digest(read_token_hash,mcp_read_token_hash)):
             raise ValueError('Expected distinct SHA256 MCP token hash')
@@ -719,6 +719,7 @@ class Portal:
         self.ai_gateway_inspector=ai_gateway_inspector
         self.model_config_enabled=model_config_enabled is True
         self.model_catalog=model_catalog
+        self.catalog_atomic=catalog_atomic
         self.model_catalog_schedule_path=model_catalog_schedule_path
         self.catalog_setup_feature=catalog_setup_feature is True
         self.ai_cutover=ai_cutover
@@ -962,6 +963,21 @@ class Portal:
 
     def __call__(self,e,start):
         path=e.get('PATH_INFO','/'); method=e.get('REQUEST_METHOD','GET')
+        if path == '/internal/content-factory/catalog/refresh':
+            import content_factory_catalog_endpoint
+            if not content_factory_catalog_endpoint.authenticate(e):
+                start('401 Unauthorized',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
+            if self.catalog_atomic is None:
+                start('503 Service Unavailable',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
+            try:
+                import content_factory_catalog_run
+                result=content_factory_catalog_run.run(self.catalog_atomic)
+                if (result.get('status') not in ('attempted','not_due')
+                        or any(value in ('unavailable','deadline') for value in result.get('providers',{}).values())):
+                    raise RuntimeError('Catalog unavailable')
+            except Exception:
+                start('503 Service Unavailable',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
+            start('204 No Content',[('Cache-Control','no-store')]); return [b'']
         if path == '/' and method == 'GET' and e.get('HTTP_HOST') == urlsplit(self.login.origin).netloc:
             sid=self.login.cookies(e).get('__Host-sid','')
             if re.fullmatch(r'[A-Za-z0-9_-]{43}',sid):
@@ -2014,25 +2030,21 @@ def create_portal():
                         lambda stage, targets: bounded_cutover_preflight(control.token_reader(),stage,targets))
         cutover_jobs=Store(control.fence.path,control.fence.key)
     model_catalog = None
-    model_catalog_schedule_path = None
+    catalog_atomic = None
     try:
-        import content_factory_model_catalog_config
-        configured_catalog = content_factory_model_catalog_config.configure(os.environ,vault,secret_file)
+        import content_factory_catalog_adapter
+        configured_catalog = content_factory_catalog_adapter.configure(vault)
         if configured_catalog is not None:
-            model_catalog, model_catalog_schedule_path = configured_catalog
+            catalog_atomic, model_catalog = configured_catalog
     except Exception:
-        # Optional read-only catalogue must never prevent the portal from starting.
+        # Optional catalogue must never prevent the portal from starting.
         model_catalog = None
-    try:
-        import content_factory_model_catalog_vault
-        catalog_setup_feature = content_factory_model_catalog_vault.FEATURE_AVAILABLE is True
-    except Exception:
-        catalog_setup_feature = False
+        catalog_atomic = None
     return Portal(login,vault,secret_file('READ_TOKEN_HASH_FILE'),mcp_read_token_hash=mcp_hash,
                   finance_gate_dir=os.environ.get('OZON_FINANCE_GATE_DIR'), ai_gateway=control,
                   ai_gateway_inspector=inspector, budget_gateway=budget_control, write_token_setup=write_token_setup,
                   model_config_enabled=model_config_flag == '1', ai_cutover=cutover, ai_cutover_jobs=cutover_jobs,
-                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,model_catalog_schedule_path=model_catalog_schedule_path,catalog_setup_feature=catalog_setup_feature)
+                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic)
 
 if _worker_cli:
     if sys.argv[2:]:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh content factory model catalog nightly
+
+[Timer]
+# The endpoint admits at most one attempt per provider per Moscow day, after
+# 03:00. Polling also retries if the portal was unavailable at that moment.
+OnCalendar=*-*-* *:00,30:00 Europe/Moscow
+Persistent=true
+Unit=3dprinta-model-catalog-refresh.service
+
+[Install]
+WantedBy=timers.target

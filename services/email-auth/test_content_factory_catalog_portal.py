@@ -130,12 +130,8 @@ class CatalogProductionWsgiTest(unittest.TestCase):
     def setUp(self):
         self.root = os.path.join(os.getcwd(), 'cf-production-test-' + uuid.uuid4().hex)
         os.mkdir(self.root)
-        catalog_dir = os.path.join(self.root, 'catalog')
-        os.mkdir(catalog_dir)
         self.env = {'DATABASE_PATH':os.path.join(self.root, 'auth.sqlite'),
-                    'VAULT_PATH':os.path.join(self.root, 'vault.sqlite'),
-                    'CF_MODEL_CATALOG_ENABLED':'1', 'CF_MODEL_CATALOG_STAGING_VERIFIED':'1',
-                    'CF_MODEL_CATALOG_DATA_DIR':catalog_dir}
+                    'VAULT_PATH':os.path.join(self.root, 'vault.sqlite')}
         secrets_to_write = {'SESSION_SECRET_FILE':secrets.token_hex(32).encode(),
                             'VAULT_KEY_FILE':secrets.token_bytes(32),
                             'READ_TOKEN_HASH_FILE':hashlib.sha256(b'fake-test-token').hexdigest().encode()}
@@ -143,12 +139,21 @@ class CatalogProductionWsgiTest(unittest.TestCase):
             filename = os.path.join(self.root, name)
             with open(filename, 'wb') as file: file.write(value)
             self.env[name] = filename
-        with patch.dict(os.environ, self.env, clear=True): self.app = create_portal()
+        self.app = self.make_app()
         self.assertIsNotNone(self.app.model_catalog, 'Production composition must enable test catalogue')
         self.login, self.vault = self.app.login, self.app.vault
         self.sid, self.csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
         with self.login.connect() as db:
             db.execute('INSERT INTO sessions VALUES (?,?,?)', (self.login.digest(self.sid), int(time.time()) + 43200, self.csrf))
+
+    def make_app(self):
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch('content_factory_catalog_invocation.current', return_value='a' * 32), \
+                patch('content_factory_catalog_invocation.is_current', return_value=True):
+            app = create_portal()
+        # Synthetic fixture only; production uses the strict vault verifier.
+        app.catalog_atomic.path_verifier = lambda vault: None
+        return app
 
     def tearDown(self):
         gc.collect()
@@ -159,8 +164,8 @@ class CatalogProductionWsgiTest(unittest.TestCase):
         shutil.rmtree(target)
 
     def test_restart_with_saved_key_and_fake_nightly_provider(self):
-        import content_factory_model_catalog as catalog_module
-        import content_factory_model_schedule as schedule
+        from datetime import datetime, timezone
+        import content_factory_catalog_run as schedule
         model_form = {'csrf':self.csrf, 'text_model':'gpt-previous-model',
                       'image_model':'models/gemini-previous', 'video_model':''}
         self.assertTrue(self.request('/settings/content-factory/models', 'POST', model_form)['status'].startswith('303'))
@@ -168,15 +173,14 @@ class CatalogProductionWsgiTest(unittest.TestCase):
         saved = self.request('/settings/content-factory/catalog/key', 'POST',
                              {'csrf':self.csrf, 'provider':'openai', 'api_key':key})
         self.assertTrue(saved['status'].startswith('303'))
-        original = catalog_module.discover
-        def fake_http(url, headers):
-            self.assertEqual(url, 'https://api.openai.com/v1/models')
-            self.assertEqual(headers.get('Authorization'), 'Bearer ' + key)
-            return {'data':[{'id':'gpt-current-model'}]}
-        with patch.object(catalog_module, 'discover', side_effect=lambda provider, api_key, get: original(provider, api_key, get=fake_http)):
-            result = schedule.run_once(self.vault, self.app.model_catalog, self.app.model_catalog_schedule_path)
+        def fake_fetch(provider, api_key, *, timeout):
+            self.assertEqual((provider, api_key), ('openai', key))
+            return ['gpt-current-model']
+        result = schedule.run(self.app.catalog_atomic,
+                              clock=lambda: datetime(2026,11,28,1,tzinfo=timezone.utc).timestamp(),
+                              provider_fetch=fake_fetch)
         self.assertEqual(result['providers']['openai'], 'refreshed')
-        with patch.dict(os.environ, self.env, clear=True): self.app = create_portal()
+        self.app = self.make_app()
         self.assertIsNotNone(self.app.model_catalog)
         with patch('content_factory.snapshot', return_value={'status':'unavailable'}):
             page = self.request('/settings', headers={'QUERY_STRING':'tab=content-factory'})
@@ -186,6 +190,37 @@ class CatalogProductionWsgiTest(unittest.TestCase):
         self.assertIn('Последнее успешное обновление OpenAI', page['body'])
         self.assertNotIn(key, page['body'])
         with open(self.env['VAULT_PATH'], 'rb') as file: self.assertNotIn(key.encode(), file.read())
+
+    def test_timer_endpoint_checks_auth_before_running(self):
+        path = '/internal/content-factory/catalog/refresh'
+        with patch('content_factory_catalog_endpoint.authenticate', return_value=False), \
+                patch('content_factory_catalog_run.run') as run:
+            self.assertTrue(self.request(path, 'POST', cookie=False)['status'].startswith('401'))
+            run.assert_not_called()
+        with patch('content_factory_catalog_endpoint.authenticate', return_value=True), \
+                patch('content_factory_catalog_run.run', return_value={'status':'not_due'}) as run:
+            self.assertTrue(self.request(path, 'POST', cookie=False)['status'].startswith('204'))
+            run.assert_called_once_with(self.app.catalog_atomic)
+        with patch('content_factory_catalog_endpoint.authenticate', return_value=True), \
+                patch('content_factory_catalog_run.run', return_value={'status':'attempted', 'providers':{'openai':'unavailable'}}):
+            self.assertTrue(self.request(path, 'POST', cookie=False)['status'].startswith('503'))
+
+    def test_failed_provider_attempt_is_visible_without_error_or_key(self):
+        from datetime import datetime, timezone
+        import content_factory_catalog_run as schedule
+        key = 'synthetic-provider-secret'
+        self.assertTrue(self.request('/settings/content-factory/catalog/key', 'POST',
+                         {'csrf':self.csrf, 'provider':'openai', 'api_key':key})['status'].startswith('303'))
+        def unavailable(*args, **kwargs): raise RuntimeError('raw-provider-error ' + key)
+        result = schedule.run(self.app.catalog_atomic,
+                              clock=lambda: datetime(2026,11,28,1,tzinfo=timezone.utc).timestamp(),
+                              provider_fetch=unavailable)
+        self.assertEqual(result['providers']['openai'], 'unavailable')
+        with patch('content_factory.snapshot', return_value={'status':'unavailable'}):
+            page = self.request('/settings', headers={'QUERY_STRING':'tab=content-factory'})
+        self.assertIn('Последняя попытка обновления OpenAI не удалась', page['body'])
+        self.assertNotIn(key, page['body'])
+        self.assertNotIn('raw-provider-error', page['body'])
 
 
 if __name__ == '__main__': unittest.main()

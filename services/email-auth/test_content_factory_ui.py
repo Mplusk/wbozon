@@ -106,7 +106,7 @@ class ContentFactoryUiTests(unittest.TestCase):
     def test_catalog_suggestions_avoid_unrelated_modalities(self):
         catalog = {
             'openai': {'status':'ready', 'updated_at':0,
-                       'ids':['gpt-5', 'gpt-audio-test', 'text-embedding-3-small']},
+                       'ids':['gpt-5', 'gpt-image-test', 'sora-test', 'gpt-audio-test', 'text-embedding-3-small']},
             'gemini': {'status':'ready', 'updated_at':0,
                        'ids':['models/gemini-text', 'models/gemini-image', 'models/veo-test']},
         }
@@ -114,7 +114,9 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertIn('<option value="gpt-5"></option>', page)
         self.assertNotIn('<option value="gpt-audio-test"></option>', page)
         self.assertNotIn('<option value="text-embedding-3-small"></option>', page)
-        self.assertNotIn('<option value="models/gemini-text"></option>', page)
+        self.assertIn('<option value="models/gemini-text"></option>', page)
+        self.assertIn('<option value="gpt-image-test"></option>', page)
+        self.assertIn('<option value="sora-test"></option>', page)
         self.assertIn('<option value="models/gemini-image"></option>', page)
         self.assertIn('<option value="models/veo-test"></option>', page)
         self.assertIn('предварительно отобраны по названию', page)

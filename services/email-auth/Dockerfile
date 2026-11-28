@@ -16,6 +16,7 @@ COPY content_factory.py content_factory_ui.py content_factory_ai.py content_fact
 COPY content_factory_budget_config.py content_factory_n8n_budget.py content_factory_model_config.py content_factory_cutover.py content_factory_cutover_jobs.py content_factory_cutover_ui.py content_factory_workflow_plan.py ./
 COPY content_factory_budget_vault.py content_factory_budget_vault_ui.py ./
 COPY content_factory_model_catalog.py content_factory_model_catalog_control.py content_factory_model_catalog_config.py content_factory_model_catalog_cli.py content_factory_model_schedule.py content_factory_model_catalog_vault.py ./
+COPY content_factory_catalog_adapter.py content_factory_catalog_atomic.py content_factory_catalog_endpoint.py content_factory_catalog_fetch.py content_factory_catalog_helper.py content_factory_catalog_invocation.py content_factory_catalog_run.py ./
 COPY yandex_backup_admin.py yandex_restore_admin.py ./
 USER 10001:10001
 EXPOSE 8000

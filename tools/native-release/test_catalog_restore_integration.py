@@ -54,7 +54,9 @@ class RestoreIntegrationTests(unittest.TestCase):
                 txn.drain.return_value = (42,'generation','cgroup')
                 with self.assertRaises(ReleaseError): recover(txn, dict(journal))
                 host.catalogue_quiescent.assert_called_once()
-                self.assertEqual(host.stop.call_count, 0 if initial == 'inactive' else 1)
+                # Even an inactive snapshot requires explicit stop to cancel
+                # any delayed Restart=on-failure before restoring SQLite files.
+                self.assertEqual(host.stop.call_count, 1)
                 restore_files.rollback.assert_not_called()
 
     def test_activation_and_recovery_guard_before_database_mutations(self):

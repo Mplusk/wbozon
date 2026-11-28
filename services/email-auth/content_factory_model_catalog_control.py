@@ -56,6 +56,9 @@ def snapshot(vault, catalog, *, schedule_path=None, now=time.time):
                                 updated_at=updated, ids=list(ids))
         except Exception:
             pass
-        item['last_attempt'] = attempts.get(provider)
+        try:
+            item['last_attempt'] = catalog.attempt(provider) if hasattr(catalog, 'attempt') else attempts.get(provider)
+        except Exception:
+            item['last_attempt'] = None
         result[provider] = item
     return result

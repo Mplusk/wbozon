@@ -1,0 +1,66 @@
+name: Synthetic catalog safety tests
+on:
+  push:
+    branches: ['codex/model-catalog-nightly-20261128']
+    paths:
+      - 'services/email-auth/content_factory_catalog_*.py'
+      - 'services/email-auth/test_content_factory_catalog_*.py'
+      - 'services/email-auth/content_factory_model_catalog_control.py'
+      - 'services/email-auth/content_factory_model_catalog.py'
+      - 'services/email-auth/content_factory_ui.py'
+      - 'services/email-auth/test_content_factory_ui.py'
+      - 'services/email-auth/portal.py'
+      - 'services/email-auth/requirements.txt'
+      - 'services/email-auth/Dockerfile'
+      - 'tools/native-release/catalog-safe/**'
+      - 'tools/native-release/release_host.py'
+      - 'tools/native-release/test_catalog_restore_integration.py'
+      - 'tools/yandex-backup/restore_controller.py'
+      - 'tools/yandex-backup/restore_transform.py'
+      - '.github/workflows/catalog-safe-isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  app-unit:
+    if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Create isolated test environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/catalog-venv"
+          "$RUNNER_TEMP/catalog-venv/bin/pip" install -r services/email-auth/requirements.txt
+      - name: Test catalog and dashboard
+        working-directory: services/email-auth
+        run: |
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest discover -p 'test_content_factory_catalog_*.py' -v
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_content_factory_ui
+      - name: Test local timer client
+        working-directory: tools/native-release/catalog-safe
+        run: "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_trigger
+  disposable-systemd:
+    if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test synthetic restore integration
+        working-directory: tools/native-release
+        run: python3 -B -m unittest -v test_catalog_restore_integration
+      - name: Test synthetic installer
+        working-directory: tools/native-release/catalog-safe
+        run: |
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_INSTALLER_SYNTHETIC=1 TMPDIR=/tmp \
+            python3 -B -m unittest -v test_installer
+      - name: Verify Moscow timer expression
+        run: systemd-analyze calendar --iterations=2 '*-*-* *:00,30:00 Europe/Moscow'
+      - name: Test stopping synthetic helper
+        run: |
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_SYNTHETIC_STAGING=1 \
+            python3 -B tools/native-release/catalog-safe/staging/run_helper_stop_fixture.py

@@ -50,12 +50,12 @@ def _likely_model_for_field(model, field):
     # is a suggestion filter, not a compatibility or pricing check.
     name = model.lower().rsplit('/', 1)[-1]
     if field == 'text':
-        return bool(re.match(r'^(?:gpt-|o\d)', name)) and not any(
+        return bool(re.match(r'^(?:gpt-|o\d|gemini-)', name)) and not any(
             part in name for part in ('image', 'audio', 'realtime', 'transcribe', 'tts', 'embedding', 'moderation', 'search'))
     if field == 'image':
-        return 'image' in name or name.startswith('imagen-')
+        return 'image' in name or name.startswith(('imagen-', 'dall-e-'))
     if field == 'video':
-        return name.startswith('veo-')
+        return name.startswith(('veo-', 'sora-'))
     return False
 def _card(title, body):
     return '<section class="market-card"><h2>' + h(title) + '</h2>' + body + '</section>'
@@ -123,9 +123,11 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
             value = settings.get(field) if isinstance(settings.get(field), str) else ''
             required = ' required' if field != 'video_model' else ''
             active_value = configured_models.get(current)
-            provider = 'openai' if current == 'text' else 'gemini'
-            provider_catalog = catalog.get(provider) if isinstance(catalog.get(provider), dict) else {}
-            ids = provider_catalog.get('ids') if isinstance(provider_catalog.get('ids'), list) else []
+            ids = []
+            for provider in ('openai', 'gemini'):
+                provider_catalog = catalog.get(provider) if isinstance(catalog.get(provider), dict) else {}
+                if isinstance(provider_catalog.get('ids'), list):
+                    ids.extend(provider_catalog['ids'][:1000])
             candidates = ([active_value] if isinstance(active_value, str) and active_value.strip() else [])
             candidates += [item for item in ids[:1000] if isinstance(item, str)
                            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}', item)
@@ -166,7 +168,8 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
         if catalog_ready is True:
             models_body += ('<details class="details"><summary>Подключить обновление списка моделей</summary>'
                             '<p>Введите API-ключи для получения списка моделей. Ключи сохраняются в защищённом хранилище кабинета; '
-                            'они не подключают модели к сценарию n8n. Обновление выполняется отдельно для каждого поставщика.</p>')
+                            'они не подключают модели к сценарию n8n. Обновление выполняется отдельно для каждого поставщика. '
+                            'После перезапуска службы подсказки могут быть недоступны до следующего обновления.</p>')
             for provider, label in (('openai', 'OpenAI'), ('gemini', 'Google Gemini')):
                 models_body += ('<form class="save-form" method="post" action="/settings/content-factory/catalog/key" autocomplete="off">'
                                 '<input type="hidden" name="csrf" value="' + token + '">'
