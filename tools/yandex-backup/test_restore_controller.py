@@ -49,6 +49,8 @@ class Host:
     def reserve(self, value): pass
     def barrier(self, txn, mark, value): self.fenced = value
     def stop(self): self.running = False
+    def portal_quiescent(self):
+        if self.running: raise controller.ReleaseError("portal still running")
     def props(self): return {"ActiveState": "active" if self.running else "inactive", "MainPID": str(os.getpid()) if self.running else "0"}
 
 
@@ -118,6 +120,49 @@ class Fixture:
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "getuid") and os.getuid() == 0,
                      "isolated Linux root fixture required")
 class ControllerTests(unittest.TestCase):
+    def test_recovery_cancels_delayed_restart_for_failed_and_inactive_states(self):
+        for initial in ("failed", "inactive"):
+            with self.subTest(state=initial), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(controller, "secure", side_effect=lambda path, *a: Path(path)):
+                fixture = Fixture(Path(directory))
+                fixture.host.running = False
+                restart_pending = [True]
+                stop_called = [False]
+                def props():
+                    return {"ActiveState": initial if restart_pending[0] else "inactive", "MainPID": "0"}
+                def stop():
+                    stop_called[0] = True
+                    restart_pending[0] = False
+                def start(journal, name, guard):
+                    self.assertFalse(restart_pending[0], "restart must be cancelled before recovery starts the portal")
+                    fixture.host.running = True
+                journal = {"txn": "a" * 16, "mark": 42, "old": fixture.host.current(),
+                           "new": fixture.host.current(), "old_sha": "b" * 64, "new_sha": "b" * 64,
+                           "restore": 1, "restore_state": "untouched", "phase": "restoring"}
+                fixture.txn.pending.write_text(json.dumps(journal))
+                with patch.object(fixture.host, "props", side_effect=props), \
+                        patch.object(fixture.host, "stop", side_effect=stop), \
+                        patch.object(fixture.txn, "start", side_effect=start):
+                    controller.recover(fixture.txn, journal)
+                self.assertTrue(stop_called[0])
+                self.assertFalse(fixture.txn.pending.exists())
+
+    def test_recovery_does_not_continue_when_stop_fails(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(controller, "secure", side_effect=lambda path, *a: Path(path)):
+            fixture = Fixture(Path(directory))
+            fixture.host.running = False
+            journal = {"txn": "a" * 16, "mark": 42, "old": fixture.host.current(),
+                       "new": fixture.host.current(), "old_sha": "b" * 64, "new_sha": "b" * 64,
+                       "restore": 1, "restore_state": "untouched", "phase": "restoring"}
+            fixture.txn.pending.write_text(json.dumps(journal))
+            with patch.object(fixture.host, "stop", side_effect=controller.ReleaseError("stop failed")), \
+                    patch.object(fixture.txn, "start") as start:
+                with self.assertRaises(controller.ReleaseError):
+                    controller.recover(fixture.txn, journal)
+            start.assert_not_called()
+            self.assertTrue(fixture.txn.pending.exists())
+            self.assertTrue(fixture.host.fenced)
+
     def test_full_restore_uses_only_synthetic_files(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(controller, "secure", side_effect=lambda path, *a: Path(path)):
             fixture = Fixture(Path(directory))

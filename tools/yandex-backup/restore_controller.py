@@ -120,6 +120,7 @@ def activate(txn, files, work, current_key):
             host.stop()
             if host.props()["MainPID"] != "0":
                 raise ReleaseError("portal did not stop")
+            host.portal_quiescent()
             # The separate read-only catalogue worker must have exited before
             # taking SQLite snapshots and replacing the owner vault.
             host.catalogue_quiescent()
@@ -185,11 +186,12 @@ def recover(txn, journal):
             txn.complete(journal, name, journal["old_sha"])
             return
     with txn.gate_lock(allow_uncertain=True) as guard:
-        # Stop also cancels a delayed Restart=on-failure before vault rollback.
-        if host.props()["ActiveState"] != "inactive":
-            host.stop()
+        # Even an inactive or failed snapshot is insufficient: explicitly stop
+        # the unit to cancel any queued Restart=on-failure before recovery.
+        host.stop()
         if host.props()["MainPID"] != "0":
             raise ReleaseError("portal still running during restore recovery")
+        host.portal_quiescent()
         host.catalogue_quiescent()
         if not committed and state == "modifying":
             before = _snapshot_dir(host, journal)
