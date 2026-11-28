@@ -59,7 +59,7 @@ jobs:
         working-directory: tools/native-release/catalog-safe
         run: |
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_INSTALLER_SYNTHETIC=1 TMPDIR=/tmp \
-            python3 -B -m unittest -v test_installer
+            python3 -B -m unittest -v test_installer test_production_installer
       - name: Verify Moscow timer expression
         run: systemd-analyze calendar --iterations=2 '*-*-* *:00,30:00 Europe/Moscow'
       - name: Test stopping synthetic helper
