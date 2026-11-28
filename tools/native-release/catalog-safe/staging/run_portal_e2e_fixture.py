@@ -513,6 +513,10 @@ def main():
 
         class FixtureHost:
             state = state_dir
+            # Emulate the installed predecessor, which has no
+            # portal_quiescent method; recovery must use its compatibility
+            # barrier against this real synthetic systemd unit.
+            unit = portal_unit
             cfg = {'databases': ['/var/lib/3dprinta-portal/auth.sqlite',
                                  '/var/lib/3dprinta-portal/vault.sqlite']}
             def current(self): return 'synthetic-release'
@@ -535,7 +539,6 @@ def main():
                 return pid, props['InvocationID'], group
             def stop(self):
                 host.stop(); host.portal_quiescent(); stopped_before_rollback[0] = True
-            def portal_quiescent(self): host.portal_quiescent()
             def catalogue_quiescent(self): host.portal_quiescent()
 
         class FixtureTxn:
