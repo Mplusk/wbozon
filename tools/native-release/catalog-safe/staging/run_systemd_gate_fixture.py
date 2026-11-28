@@ -6,6 +6,7 @@ enables or starts the units, and must not run on a real or self-hosted machine.
 import hashlib
 import os
 from pathlib import Path
+import shlex
 import stat
 import subprocess
 import sys
@@ -44,7 +45,7 @@ def main():
         if hashlib.sha256(raw).hexdigest() != digest: raise ValueError('Synthetic source digest differs')
         source_bytes[name] = raw
     def read(unit, fields):
-        raw = command(['/usr/bin/systemctl', 'show', unit, '--property=' + ','.join(fields)], allow_failure=True)
+        raw = command(['/usr/bin/systemctl', 'show', '--all', unit, '--property=' + ','.join(fields)], allow_failure=True)
         result = {}
         for line in raw.splitlines():
             if '=' in line:
@@ -52,6 +53,17 @@ def main():
                 if name in fields:
                     if name in result: raise RuntimeError('Duplicate synthetic property')
                     result[name] = value
+        if unit == gate.SERVICE and 'LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]':
+            locator = shlex.split(command(['/usr/bin/busctl', 'call', 'org.freedesktop.systemd1',
+                                           '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
+                                           'GetUnit', 's', unit]))
+            if len(locator) != 2 or locator[0] != 'o' or not locator[1].startswith('/org/freedesktop/systemd1/unit/'):
+                raise RuntimeError('Synthetic unit D-Bus path unavailable')
+            credential = shlex.split(command(['/usr/bin/busctl', 'get-property', 'org.freedesktop.systemd1',
+                                              locator[1], 'org.freedesktop.systemd1.Service', 'LoadCredential']))
+            if len(credential) != 4 or credential[:2] != ['a(ss)', '1']:
+                raise RuntimeError('Synthetic credential mapping unavailable')
+            result['LoadCredential'] = credential[2] + ':' + credential[3]
         return result
     def jobs(unit):
         return command(['/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', unit], allow_failure=True).strip()
