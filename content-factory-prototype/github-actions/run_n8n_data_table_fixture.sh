@@ -58,9 +58,33 @@ docker exec "$n8n" node /tmp/n8n_cron_check.cjs
 # Mock provider runs in the same isolated namespace; no actual provider is used.
 docker exec -d "$n8n" node /tmp/model_provider_mock.cjs
 docker exec "$n8n" node -e 'const m=require("/tmp/model_provider_mock.cjs"); let n=0; async function run(){try {const r=await fetch("http://127.0.0.1:18765/gemini/v1beta/models",{headers:{"x-goog-api-key":m.GEMINI_KEY}});if(!r.ok)throw Error();const v=await r.json();if(v.nextPageToken!=="fixture-page-2")throw Error();console.log("PASS loopback-only synthetic model endpoint");}catch(_){if(++n>=50)process.exit(1);setTimeout(run,100);}}run();'
-# This synthetic fixture tests Data Table operations and an accelerated actual
-# schedule. It does not implement the nightly model-catalogue workflow.
-docker exec "$n8n" node /tmp/isolated_fixture.cjs
+# This synthetic fixture tests Data Tables, an accelerated actual schedule and
+# six error/timeout executions with a fake credential. It is not the catalogue.
+fixture_status=0
+docker exec "$n8n" node /tmp/isolated_fixture.cjs || fixture_status=$?
+# Even on fixture failure, wait for any delayed synthetic HTTP request to end
+# before inspecting logs and persisted execution records.
+docker exec "$n8n" node -e 'let i=0; async function check(){try {const r=await fetch("http://127.0.0.1:18765/canary/stats");const s=await r.json();if(r.ok && s.pending===0)return;}catch(_){} if(++i>=150)process.exit(1);setTimeout(check,100);}check();' || { echo 'FAIL synthetic mock did not settle'; exit 1; }
+sleep 1
+canary=$(printf '%s-%s-%s-%s-%s' n8n fixture gemini canary d0e51a)
+[[ $canary =~ ^[A-Za-z0-9_-]+$ ]]
+leaked=0
+set +e
+docker logs "$n8n" 2>&1 | grep -F -- "$canary" >/dev/null
+log_status=("${PIPESTATUS[@]}")
+set -e
+[[ ${log_status[0]} == 0 && ( ${log_status[1]} == 0 || ${log_status[1]} == 1 ) ]] || { echo 'FAIL could not inspect synthetic container log'; exit 1; }
+if [[ ${log_status[1]} == 0 ]]; then
+ echo 'LEAK: synthetic canary in n8n container log'; leaked=1
+else
+ echo 'PASS no synthetic canary in n8n container log'
+fi
+if ! db_hits=$(docker exec "$pg" psql -U fixture -d fixture -Atc "SELECT (SELECT count(*) FROM execution_data WHERE position('$canary' IN data::text)>0) + (SELECT count(*) FROM execution_entity e WHERE position('$canary' IN row_to_json(e)::text)>0)" 2>/dev/null); then
+ echo 'FAIL could not inspect synthetic execution database'; exit 1
+fi
+[[ $db_hits =~ ^[0-9]+$ ]]
+if [[ $db_hits != 0 ]]; then echo 'LEAK: synthetic canary in persisted execution records'; leaked=1; else echo 'PASS no synthetic canary in persisted execution records'; fi
+if (( fixture_status != 0 || leaked != 0 )); then echo 'FAIL synthetic canary fixture'; exit 1; fi
 # The actual n8n backup is a whole-database custom pg_dump. Verify the test
 # Data Table survives an analogous dump and restore into a new empty database.
 docker exec "$pg" sh -c 'pg_dump -U fixture -d fixture -Fc --no-owner --no-privileges > /tmp/fixture.dump'

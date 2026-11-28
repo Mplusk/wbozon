@@ -11,7 +11,7 @@ async function request(stage, path, {method='GET', data, api=false}={}) {
   if (stage === 'owner setup') console.log('owner setup status='+res.status+' type='+(res.headers.get('content-type')||'none')+' cookie='+Boolean(res.headers.get('set-cookie')));
   if (!cookie && res.headers.get('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0];
   let body; try { body = await res.json(); } catch { body = null; }
-  if (!res.ok) throw Error(stage + ' HTTP ' + res.status + ' ' + JSON.stringify(body?.message || ''));
+  if (!res.ok) throw Error(stage + ' HTTP ' + res.status);
   return body?.data !== undefined && !api ? body.data : body;
 }
 async function main() {
@@ -25,7 +25,7 @@ async function main() {
   }
   await request('owner setup','/rest/owner/setup',{method:'POST',data:{email:'fixture@example.invalid',firstName:'Test',lastName:'Owner',password:'FixtureOnly123!'}});
   assert.ok(cookie, 'session missing');
-  const issued = await request('synthetic api key','/rest/api-keys/',{method:'POST',data:{label:'isolated fixture',expiresAt:null,scopes:['dataTable:create','dataTableRow:create','dataTableRow:read','dataTableRow:update','workflow:create','workflow:read','workflow:activate','workflow:deactivate']}});
+  const issued = await request('synthetic api key','/rest/api-keys/',{method:'POST',data:{label:'isolated fixture',expiresAt:null,scopes:['dataTable:create','dataTableRow:create','dataTableRow:read','dataTableRow:update','workflow:create','workflow:read','workflow:activate','workflow:deactivate','credential:create','execution:read']}});
   key = issued.rawApiKey; assert.ok(key, 'synthetic API key missing');
   const table = await request('create table','/api/v1/data-tables',{method:'POST',api:true,data:{name:'fixture budget',columns:[{name:'setting_key',type:'string'},{name:'enabled',type:'boolean'},{name:'monthly_budget_usd',type:'number'}]}});
   assert.ok(table.id);
@@ -110,6 +110,62 @@ async function main() {
   } finally {
     await request('unpublish synthetic schedule','/api/v1/workflows/'+wf.id+'/unpublish',{api:true,method:'POST',data:{}});
   }
+
+  // Deliberately vulnerable synthetic provider reflects ONLY a fake canary.
+  // Inspect persisted input, output and errors without printing the canary.
+  const canary=['n8n','fixture','gemini','canary','d0e51a'].join('-');
+  const cred={id:'FixtureCanary001',name:'Synthetic Google Canary',type:'googlePalmApi',data:{apiKey:canary,host:'http://127.0.0.1:18765'}};
+  const saved=await request('synthetic credential','/api/v1/credentials',{api:true,method:'POST',data:cred});
+  assert.equal(saved.id,cred.id);
+  const stats=async()=>{const r=await fetch('http://127.0.0.1:18765/canary/stats');if(!r.ok)throw Error('mock stats unavailable');return await r.json()};
+  let leaked=false;
+  for(const kind of ['401','429','timeout']) for(const continued of [false,true]){
+    const marker='synthetic-input-marker';
+    const nodes=[
+      {id:'start',name:'Synthetic manual',type:'n8n-nodes-base.manualTrigger',typeVersion:1,position:[0,0],parameters:{}},
+      {id:'input',name:'Synthetic input',type:'n8n-nodes-base.set',typeVersion:3.4,position:[200,0],parameters:{assignments:{assignments:[{id:'input',name:'synthetic_input',type:'string',value:marker}]},options:{}}},
+      {id:'http',name:'Synthetic HTTP',type:'n8n-nodes-base.httpRequest',typeVersion:4.5,position:[400,0],
+       ...(continued?{onError:'continueRegularOutput'}:{}),
+       parameters:{method:'GET',url:'http://127.0.0.1:18765/canary/'+kind,authentication:'predefinedCredentialType',nodeCredentialType:'googlePalmApi',options:{timeout:500,redirect:{redirect:{followRedirects:false}}}},
+       credentials:{googlePalmApi:{id:cred.id,name:cred.name}}}
+    ];
+    const connections={'Synthetic manual':{main:[[{node:'Synthetic input',type:'main',index:0}]]},'Synthetic input':{main:[[{node:'Synthetic HTTP',type:'main',index:0}]]}};
+    const before=await stats();
+    const workflow=await request('create canary workflow','/api/v1/workflows',{api:true,method:'POST',data:{name:'Synthetic canary '+kind+' '+continued,nodes,connections,settings:{executionOrder:'v1',saveManualExecutions:true,saveDataErrorExecution:'all',saveDataSuccessExecution:'all'}}});
+    const started=Date.now();
+    const run=await request('run canary workflow','/rest/workflows/'+workflow.id+'/run',{method:'POST',data:{triggerToStartFrom:{name:'Synthetic manual'}}});
+    if(!run.executionId)throw Error('missing canary execution');
+    let detail;
+    for(let i=0;i<80;i++){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      detail=await request('read canary execution','/api/v1/executions/'+run.executionId+'?includeData=true',{api:true});
+      if(['success','error','crashed','canceled'].includes(detail.status))break;
+    }
+    const runData=detail?.data?.resultData?.runData;
+    if(!['success','error'].includes(detail?.status) || !runData?.['Synthetic input'] || !runData?.['Synthetic HTTP']) throw Error('incomplete canary execution');
+    if((continued && detail.status!=='success') || (!continued && detail.status!=='error')) throw Error('unexpected synthetic execution status');
+    const input=runData['Synthetic input'][0]?.data?.main?.[0];
+    const httpRun=runData['Synthetic HTTP'][0];
+    if(!Array.isArray(input) || !input.some(item=>item?.json?.synthetic_input===marker)) throw Error('missing synthetic execution input');
+    const output=httpRun?.data?.main?.[0];
+    if(continued && (!Array.isArray(output) || !output.some(item=>item?.json && Object.hasOwn(item.json,'error')))) throw Error('missing expected synthetic HTTP error output');
+    if(Array.isArray(output) && output.some(item=>item?.json?.ok===true)) throw Error('synthetic timeout unexpectedly succeeded');
+    if(!continued && !httpRun?.error && !detail?.data?.resultData?.error) throw Error('missing synthetic HTTP error');
+    const errorText=JSON.stringify(continued?output:(httpRun.error || detail.data.resultData.error)).toLowerCase();
+    const markerPattern=kind==='401'?/401|unauthori[sz]ed|authorization failed/:kind==='429'?/429|too many requests|rate.limit|spacing your requests/:/timeout|timed.out|econnaborted|etimedout/;
+    if(!markerPattern.test(errorText)) throw Error('unexpected synthetic HTTP error category');
+    if(kind==='timeout' && Date.now()-started>8000) throw Error('synthetic HTTP timeout exceeded bound');
+    const text=JSON.stringify(detail);
+    if(text.includes(canary)){leaked=true;const sites=[];if(JSON.stringify(input).includes(canary))sites.push('input');if(JSON.stringify(httpRun).includes(canary))sites.push('HTTP');if(!sites.length)sites.push('other');console.log('LEAK: synthetic canary in execution '+sites.join(',')+' for '+kind+' continued='+continued);}
+    else console.log('PASS no synthetic canary in execution data for '+kind+' continued='+continued);
+    let after=await stats(); const field=kind==='401'?'status401':kind==='429'?'status429':'timeout';
+    for(let i=0;i<80 && after.pending!==0;i++){await new Promise(resolve=>setTimeout(resolve,100));after=await stats();}
+    if(after.pending!==0 || after[field]!==before[field]+1 || after.rejected!==before.rejected || after.timeoutResponses!==before.timeoutResponses)throw Error('mock did not complete expected synthetic request');
+  }
+  await new Promise(resolve=>setTimeout(resolve,500));
+  if((await stats()).pending!==0)throw Error('synthetic mock request still pending');
+  if(leaked) process.exitCode=1;
+
 
 }
 main().catch(e=>{ console.error('FAIL '+ e.message); process.exitCode=1; });
