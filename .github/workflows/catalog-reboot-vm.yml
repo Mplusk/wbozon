@@ -1,0 +1,59 @@
+name: Disposable catalog controller reboot model
+on:
+  push:
+    branches: ['codex/model-catalog-safe-20261128']
+    paths:
+      - 'tools/native-release/catalog-safe/controller_bootstrap_fixture.py'
+      - 'tools/native-release/catalog-safe/staging/reboot_vm_guest.py'
+      - 'tools/native-release/catalog-safe/staging/make_reboot_vm_userdata.py'
+      - '.github/workflows/catalog-reboot-vm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-guest-reboots:
+    if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare networkless disposable guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 cloud-image-utils
+          curl --fail --location --silent --show-error --retry 2 --max-time 300 \
+            https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img \
+            --output "$RUNNER_TEMP/cf-base.img"
+          printf '%s  %s\n' '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94' "$RUNNER_TEMP/cf-base.img" | sha256sum -c -
+          python3 -B tools/native-release/catalog-safe/staging/make_reboot_vm_userdata.py "$RUNNER_TEMP/cf-user-data"
+          printf '%s\n' 'version: 2' 'ethernets: {}' > "$RUNNER_TEMP/cf-network-config"
+          cloud-localds --network-config="$RUNNER_TEMP/cf-network-config" "$RUNNER_TEMP/cf-seed.img" "$RUNNER_TEMP/cf-user-data"
+      - name: Reboot guest during synthetic transition and recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          accel=tcg
+          if test -r /dev/kvm && test -w /dev/kvm; then accel=kvm; fi
+          echo "Disposable QEMU accelerator: $accel"
+          set +e
+          timeout 27m qemu-system-x86_64 -machine "q35,accel=$accel" -cpu max -m 2048 -smp 2 \
+            -uuid cfe2026b-11aa-4c19-9ddd-001122334455 \
+            -drive "file=$RUNNER_TEMP/cf-base.img,format=qcow2,if=virtio" \
+            -drive "file=$RUNNER_TEMP/cf-seed.img,format=raw,if=virtio,readonly=on" \
+            -nic none -display none -monitor none -serial "file:$RUNNER_TEMP/cf-serial.log"
+          status=$?
+          set -e
+          tail -n 120 "$RUNNER_TEMP/cf-serial.log" || true
+          test "$status" -eq 0
+          test "$(grep -c 'CF_REBOOT_TEST_RESTART' "$RUNNER_TEMP/cf-serial.log")" -ge 9
+          test "$(grep -c 'CF_REBOOT_TEST_PASS three transitions and interrupted rollbacks' "$RUNNER_TEMP/cf-serial.log")" -ge 1
+          ! grep -q 'CF_REBOOT_TEST_FAIL' "$RUNNER_TEMP/cf-serial.log"
