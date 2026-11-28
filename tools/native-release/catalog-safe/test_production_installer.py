@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import production_installer as candidate
 import release_gate
+import controller_source_gate
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0,
@@ -77,6 +78,18 @@ class ProductionInstallerTests(unittest.TestCase):
         self.assertFalse((self.state / candidate._JOURNAL).exists())
         self.assertFalse(self.target(0).exists())
         self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
+
+    def test_controller_source_mismatch_stops_before_writes(self):
+        source = self.root / 'synthetic-controller'
+        source.mkdir(mode=0o700)
+        (source / 'cd.py').write_text('value = 1\n')
+        os.chmod(source / 'cd.py', 0o600)
+        def check(_lock_fd):
+            controller_source_gate.read_sources(source, {'cd.py': 'a' * 64}, owner=0)
+        with self.assertRaises(ValueError):
+            candidate.install_fixture(str(self.root), release_preflight=check)
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+        self.assertFalse(self.target(0).exists())
 
     def test_market_hold_blocks_before_journal(self):
         hold = self.root / 'opt/3dprinta-portal/.market-cutover-pending'
