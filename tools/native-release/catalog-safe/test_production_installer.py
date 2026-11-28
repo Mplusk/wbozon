@@ -1,0 +1,205 @@
+"""Root-only synthetic tests; never exercise real production destinations."""
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import production_installer as candidate
+
+
+@unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0,
+                     'requires disposable Linux root fixture')
+class ProductionInstallerTests(unittest.TestCase):
+    def setUp(self):
+        self.flags = patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+                                            'CATALOG_INSTALLER_SYNTHETIC': '1'})
+        self.flags.start(); self.addCleanup(self.flags.stop)
+        self.temp = tempfile.TemporaryDirectory(prefix='cf-catalog-prod-test-', dir='/tmp')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name); os.chmod(self.root, 0o700)
+        marker = self.root / '.synthetic-catalog-root'
+        marker.write_bytes(candidate._MARKER); os.chmod(marker, 0o600)
+        for directory in ('var/lib/3dprinta-native-deployer', 'etc/systemd/system',
+                          'run/systemd/system', 'usr/lib/systemd/system', 'usr/local/libexec',
+                          'etc/3dprinta-portal', 'opt/3dprinta-portal'):
+            (self.root / directory).mkdir(parents=True, exist_ok=True)
+        self.state = self.root / 'var/lib/3dprinta-native-deployer'; os.chmod(self.state, 0o700)
+        self.lock = self.state / 'deploy.lock'; self.lock.touch(mode=0o600); os.chmod(self.lock, 0o600)
+        (self.root / 'lib').symlink_to('usr/lib')
+        self.unrelated = self.root / 'etc/3dprinta-portal/existing'
+        self.unrelated.write_bytes(b'unrelated synthetic data')
+
+    def target(self, index):
+        directory, name, _, _ = candidate._OUTPUTS[index]
+        return self.root / directory / name
+
+    def test_fixed_artifacts_and_metadata_only_journal(self):
+        candidate.install_fixture(str(self.root))
+        for index, (_, _, mode, _) in enumerate(candidate._OUTPUTS):
+            info = self.target(index).lstat()
+            self.assertTrue(stat.S_ISREG(info.st_mode))
+            self.assertEqual((info.st_uid, info.st_nlink, stat.S_IMODE(info.st_mode)), (0, 1, mode))
+        token = self.target(0).read_bytes()
+        self.assertTrue(hashlib.sha256(token).hexdigest().encode() == self.target(1).read_bytes(), 'digest mismatch')
+        records = (self.state / candidate._JOURNAL).read_bytes()
+        self.assertFalse(token in records, 'journal contains the token')
+        self.assertFalse(self.target(1).read_bytes() in records, 'journal contains the token digest')
+        self.assertEqual([json.loads(line)['event'] for line in records.splitlines()], ['started', 'complete'])
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+
+    def test_pending_or_existing_target_aborts_without_journal(self):
+        (self.state / 'pending.json').write_text('{}')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+        (self.state / 'pending.json').unlink()
+        existing = self.target(3); existing.write_text('synthetic preexisting')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertEqual(existing.read_text(), 'synthetic preexisting')
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_market_hold_blocks_before_journal(self):
+        hold = self.root / 'opt/3dprinta-portal/.market-cutover-pending'
+        hold.write_text('synthetic hold')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+        self.assertEqual(hold.read_text(), 'synthetic hold')
+
+    def test_vendor_or_enabled_timer_blocks_installation(self):
+        vendor = self.root / 'usr/lib/systemd/system' / candidate._OUTPUTS[4][1]
+        vendor.write_text('preexisting')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        vendor.unlink()
+        wants = self.root / 'etc/systemd/system/timers.target.wants'; wants.mkdir()
+        (wants / candidate._OUTPUTS[4][1]).symlink_to('/missing')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_all_unit_search_paths_and_dropins_fail_closed(self):
+        targets = (
+            ('etc/systemd/system.control', candidate._UNIT_NAMES[0]),
+            ('run/systemd/system.control', candidate._UNIT_NAMES[1]),
+            ('run/systemd/transient', candidate._UNIT_NAMES[2]),
+            ('etc/systemd/system.attached', candidate._UNIT_NAMES[0]),
+            ('run/systemd/system.attached', candidate._UNIT_NAMES[1]),
+            ('run/systemd/generator.early', candidate._UNIT_NAMES[3]),
+            ('run/systemd/generator', candidate._UNIT_NAMES[0] + '.d'),
+            ('run/systemd/generator.late', candidate._UNIT_NAMES[1] + '.d'),
+            ('usr/local/lib/systemd/system', candidate._UNIT_NAMES[2] + '.d'),
+            ('usr/lib/systemd/system', candidate._UNIT_NAMES[3] + '.d'),
+            ('etc/systemd/system', '3dprinta-model-.service.d'),
+            ('run/systemd/system', '3dprinta-.timer.d'),
+            ('etc/systemd/system', 'service.d'),
+            ('run/systemd/system', 'timer.d'),
+        )
+        for directory, name in targets:
+            with self.subTest(directory=directory, name=name):
+                folder = self.root / directory
+                folder.mkdir(parents=True, exist_ok=True)
+                conflict = folder / name
+                conflict.symlink_to('/synthetic-missing-target')
+                try:
+                    with self.assertRaises((ValueError, OSError)):
+                        candidate.install_fixture(str(self.root))
+                    self.assertFalse((self.state / candidate._JOURNAL).exists())
+                finally:
+                    conflict.unlink()
+
+    def test_legacy_enablement_in_generator_blocks(self):
+        wants = self.root / 'run/systemd/generator/multi-user.target.wants'
+        wants.mkdir(parents=True)
+        (wants / candidate._UNIT_NAMES[2]).symlink_to('/synthetic-missing-target')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_alias_symlinks_to_new_or_legacy_unit_block_preflight(self):
+        wants = self.root / 'etc/systemd/system/timers.target.wants'
+        wants.mkdir(parents=True)
+        link = wants / 'arbitrary-alias.timer'
+        for target in ('../' + candidate._UNIT_NAMES[1],
+                       '/usr/lib/systemd/system/' + candidate._UNIT_NAMES[3]):
+            with self.subTest(target=target):
+                link.symlink_to(target)
+                with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+                self.assertFalse((self.state / candidate._JOURNAL).exists())
+                link.unlink()
+
+    def test_symlink_alias_chain_to_unit_and_loop_fail_closed(self):
+        systemd = self.root / 'etc/systemd/system'
+        wants = systemd / 'timers.target.wants'; wants.mkdir(parents=True)
+        link = wants / 'other.timer'
+        alias = systemd / 'renamed.timer'
+        alias.symlink_to(candidate._UNIT_NAMES[1])
+        link.symlink_to('../renamed.timer')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        alias.unlink(); alias.symlink_to('renamed.timer')
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_top_level_alias_chain_to_unit_blocks_preflight(self):
+        systemd = self.root / 'etc/systemd/system'
+        alias = systemd / 'renamed.timer'
+        alias.symlink_to(candidate._UNIT_NAMES[1])
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        alias.unlink()
+        alias.symlink_to('middle.timer')
+        (systemd / 'middle.timer').symlink_to(candidate._UNIT_NAMES[3])
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_interruption_leaves_journal_and_blocks_replay(self):
+        publish = candidate._publish; calls = []
+        def fail_second(*args):
+            calls.append(1)
+            if len(calls) == 2: raise OSError('synthetic interruption')
+            return publish(*args)
+        with patch.object(candidate, '_publish', side_effect=fail_second):
+            with self.assertRaises(OSError): candidate.install_fixture(str(self.root))
+        journal = (self.state / candidate._JOURNAL).read_bytes()
+        self.assertEqual([json.loads(line)['event'] for line in journal.splitlines()], ['started'])
+        self.assertTrue(self.target(0).exists()); self.assertFalse(self.target(1).exists())
+        with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+
+    def test_busy_deploy_lock_never_creates_journal(self):
+        import fcntl
+        with self.lock.open('r+b') as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_lock_path_replacement_after_flock_is_refused(self):
+        import fcntl
+        real_flock = fcntl.flock
+        def replaced(fd, operation):
+            result = real_flock(fd, operation)
+            self.lock.rename(self.state / 'old-lock')
+            self.lock.touch(mode=0o600); os.chmod(self.lock, 0o600)
+            return result
+        with patch.object(fcntl, 'flock', side_effect=replaced):
+            with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_bad_flags_and_unmarked_or_non_tmp_roots_refused(self):
+        for flag in ('GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'CATALOG_INSTALLER_SYNTHETIC'):
+            with self.subTest(flag=flag), patch.dict(os.environ, {flag: ''}):
+                with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        (self.root / '.synthetic-catalog-root').unlink()
+        with self.assertRaises(OSError): candidate.install_fixture(str(self.root))
+        with self.assertRaises(ValueError): candidate.install_fixture('/')
+
+    def test_no_argument_cli_cannot_install(self):
+        result = subprocess.run([sys.executable, '-I', '-B', str(Path(candidate.__file__).resolve())],
+                                capture_output=True, timeout=10, check=False)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
+
+    def test_production_entry_is_inert_until_gates_are_implemented(self):
+        with self.assertRaises(ValueError): candidate.install_production()
+
+
+if __name__ == '__main__': unittest.main()
