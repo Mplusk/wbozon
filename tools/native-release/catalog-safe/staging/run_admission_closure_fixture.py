@@ -5,6 +5,8 @@ It models one already-trusted entry wrapper; it does not install one on a host.
 This is not proof of real admission closure, reboot recovery or safe bootstrap.
 """
 import fcntl
+import hashlib
+import importlib.util
 import os
 import re
 import socket
@@ -12,6 +14,7 @@ import stat
 import subprocess
 import sys
 import time
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -28,6 +31,16 @@ except BlockingIOError:
     raise SystemExit(1)
 try:
     closed = os.path.lexists(root + '/closed')
+    if not closed and os.path.exists(root + '/transition-path'):
+        with open(root + '/transition-path', encoding='ascii') as f: target = f.read().strip()
+        values = []
+        for index, name in enumerate(('controller-a.py', 'controller-b.py', 'controller-c.py')):
+            with open(target + '/installed/' + name, 'rb') as f: values.append(f.read())
+        old = [('fixture-old-' + str(index) + '\n').encode() for index in range(3)]
+        new = [('fixture-new-' + str(index) + '\n').encode() for index in range(3)]
+        if values not in (old, new):
+            with open(root + '/events', 'a', encoding='ascii') as f: f.write(role + ':mixed\n')
+            raise SystemExit(1)
     with open(root + '/events', 'a', encoding='ascii') as f:
         f.write(role + (':denied\n' if closed else ':allowed\n'))
     if closed: raise SystemExit(1)
@@ -131,6 +144,8 @@ def main():
                             raise RuntimeError('unexpected synthetic admission event')
                 if observed.count('condition-start:executed') != counts.get('condition:allowed', 0):
                     raise RuntimeError('ExecStart ran without an allowed condition')
+                if any(line.endswith(':mixed') for line in observed):
+                    raise RuntimeError('synthetic mixed generation admitted')
             finally:
                 for proc in processes:
                     if proc.poll() is None: proc.kill(); proc.wait(timeout=5)
@@ -163,6 +178,78 @@ def main():
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
         print('STAGE synthetic exclusive closure', flush=True)
         exercise('denied', counts)
+        if os.environ.get('CATALOG_BOOTSTRAP_INTEGRATION') == '1':
+            # Fixed root-owned input must be prepared from the exact reviewed
+            # commit by the disposable-VM bootstrap; never import checkout code.
+            source_dir = Path('/var/lib/cf-admission-bootstrap-source')
+            source = source_dir / 'controller_bootstrap_fixture.py'
+            directory = source_dir.lstat(); st = source.lstat()
+            if (source_dir.is_symlink() or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0 or
+                    stat.S_IMODE(directory.st_mode) != 0o700 or source.is_symlink() or
+                    not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or
+                    stat.S_IMODE(st.st_mode) != 0o600 or
+                    hashlib.sha256(source.read_bytes()).hexdigest() !=
+                    '2487180849446fc1463a3175b78c35f9646084dee7a9c613b691945c33ff42b9'):
+                raise RuntimeError('synthetic bootstrap source unavailable')
+            spec = importlib.util.spec_from_file_location('synthetic_controller_bootstrap', source)
+            if spec is None or spec.loader is None: raise RuntimeError('synthetic bootstrap unavailable')
+            bootstrap = importlib.util.module_from_spec(spec); spec.loader.exec_module(bootstrap)
+            os.environ['CATALOG_BOOTSTRAP_SYNTHETIC'] = '1'
+            print('STAGE synthetic transition and rollback boundaries', flush=True)
+            for boundary in (1, 2, 3):
+                fixture = Path(tempfile.mkdtemp(prefix='cf-bootstrap-test-', dir='/tmp'))
+                os.chmod(fixture, 0o700)
+                def write_private(path, data):
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, 'wb') as stream: stream.write(data)
+                    os.chmod(path, 0o600)
+                write_private(fixture / '.synthetic-controller-root', bootstrap.MARKER)
+                for directory in ('state', 'installed', 'approved-stage'):
+                    (fixture / directory).mkdir(mode=0o700)
+                write_private(fixture / 'state/deploy.lock', b'')
+                for name, old, new in zip(bootstrap.NAMES, bootstrap.OLD, bootstrap.NEW):
+                    write_private(fixture / 'installed' / name, old)
+                    write_private(fixture / 'approved-stage' / name, new)
+                (root / 'transition-path').write_text(str(fixture), encoding='ascii')
+                try:
+                    bootstrap.install_fixture(str(fixture), fail_after=boundary)
+                except RuntimeError:
+                    pass
+                else:
+                    raise RuntimeError('synthetic transition did not stop at boundary')
+                def require_prefix(new_count):
+                    values = [(fixture / 'installed' / name).read_bytes() for name in bootstrap.NAMES]
+                    expected = [bootstrap.NEW[i] if i < new_count else bootstrap.OLD[i]
+                                for i in range(len(bootstrap.NAMES))]
+                    if values != expected: raise RuntimeError('unexpected synthetic transition boundary')
+                require_prefix(boundary)
+                exercise('denied', counts)
+                # Model the lock loss that occurs after a crash: the durable
+                # closed marker must deny new entrants even without EX flock.
+                # This is not a real reboot or proof of filesystem durability.
+                fcntl.flock(gate, fcntl.LOCK_UN)
+                exercise('denied', counts)
+                fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                for restored in range(1, boundary + 1):
+                    try:
+                        bootstrap.rollback_fixture(str(fixture), fail_after=1)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('synthetic rollback did not stop at boundary')
+                    require_prefix(boundary - restored)
+                    exercise('denied', counts)
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                    exercise('denied', counts)
+                    fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                bootstrap.rollback_fixture(str(fixture))
+                if any((fixture / 'installed' / name).read_bytes() != old
+                       for name, old in zip(bootstrap.NAMES, bootstrap.OLD)):
+                    raise RuntimeError('synthetic predecessor not restored')
+                exercise('denied', counts)
+            print('PASS synthetic transition boundaries under modeled admission closure', flush=True)
+        else:
+            print('SKIP synthetic transition integration not requested', flush=True)
         (root / 'closed').unlink()
         fcntl.flock(gate, fcntl.LOCK_UN)
         exercise('allowed', counts)
