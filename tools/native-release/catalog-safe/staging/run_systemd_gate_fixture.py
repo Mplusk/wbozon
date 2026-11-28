@@ -61,7 +61,9 @@ def main():
                 if name in fields:
                     if name in result: raise RuntimeError('Duplicate synthetic property')
                     result[name] = value
-        if unit == gate.SERVICE and 'LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]':
+        hooks = ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost')
+        if unit == gate.SERVICE and (('LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]') or
+                                     any(name in fields and name not in result for name in hooks)):
             # Keep a D-Bus reference while querying: an inactive unit can be
             # garbage-collected between two independent busctl processes.
             import dbus
@@ -75,12 +77,17 @@ def main():
             try:
                 props = dbus.Interface(bus.get_object('org.freedesktop.systemd1', unit_path),
                                        'org.freedesktop.DBus.Properties')
-                credential = [(str(item[0]), str(item[1])) for item in
-                              props.Get('org.freedesktop.systemd1.Service', 'LoadCredential')]
+                if 'LoadCredential' in fields:
+                    credential = [(str(item[0]), str(item[1])) for item in
+                                  props.Get('org.freedesktop.systemd1.Service', 'LoadCredential')]
+                    if len(credential) != 1: raise RuntimeError('Synthetic credential mapping unavailable')
+                    result['LoadCredential'] = credential[0][0] + ':' + credential[0][1]
+                for name in hooks:
+                    if name in fields and name not in result:
+                        value = props.Get('org.freedesktop.systemd1.Service', name)
+                        result[name] = '' if len(value) == 0 else 'configured'
             finally:
                 manager.UnrefUnit(unit)
-            if len(credential) != 1: raise RuntimeError('Synthetic credential mapping unavailable')
-            result['LoadCredential'] = credential[0][0] + ':' + credential[0][1]
         return result
     def jobs(unit):
         return command(['/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', unit], allow_failure=True).strip()
