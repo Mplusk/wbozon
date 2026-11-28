@@ -64,5 +64,15 @@ class SystemdGateTests(unittest.TestCase):
         with patch.object(gate.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
             with self.assertRaises(ValueError): gate.systemd_jobs(gate.SERVICE)
 
+    def test_unexpected_trigger_added_during_inspection_is_refused(self):
+        count = [0]
+        def read(name, fields):
+            result = self.reader(self.loaded)(name, fields)
+            if name == gate.SERVICE:
+                count[0] += 1
+                if count[0] == 2: result['TriggeredBy'] = 'unexpected.timer'
+            return result
+        with self.assertRaises(ValueError): gate.preactivation(read, self.no_jobs)
+
 
 if __name__ == '__main__': unittest.main()

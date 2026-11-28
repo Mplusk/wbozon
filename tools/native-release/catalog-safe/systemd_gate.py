@@ -123,9 +123,9 @@ def preactivation(read, jobs):
     if service['ExecStart'] != command:
         raise ValueError('Catalog trigger differs')
     for name in ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost', 'PartOf', 'BoundBy',
-                 'RequiredBy', 'ConsistsOf', 'PropagatesStopTo', 'TriggeredBy'):
-        # Timer activation creates no dependency until it is enabled.
+                 'RequiredBy', 'ConsistsOf', 'PropagatesStopTo'):
         if service[name]: raise ValueError('Unexpected catalog hook or dependency')
+    if service['TriggeredBy'] not in ('', TIMER): raise ValueError('Unexpected catalog trigger')
     timer = _read(read, TIMER, TIMER_FIELDS)
     expected_timer = {'LoadState': 'loaded', 'ActiveState': 'inactive', 'SubState': 'dead', 'UnitFileState': 'disabled',
                       'FragmentPath': ROOT + TIMER, 'DropInPaths': '', 'NeedDaemonReload': 'no', 'Unit': SERVICE,
@@ -136,4 +136,11 @@ def preactivation(read, jobs):
     if (calendar.count('OnCalendar=') != 1 or
             re.fullmatch(r'\{ OnCalendar=\*-\*-\* \*:00,30:00 Europe/Moscow ; next_elapse=[^{}]* \}', calendar) is None):
         raise ValueError('Catalog timer calendar differs')
+    # Reading the timer may cause systemd to load its referenced service.
+    # Re-read both units; permit only the expected timer as a new trigger.
+    again = _read(read, SERVICE, SERVICE_FIELDS)
+    if (again['TriggeredBy'] not in ('', TIMER) or
+            any(again[name] != service[name] for name in SERVICE_FIELDS if name != 'TriggeredBy') or
+            _read(read, TIMER, TIMER_FIELDS) != timer):
+        raise ValueError('Catalog unit changed during preflight')
     for unit in (SERVICE, TIMER, *LEGACY): _no_jobs(jobs, unit)
