@@ -164,9 +164,27 @@ jobs:
           write_source "$GITHUB_SHA:tools/yandex-backup/restore_controller.py" new-restore_controller.py
           write_source "$GITHUB_SHA:tools/native-release/catalog-safe/actual_pair_fixture.py" actual_pair_fixture.py
           write_source "$GITHUB_SHA:tools/native-release/catalog-safe/test_actual_pair_fixture.py" test_actual_pair_fixture.py
+          write_source "$GITHUB_SHA:tools/native-release/catalog-safe/controller_source_gate.py" controller_source_gate.py
           sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 \
             GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CF_ACTUAL_PAIR_SYNTHETIC=1 TMPDIR=/tmp \
             /usr/bin/python3 -I -B -c 'import sys,unittest; sys.path.insert(0,"/var/lib/cf-actual-pair-source"); unittest.main(module="test_actual_pair_fixture",verbosity=2)'
+          test ! -e /var/lib/cf-controller-verified-source
+          sudo mkdir -m 0700 /var/lib/cf-controller-verified-source
+          for file in build_release.py github_artifact.py finance_guard.py native_release.py release_host.py; do
+            git show "24b35fb10ced2b9b9d68462894dccd662628c749:tools/native-release/$file" |
+              sudo tee "/var/lib/cf-controller-verified-source/$file" >/dev/null
+            sudo chmod 0600 "/var/lib/cf-controller-verified-source/$file"
+          done
+          for file in restore_files.py restore_prepare.py restore_archive.py restore_transform.py; do
+            git show "24b35fb10ced2b9b9d68462894dccd662628c749:tools/yandex-backup/$file" |
+              sudo tee "/var/lib/cf-controller-verified-source/$file" >/dev/null
+            sudo chmod 0600 "/var/lib/cf-controller-verified-source/$file"
+          done
+          sudo cp /var/lib/cf-actual-pair-source/new-cd.py /var/lib/cf-controller-verified-source/cd.py
+          sudo cp /var/lib/cf-actual-pair-source/new-restore_controller.py /var/lib/cf-controller-verified-source/restore_controller.py
+          sudo chmod 0600 /var/lib/cf-controller-verified-source/cd.py /var/lib/cf-controller-verified-source/restore_controller.py
+          sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/python3 -I -B -c \
+            'import sys; sys.path.insert(0,"/var/lib/cf-actual-pair-source"); import controller_source_gate as g; p="/var/lib/cf-controller-verified-source"; s=g.read_sources(p,g.PINS,owner=0); m=g.load_verified(s,("github_artifact","native_release","finance_guard","build_release","release_host","cd"),p); assert m["cd"].MARKET_REPORT_SUCCESSORS[-1]=="936b9dbf08faf800f787d35217b67368c16a0fd74ac0eefb3268752c6d3954fe"; print("PASS verified predecessor dependencies and proposed controller import")'
   guarded-installer-fixture:
     if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
     runs-on: ubuntu-24.04
@@ -188,7 +206,7 @@ jobs:
           test ! -e /var/lib/cf-guarded-installer-source
           test ! -L /var/lib/cf-guarded-installer-source
           sudo mkdir -m 0700 /var/lib/cf-guarded-installer-source
-          for file in production_installer.py test_production_installer.py release_gate.py controller_source_gate.py trigger.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer; do
+          for file in production_installer.py test_production_installer.py release_gate.py controller_source_gate.py systemd_gate.py trigger.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer; do
             git show "$GITHUB_SHA:tools/native-release/catalog-safe/$file" |
               sudo tee "/var/lib/cf-guarded-installer-source/$file" >/dev/null
             sudo chmod 0600 "/var/lib/cf-guarded-installer-source/$file"

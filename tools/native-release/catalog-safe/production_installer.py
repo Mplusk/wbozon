@@ -12,6 +12,7 @@ import secrets
 import stat
 import sys
 import time
+import types
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -36,6 +37,12 @@ _OUTPUTS = (
 )
 _UNIT_NAMES = (_OUTPUTS[3][1], _OUTPUTS[4][1],
                '3dprinta-model-catalog.service', '3dprinta-model-catalog.timer')
+_HELPER_PINS = {
+    'controller_source_gate.py': '8f9b7917b7e266ba263d10db1b35ac9f3fa811592e90a1a1bc4f24ecf6c37d6b',
+    'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
+    'systemd_gate.py': '3a1d38af11c101280d6febc3f12993af7a41e29cf95bf4623ace47c811aa241d',
+}
+_REVIEWED_INVENTORY = '936b9dbf08faf800f787d35217b67368c16a0fd74ac0eefb3268752c6d3954fe'
 _SYSTEMD_SEARCH = (
     'etc/systemd/system.control', 'run/systemd/system.control',
     'run/systemd/transient', 'run/systemd/generator.early',
@@ -331,13 +338,69 @@ def _trusted_source():
         cursor = os.path.dirname(cursor)
 
 
-def _production_preflight(_lock_fd):
-    # The standalone release gate is not yet wired to verified production
-    # dependencies, and systemd activation checks are still incomplete.
-    raise ValueError('Required production preflight unavailable')
+def _trusted_directory(path):
+    path = Path(path)
+    if not path.is_absolute() or '..' in path.parts: raise ValueError('Untrusted controller directory')
+    for directory in (*reversed(path.parents), path):
+        info = directory.lstat()
+        if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or
+                info.st_uid != 0 or info.st_mode & 0o022):
+            raise ValueError('Untrusted controller directory')
 
 
-def install_production():
+def _load_helper(name):
+    if name not in _HELPER_PINS: raise ValueError('Unreviewed preflight helper')
+    path = Path(__file__).resolve(strict=True).parent / name
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or
+                info.st_mode & 0o022 or info.st_size > 1024 * 1024):
+            raise ValueError('Untrusted preflight helper')
+        parts = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk: break
+            parts.append(chunk); total += len(chunk)
+            if total > 1024 * 1024: raise ValueError('Preflight helper too large')
+        final = os.fstat(fd)
+        named = path.lstat()
+        if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) !=
+                (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns) or
+                (final.st_dev, final.st_ino) != (named.st_dev, named.st_ino)):
+            raise ValueError('Preflight helper changed')
+        raw = b''.join(parts).replace(b'\r\n', b'\n')
+        if hashlib.sha256(raw).hexdigest() != _HELPER_PINS[name]:
+            raise ValueError('Preflight helper digest differs')
+    finally:
+        os.close(fd)
+    module = types.ModuleType('cf_catalog_' + name[:-3])
+    module.__file__ = str(path)
+    exec(compile(raw, str(path), 'exec'), module.__dict__)
+    return module
+
+
+def _production_preflight(lock_fd, expected_commit=None):
+    if not isinstance(expected_commit, str) or not re.fullmatch(r'[0-9a-f]{40}', expected_commit):
+        raise ValueError('Reviewed release commit required')
+    source = _load_helper('controller_source_gate.py')
+    release = _load_helper('release_gate.py')
+    units = _load_helper('systemd_gate.py')
+    directory = Path('/usr/local/libexec/wbozon-cd')
+    _trusted_directory(directory)
+    sources = source.read_sources(directory, source.PINS, owner=0)
+    modules = source.load_verified(sources, ('github_artifact', 'native_release', 'finance_guard',
+                                             'build_release', 'release_host', 'cd'), directory)
+    cd = modules['cd']
+    host = modules['release_host'].Host(cd.CONFIG)
+    transaction = cd.Transaction(host)
+    release.verify(host, transaction, cd.market_inventory, lock_fd=lock_fd,
+                   expected_commit=expected_commit, expected_inventory=_REVIEWED_INVENTORY)
+    units.absent(units.systemd_read, units.systemd_jobs)
+
+
+def install_production(expected_commit=None):
     """Install inert artifacts only, with fixed destination paths and no args."""
     if PRODUCTION_GATES_IMPLEMENTED is not True:
         raise ValueError('Required production gates unavailable')
@@ -347,15 +410,16 @@ def install_production():
     templates = _templates()
     root = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        _execute(root, templates, release_preflight=_production_preflight)
+        _execute(root, templates, release_preflight=lambda lock: _production_preflight(lock, expected_commit))
     finally:
         os.close(root)
 
 
 def main():
-    if sys.argv[1:] != ['--install-inert']: return 2
+    if (len(sys.argv) != 3 or sys.argv[1] != '--install-inert' or
+            not re.fullmatch(r'[0-9a-f]{40}', sys.argv[2])): return 2
     try:
-        install_production()
+        install_production(sys.argv[2])
         return 0
     except Exception:
         # No paths, tokens or exception bodies in journals/stdout/stderr.

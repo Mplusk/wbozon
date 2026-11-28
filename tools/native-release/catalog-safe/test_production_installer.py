@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import production_installer as candidate
 import release_gate
@@ -228,6 +229,31 @@ class ProductionInstallerTests(unittest.TestCase):
     def test_production_entry_is_inert_until_gates_are_implemented(self):
         with self.assertRaises(ValueError): candidate.install_production()
         with self.assertRaises(ValueError): candidate._production_preflight(-1)
+
+    def test_pinned_helpers_load_and_wrong_pin_is_refused(self):
+        for name in candidate._HELPER_PINS:
+            self.assertIsNotNone(candidate._load_helper(name))
+        with patch.dict(candidate._HELPER_PINS, {'release_gate.py': '0' * 64}):
+            with self.assertRaises(ValueError): candidate._load_helper('release_gate.py')
+
+    def test_production_preflight_connects_verified_building_blocks(self):
+        calls = []
+        cd = SimpleNamespace(CONFIG='/synthetic-config', Transaction=lambda host: ('txn', host),
+                             market_inventory=lambda _: 'synthetic')
+        host_module = SimpleNamespace(Host=lambda _config: 'synthetic-host')
+        source = SimpleNamespace(PINS={'synthetic': 'pin'},
+                                 read_sources=lambda directory, pins, owner: ('sources', owner),
+                                 load_verified=lambda sources, order, directory: {'cd': cd, 'release_host': host_module})
+        release = SimpleNamespace(verify=lambda *args, **kwargs: calls.append(('release', args, kwargs)))
+        units = SimpleNamespace(absent=lambda *args: calls.append(('units', args)),
+                                systemd_read=lambda *_args: None, systemd_jobs=lambda *_args: None)
+        helpers = {'controller_source_gate.py': source, 'release_gate.py': release, 'systemd_gate.py': units}
+        with patch.object(candidate, '_load_helper', side_effect=lambda name: helpers[name]), \
+                patch.object(candidate, '_trusted_directory'):
+            candidate._production_preflight(17, 'a' * 40)
+        self.assertEqual([entry[0] for entry in calls], ['release', 'units'])
+        self.assertEqual(calls[0][2]['lock_fd'], 17)
+        self.assertEqual(calls[0][2]['expected_commit'], 'a' * 40)
 
 
 if __name__ == '__main__': unittest.main()

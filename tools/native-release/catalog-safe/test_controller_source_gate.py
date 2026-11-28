@@ -53,5 +53,18 @@ class ControllerSourceGateTests(unittest.TestCase):
         self.pins['cd.py'] = hashlib.sha256(invalid).hexdigest()
         with self.assertRaises(SyntaxError): self.read()
 
+    def test_verified_loader_refuses_preloaded_modules_and_cleans_failed_loads(self):
+        names = ('cf_gate_alpha', 'cf_gate_beta')
+        self.addCleanup(lambda: [sys.modules.pop(name, None) for name in names])
+        sources = {'cf_gate_alpha.py': b'value = 7\n',
+                   'cf_gate_beta.py': b'from cf_gate_alpha import value\nresult = value + 1\n'}
+        loaded = gate.load_verified(sources, names, self.root)
+        self.assertEqual(loaded['cf_gate_beta'].result, 8)
+        with self.assertRaises(ValueError): gate.load_verified(sources, names, self.root)
+        for name in names: sys.modules.pop(name, None)
+        sources['cf_gate_beta.py'] = b'raise RuntimeError("synthetic")\n'
+        with self.assertRaises(RuntimeError): gate.load_verified(sources, names, self.root)
+        self.assertTrue(all(name not in sys.modules for name in names))
+
 
 if __name__ == '__main__': unittest.main()

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
+import types
 
 
 PINS = {
@@ -70,3 +72,31 @@ def read_sources(directory, pins, *, owner):
             raise ValueError('Controller directory changed while reading')
         return sources
     finally: os.close(fd)
+
+
+def load_verified(sources, order, directory):
+    """Compile only previously verified source bytes, without loading pyc files.
+
+    Caller is responsible for authenticating sources and the parent path.
+    Refuse preloaded names so an unrelated import cannot substitute a module.
+    """
+    if (not isinstance(sources, dict) or not isinstance(order, tuple) or not order or
+            len(order) != len(set(order)) or
+            any(not isinstance(name, str) or re.fullmatch(r'[a-z][a-z0-9_]*', name) is None or
+                name + '.py' not in sources or not isinstance(sources[name + '.py'], bytes) or name in sys.modules
+                for name in order)):
+        raise ValueError('Untrusted or preloaded controller module')
+    added = []
+    try:
+        for name in order:
+            path = str(Path(directory) / (name + '.py'))
+            module = types.ModuleType(name)
+            module.__file__ = path
+            module.__package__ = ''
+            sys.modules[name] = module
+            added.append(name)
+            exec(compile(sources[name + '.py'], path, 'exec'), module.__dict__)
+        return {name: sys.modules[name] for name in order}
+    except BaseException:
+        for name in reversed(added): sys.modules.pop(name, None)
+        raise
