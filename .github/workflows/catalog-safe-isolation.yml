@@ -14,6 +14,7 @@ on:
       - 'services/email-auth/Dockerfile'
       - 'services/email-auth/.dockerignore'
       - 'tools/native-release/catalog-safe/**'
+      - 'tools/native-test-bundle/requirements-offline.lock'
       - 'tools/native-release/release_host.py'
       - 'tools/yandex-backup/restore_controller.py'
       - 'tools/yandex-backup/restore_transform.py'
@@ -43,6 +44,9 @@ jobs:
         working-directory: tools/native-release/catalog-safe
         run: |
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_trigger
+      - name: Test synthetic portal fixture boundaries
+        run: |
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest discover -s tools/native-release/catalog-safe/staging -p 'test_synthetic_portal_*.py' -v
   disposable-systemd:
     if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
     runs-on: ubuntu-24.04
@@ -62,3 +66,52 @@ jobs:
         run: |
           sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_SYNTHETIC_STAGING=1 \
             python3 -B tools/native-release/catalog-safe/staging/run_helper_stop_fixture.py
+  portal-e2e:
+    if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare root-owned hash-locked test runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e /opt/cf-catalog-e2e-venv
+          test ! -L /opt/cf-catalog-e2e-venv
+          test "$(stat -c '%u %a' /opt)" = '0 755'
+          sudo /usr/bin/python3 -m venv --copies /opt/cf-catalog-e2e-venv
+          git show "$GITHUB_SHA:tools/native-test-bundle/requirements-offline.lock" |
+            sudo tee /opt/cf-catalog-e2e-venv/requirements.lock >/dev/null
+          sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 \
+            /opt/cf-catalog-e2e-venv/bin/python -I -m pip install --isolated --no-cache-dir \
+            --only-binary=:all: --require-hashes -r /opt/cf-catalog-e2e-venv/requirements.lock
+          test ! -L /opt/cf-catalog-e2e-venv/bin/python
+          test "$(stat -c '%u %a' /opt/cf-catalog-e2e-venv/bin/python)" = '0 755'
+          sudo /usr/bin/python3 -I - <<'PY'
+          import os, pathlib, stat
+          root = pathlib.Path('/opt/cf-catalog-e2e-venv')
+          for current, dirs, files in os.walk(root, followlinks=False):
+              for path in [pathlib.Path(current)] + [pathlib.Path(current, n) for n in dirs + files]:
+                  st = path.lstat()
+                  assert st.st_uid == 0
+                  if stat.S_ISLNK(st.st_mode):
+                      assert path.resolve(strict=True).is_relative_to(root)
+                  else:
+                      assert (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) and not st.st_mode & 0o022
+          PY
+      - name: Exercise isolated portal and synthetic restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git show "$GITHUB_SHA:tools/native-release/catalog-safe/staging/run_portal_e2e_fixture.py" |
+            sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_SYNTHETIC_STAGING=1 \
+              CATALOG_STAGING_VENV_HASH_VERIFIED=1 GITHUB_SHA="$GITHUB_SHA" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+              CATALOG_STAGING_PYTHON=/opt/cf-catalog-e2e-venv/bin/python \
+              /opt/cf-catalog-e2e-venv/bin/python -I -B -

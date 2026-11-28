@@ -34,3 +34,21 @@ only. It creates a private synthetic CA and a loopback-only network namespace;
 it does not exercise portal code or provider DNS from that code. Do not add it
 to CI until namespace identity, no-egress checks and fail-closed cleanup have
 been independently reviewed. It has not been run.
+
+`run_portal_e2e_fixture.py` is another **unrun, unreviewed synthetic prototype**.
+It builds the service and all executable fixtures from `git archive` of the
+exact `GITHUB_SHA` into a root-owned checkout; do not invoke the script itself
+from a runner-writable checkout under sudo. A future reviewed CI must feed its
+exact committed contents directly from `git show "$GITHUB_SHA:<path>"` to an
+isolated Python process or use an equivalently verified root-owned copy. The
+mock provider is loopback-only with a synthetic CA and per-unit host/CA binds.
+The actual portal, timer trigger, vault and HTML are exercised only with
+synthetic keys and a synthetic, deliberately short-lived session. The real
+`restore_controller.recover`, `restore_files.snapshot/rollback`, systemd stop
+and portal cgroup-empty check are exercised, but the Transaction/Host facade,
+gate lock and nft admission barrier are synthetic stubs. The harness does not
+prove production release provenance, real restore admission, real provider
+behavior or an in-flight-helper/controller combination. Unit and network
+cleanup is fail-closed; state, synthetic credentials and other fixture files
+are deliberately left for disposal of the disposable runner. Do not run it on
+the production server or on any persistent/shared host.
