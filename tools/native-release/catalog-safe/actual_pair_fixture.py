@@ -22,10 +22,20 @@ MARKER = b'synthetic-actual-pair-v1\n'
 def _root(path):
     if (os.geteuid() != 0 or os.environ.get('GITHUB_ACTIONS') != 'true' or
             os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or
-            os.environ.get('CF_ACTUAL_PAIR_SYNTHETIC') != '1' or
-            not re.fullmatch(r'/tmp/cf-actual-pair-[A-Za-z0-9_-]{6,80}', str(path))):
+            os.environ.get('CF_ACTUAL_PAIR_SYNTHETIC') != '1'):
         raise ValueError('Disposable synthetic fixture required')
     root = Path(path)
+    temporary = re.fullmatch(r'/tmp/cf-actual-pair-[A-Za-z0-9_-]{6,80}', str(root)) is not None
+    vm_root = (os.environ.get('CF_ACTUAL_PAIR_QEMU') == '1' and
+               re.fullmatch(r'/var/lib/cf-actual-pair-reboot/cf-actual-pair-[A-Za-z0-9_-]{6,80}', str(root)) is not None)
+    if vm_root:
+        parent = root.parent.lstat()
+        vm_root = (not root.parent.is_symlink() and stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and
+                   stat.S_IMODE(parent.st_mode) == 0o700 and
+                   Path('/sys/class/dmi/id/product_uuid').read_text().strip().lower() ==
+                   'cfe2026b-11aa-4c19-9ddd-001122334455' and
+                   Path('/etc/cf-reboot-fixture-only').read_text() == 'disposable-qemu-only\n')
+    if not (temporary or vm_root): raise ValueError('Synthetic fixture path required')
     st = root.lstat()
     if root.is_symlink() or not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700:
         raise ValueError('Untrusted synthetic fixture')
