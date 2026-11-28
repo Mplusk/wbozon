@@ -232,6 +232,12 @@ class ProductionInstallerTests(unittest.TestCase):
         self.assertTrue(self.target(0).exists()); self.assertFalse(self.target(1).exists())
         with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
         with self.assertRaises(ValueError): self.verify_artifacts()
+        token_identity = self.target(0).stat().st_ino
+        candidate.install_fixture(str(self.root), resume=True)
+        self.assertIsNone(self.verify_artifacts())
+        self.assertEqual(token_identity, self.target(0).stat().st_ino)
+        candidate.install_fixture(str(self.root), resume=True)
+        self.assertEqual(token_identity, self.target(0).stat().st_ino)
 
     def test_busy_deploy_lock_never_creates_journal(self):
         import fcntl
@@ -265,9 +271,35 @@ class ProductionInstallerTests(unittest.TestCase):
                                 capture_output=True, timeout=10, check=False)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', b''))
 
-    def test_production_entry_is_inert_until_gates_are_implemented(self):
+    def test_production_entry_requires_explicit_release_identity(self):
         with self.assertRaises(ValueError): candidate.install_production()
         with self.assertRaises(ValueError): candidate._production_preflight(-1)
+
+    def test_activation_recovers_unknown_command_result_without_repeating(self):
+        candidate.install_fixture(str(self.root))
+        states = [('disabled', 'inactive', 'dead'), ('enabled', 'inactive', 'dead'),
+                  ('enabled', 'active', 'waiting')]
+        observed = 0
+        commands = []
+        fd = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        def change(action):
+            nonlocal observed
+            observed += 1
+            commands.append(action)
+            raise TimeoutError('unknown completion')
+        def activate(release='synthetic-release'):
+            candidate._activate(fd, release, self.verify_artifacts,
+                                lambda *, reconcile: states[observed], change)
+        with self.assertRaises(TimeoutError): activate()
+        with self.assertRaises(ValueError): activate('other-release')
+        with self.assertRaises(TimeoutError): activate()
+        activate()
+        activate()
+        self.assertEqual(commands, ['enable', 'start'])
+        observed = 0
+        with self.assertRaises(ValueError): activate()
+        self.assertEqual(commands, ['enable', 'start'])
 
     def test_pinned_helpers_load_and_wrong_pin_is_refused(self):
         for name in candidate._HELPER_PINS:

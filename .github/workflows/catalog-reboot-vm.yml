@@ -5,6 +5,8 @@ on:
     paths:
       - 'tools/native-release/catalog-safe/controller_bootstrap_fixture.py'
       - 'tools/native-release/catalog-safe/actual_pair_fixture.py'
+      - 'tools/native-release/catalog-safe/controller_upgrade.py'
+      - 'tools/native-release/catalog-safe/staging/upgrade_reboot_guest.py'
       - 'tools/native-release/catalog-safe/staging/reboot_vm_guest.py'
       - 'tools/native-release/catalog-safe/staging/actual_pair_reboot_guest.py'
       - 'tools/native-release/catalog-safe/staging/make_reboot_vm_userdata.py'
@@ -61,6 +63,10 @@ jobs:
           test "$(grep -c 'CF_REBOOT_TEST_PASS three transitions and interrupted rollbacks' "$RUNNER_TEMP/cf-serial.log")" -ge 1
           ! grep -q 'CF_REBOOT_TEST_FAIL' "$RUNNER_TEMP/cf-serial.log"
   actual-controller-pair-reboots:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [actual-pair, production-upgrade]
     if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -85,7 +91,7 @@ jobs:
             https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img \
             --output "$RUNNER_TEMP/cf-base.img"
           printf '%s  %s\n' '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94' "$RUNNER_TEMP/cf-base.img" | sha256sum -c -
-          python3 -B tools/native-release/catalog-safe/staging/make_reboot_vm_userdata.py --actual-pair "$RUNNER_TEMP/cf-user-data"
+          python3 -B tools/native-release/catalog-safe/staging/make_reboot_vm_userdata.py "--${{ matrix.scenario }}" "$RUNNER_TEMP/cf-user-data"
           printf '%s\n' 'version: 2' 'ethernets: {}' > "$RUNNER_TEMP/cf-network-config"
           cloud-localds --network-config="$RUNNER_TEMP/cf-network-config" "$RUNNER_TEMP/cf-seed.img" "$RUNNER_TEMP/cf-user-data"
       - name: Reboot guest during exact controller-pair transition and recovery
@@ -106,6 +112,11 @@ jobs:
           grep -n -E 'CF_ACTUAL_PAIR|Traceback|File "/usr/local/lib/cf-reboot-fixture|[A-Za-z]+Error:|cf-reboot-driver.service' "$RUNNER_TEMP/cf-serial.log" | tail -n 100 || true
           tail -n 80 "$RUNNER_TEMP/cf-serial.log" || true
           test "$status" -eq 0
-          test "$(grep -c 'CF_ACTUAL_PAIR_RESTART' "$RUNNER_TEMP/cf-serial.log")" -ge 4
-          test "$(grep -c 'CF_ACTUAL_PAIR_PASS two transitions and interrupted rollbacks' "$RUNNER_TEMP/cf-serial.log")" -ge 1
+          if test '${{ matrix.scenario }}' = production-upgrade; then
+            test "$(grep -c 'CF_UPGRADE_RESTART' "$RUNNER_TEMP/cf-serial.log")" -eq 2
+            grep -q 'CF_UPGRADE_PASS' "$RUNNER_TEMP/cf-serial.log"
+          else
+            test "$(grep -c 'CF_ACTUAL_PAIR_RESTART' "$RUNNER_TEMP/cf-serial.log")" -ge 4
+            test "$(grep -c 'CF_ACTUAL_PAIR_PASS two transitions and interrupted rollbacks' "$RUNNER_TEMP/cf-serial.log")" -ge 1
+          fi
           ! grep -q 'CF_ACTUAL_PAIR_FAIL' "$RUNNER_TEMP/cf-serial.log"

@@ -1,7 +1,7 @@
 """Read actual systemd properties in a disposable GitHub-hosted VM only.
 
-This creates only synthetic files with the proposed catalog unit names, never
-enables or starts the units, and must not run on a real or self-hosted machine.
+This starts and enables the proposed timer using synthetic files and an
+isolated state directory on a fresh GitHub-hosted runner.
 """
 import hashlib
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 def command(args, *, allow_failure=False):
@@ -31,6 +32,7 @@ def main():
         raise ValueError('Untrusted synthetic sources')
     sys.path.insert(0, str(source))
     import systemd_gate as gate
+    import production_installer as installer
     pins = {
         gate.SERVICE: 'b8211251620acc46d3d8d1468d363ef3cbecef6061e8452e3908476451a73cd7',
         gate.TIMER: '2edee21cb48a9d4be557adc6d741f7d347f8e2f8146d52e73677248c87a7626f',
@@ -83,9 +85,33 @@ def main():
         fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, 'wb') as out: out.write(b'synthetic-systemd-token-only')
         written[token] = b'synthetic-systemd-token-only'
-        command(['/usr/bin/systemctl', 'daemon-reload']); loaded = True
+        loaded = True
         try:
-            gate.preactivation(read, jobs)
+            with tempfile.TemporaryDirectory(prefix='catalog-activation-') as state:
+                fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+                commands = []
+                def change(action):
+                    installer._timer_command(action)
+                    commands.append(action)
+                    raise TimeoutError('Simulated lost reply after a successful operation')
+                def verify_files():
+                    for path, expected in written.items():
+                        if path.is_symlink() or path.read_bytes() != expected:
+                            raise RuntimeError('Synthetic input changed')
+                def activate():
+                    installer._activate(fd, 'isolated-release', verify_files,
+                                        lambda **kw: gate.preactivation(read, jobs, **kw), change)
+                try:
+                    for action in ('enable', 'start'):
+                        try: activate()
+                        except TimeoutError: pass
+                        else: raise RuntimeError('Missed simulated interruption')
+                        if commands[-1] != action: raise RuntimeError('Unexpected timer action')
+                    activate()
+                    activate()
+                    if commands != ['enable', 'start']: raise RuntimeError('Repeated timer action')
+                finally:
+                    os.close(fd)
         except Exception:
             # Only synthetic unit metadata is printed; no token values.
             for unit, fields in ((gate.SERVICE, gate.SERVICE_FIELDS), (gate.TIMER, gate.TIMER_FIELDS)):
@@ -94,6 +120,8 @@ def main():
         print('PASS synthetic exact unit files and effective systemd properties', flush=True)
     finally:
         if loaded:
+            command(['/usr/bin/systemctl', 'stop', gate.TIMER])
+            command(['/usr/bin/systemctl', '--no-reload', 'disable', gate.TIMER])
             for unit in (gate.SERVICE, gate.TIMER):
                 if read(unit, ('ActiveState',)).get('ActiveState') != 'inactive' or jobs(unit):
                     raise RuntimeError('Synthetic unit unexpectedly active')

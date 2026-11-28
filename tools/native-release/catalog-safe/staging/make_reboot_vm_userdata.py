@@ -53,18 +53,22 @@ def encoded(path, contents, permissions='0600'):
 
 def main():
     args = sys.argv[1:]
-    actual = len(args) == 2 and args[0] == '--actual-pair'
+    production_upgrade = len(args) == 2 and args[0] == '--production-upgrade'
+    actual = len(args) == 2 and (args[0] == '--actual-pair' or production_upgrade)
     if actual: args = args[1:]
     if len(args) != 1: raise SystemExit('usage: make_reboot_vm_userdata.py [--actual-pair] OUTPUT')
     files = [
         encoded('/etc/cf-reboot-fixture-only', 'disposable-qemu-only\n'),
         encoded('/usr/local/lib/cf-reboot-fixture/reboot_vm_guest.py',
-                (ACTUAL_GUEST if actual else GUEST).read_bytes()),
+                ((HERE / 'upgrade_reboot_guest.py') if production_upgrade else ACTUAL_GUEST if actual else GUEST).read_bytes()),
         encoded('/etc/systemd/system/cf-reboot-driver.service', DRIVER_UNIT, '0644'),
         encoded('/etc/systemd/system/cf-reboot-entry.service', ENTRY_UNIT, '0644'),
         encoded('/usr/local/sbin/cf-reboot-setup', SETUP, '0700'),
     ]
     if actual:
+        if production_upgrade:
+            files.append(encoded('/usr/local/lib/cf-reboot-fixture/controller_upgrade.py',
+                                 (HERE.parent / 'controller_upgrade.py').read_bytes()))
         commit = os.environ.get('GITHUB_SHA', '')
         if not re.fullmatch('[0-9a-f]{40}', commit): raise ValueError('Exact candidate commit required')
         files.append(encoded('/usr/local/lib/cf-reboot-fixture/actual_pair_fixture.py', ACTUAL_FIXTURE.read_bytes()))

@@ -99,8 +99,8 @@ def absent(read, jobs):
             raise ValueError('Unexpected existing catalog unit')
 
 
-def preactivation(read, jobs):
-    """Require exact expected loaded settings and no queued unit operations."""
+def preactivation(read, jobs, *, reconcile=False):
+    """Check loaded settings and return the stable, observed timer state."""
     for unit in (SERVICE, TIMER, *LEGACY): _no_jobs(jobs, unit)
     for unit in LEGACY:
         if _read(read, unit, UNLOADED_FIELDS) != {'LoadState': 'not-found', 'ActiveState': 'inactive', 'FragmentPath': ''}:
@@ -120,18 +120,28 @@ def preactivation(read, jobs):
         raise ValueError('Catalog network confinement differs')
     command = ('{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I -B ' + TRIGGER +
                ' ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }')
-    if service['ExecStart'] != command:
+    ran_once = (reconcile and re.fullmatch(
+        re.escape(command.split(' ; start_time=')[0]) +
+        r' ; start_time=[^;{}]+ ; stop_time=[^;{}]+ ; pid=[0-9]+ ; code=[a-z()]+ ; status=[0-9]+/[A-Za-z0-9]+ \}',
+        service['ExecStart']))
+    if service['ExecStart'] != command and not ran_once:
         raise ValueError('Catalog trigger differs')
     for name in ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost', 'PartOf', 'BoundBy',
                  'RequiredBy', 'ConsistsOf', 'PropagatesStopTo'):
         if service[name]: raise ValueError('Unexpected catalog hook or dependency')
     if service['TriggeredBy'] not in ('', TIMER): raise ValueError('Unexpected catalog trigger')
     timer = _read(read, TIMER, TIMER_FIELDS)
-    expected_timer = {'LoadState': 'loaded', 'ActiveState': 'inactive', 'SubState': 'dead', 'UnitFileState': 'disabled',
+    expected_timer = {'LoadState': 'loaded',
                       'FragmentPath': ROOT + TIMER, 'DropInPaths': '', 'NeedDaemonReload': 'no', 'Unit': SERVICE,
                       'Persistent': 'yes'}
     if any(timer.get(name) != value for name, value in expected_timer.items()):
         raise ValueError('Catalog timer settings differ')
+    state = (timer['UnitFileState'], timer['ActiveState'], timer['SubState'])
+    allowed = {('disabled', 'inactive', 'dead')}
+    if reconcile:
+        allowed.update({('enabled', 'inactive', 'dead'), ('enabled', 'active', 'waiting')})
+    if state not in allowed:
+        raise ValueError('Unexpected catalog timer state')
     calendar = timer['TimersCalendar']
     if (calendar.count('OnCalendar=') != 1 or
             re.fullmatch(r'\{ OnCalendar=\*-\*-\* \*:00,30:00 Europe/Moscow ; next_elapse=[^{}]* \}', calendar) is None):
@@ -144,3 +154,4 @@ def preactivation(read, jobs):
             _read(read, TIMER, TIMER_FIELDS) != timer):
         raise ValueError('Catalog unit changed during preflight')
     for unit in (SERVICE, TIMER, *LEGACY): _no_jobs(jobs, unit)
+    return state

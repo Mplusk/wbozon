@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 SOURCE = Path('/var/lib/cf-broker-drain-source')
 BROKER = r'''import fcntl, os, sys, time
@@ -87,7 +87,12 @@ def main():
     os.environ['CF_ACTUAL_PAIR_SYNTHETIC'] = '1'
     root = Path(tempfile.mkdtemp(prefix='cf-actual-pair-', dir='/tmp'))
     os.chmod(root, 0o700)
-    prefix = 'cf-broker-' + uuid.uuid4().hex[:16]
+    sys.path.insert(0, str(SOURCE))
+    import controller_upgrade
+    prefix = 'wbozon-restore'
+    for unit in (prefix + '.socket', prefix + '@catalogprobe.service'):
+        if command(['/usr/bin/systemctl', 'show', unit, '-p', 'LoadState', '--value'], check=False).stdout.strip() != b'not-found':
+            raise RuntimeError('Disposable VM already has a restore unit')
     sockunit, service = prefix + '.socket', prefix + '@.service'
     sockpath = Path('/run') / (prefix + '.sock')
     unitpaths = []
@@ -104,11 +109,11 @@ def main():
             new = (SOURCE / ('new-' + name)).read_bytes()
             for directory, data in (('installed', old), ('old', old), ('new', new)):
                 target = root / directory / name
-                target.write_bytes(data); target.chmod(0o600)
+                target.write_bytes(data); target.chmod(0o644 if directory == 'installed' else 0o600)
         script = root / 'synthetic_broker.py'; script.write_text(BROKER); script.chmod(0o600)
         units = {
             sockunit: '[Socket]\nListenStream=' + str(sockpath) + '\nAccept=yes\nSocketMode=0600\n',
-            service: '[Service]\nType=oneshot\nStandardInput=socket\nExecStart=/usr/bin/python3 -I -B ' +
+            service: '[Service]\nSlice=system.slice\nType=oneshot\nStandardInput=socket\nExecStart=/usr/bin/python3 -I -B ' +
                      str(script) + ' ' + str(root) + '\n',
         }
         for name, data in units.items():
@@ -122,19 +127,25 @@ def main():
         event = await_one(root / 'state', 'entered-')
         if event.read_text() != '00': raise RuntimeError('Predecessor import differs')
         pid = event.name.removeprefix('entered-')
-        command(['/usr/bin/systemctl', 'stop', sockunit])
-        if not unit_active(prefix): raise RuntimeError('Expected in-flight broker absent')
-        try: connect(sockpath)
-        except OSError: pass
-        else: raise RuntimeError('Stopped synthetic socket accepted a new client')
-        # The still-running process is explicitly drained before replacement.
-        (root / 'state' / ('release-' + pid)).touch(mode=0o600)
+        def drain():
+            if pid not in controller_upgrade.broker_processes(Path('/proc')):
+                raise RuntimeError('Existing restore process must be identified')
+            (root / 'state' / 'draining').touch()
+            controller_upgrade.drain_brokers()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            task = executor.submit(controller_upgrade.transition, root / 'installed', root / 'new',
+                                   validate=lambda: None, drain=drain)
+            try:
+                await_one(root / 'state', 'draining')
+                if (root / 'installed/cd.py').read_bytes() != (root / 'old/cd.py').read_bytes():
+                    raise RuntimeError('Release was admitted while old restore was running')
+            finally:
+                (root / 'state' / ('release-' + pid)).touch(mode=0o600)
+            task.result(timeout=20)
         done = await_one(root / 'state', 'done-')
         if done.read_text() != '00': raise RuntimeError('Old process unexpectedly changed generation')
         await_drained(prefix)
-        pair.transition(str(root))
         event.unlink(); done.unlink(); (root / 'state' / ('release-' + pid)).unlink()
-        command(['/usr/bin/systemctl', 'start', sockunit])
         connect(sockpath)
         event = await_one(root / 'state', 'entered-')
         if event.read_text() != '11': raise RuntimeError('Successor import differs')
@@ -143,7 +154,7 @@ def main():
         done = await_one(root / 'state', 'done-')
         if done.read_text() != '11': raise RuntimeError('Successor process unexpectedly changed generation')
         await_drained(prefix)
-        print('PASS synthetic socket stop, in-flight broker drain and exact-pair import')
+        print('PASS live socket and in-flight restore during controller upgrade on disposable systemd')
     finally:
         command(['/usr/bin/systemctl', 'stop', sockunit], check=False)
         command(['/usr/bin/systemctl', 'stop', prefix + '@*.service'], check=False)

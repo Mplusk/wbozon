@@ -47,6 +47,7 @@ jobs:
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_release_gate
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_systemd_gate
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_controller_source_gate
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_controller_upgrade
       - name: Test synthetic portal fixture boundaries
         run: |
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest discover -s tools/native-release/catalog-safe/staging -p 'test_synthetic_portal_*.py' -v
@@ -123,7 +124,7 @@ jobs:
           test ! -e /var/lib/cf-systemd-gate-source
           test ! -L /var/lib/cf-systemd-gate-source
           sudo mkdir -m 0700 /var/lib/cf-systemd-gate-source
-          for file in systemd_gate.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer trigger.py; do
+          for file in production_installer.py activation_file_gate.py systemd_gate.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer trigger.py; do
             git show "$GITHUB_SHA:tools/native-release/catalog-safe/$file" | sudo tee "/var/lib/cf-systemd-gate-source/$file" >/dev/null
             sudo chmod 0600 "/var/lib/cf-systemd-gate-source/$file"
             test "$(sudo stat -c '%u %a %h' "/var/lib/cf-systemd-gate-source/$file")" = '0 600 1'
@@ -255,6 +256,7 @@ jobs:
           copy_source "$GITHUB_SHA:tools/native-release/cd.py" new-cd.py
           copy_source "$GITHUB_SHA:tools/yandex-backup/restore_controller.py" new-restore_controller.py
           copy_source "$GITHUB_SHA:tools/native-release/catalog-safe/actual_pair_fixture.py" actual_pair_fixture.py
+          copy_source "$GITHUB_SHA:tools/native-release/catalog-safe/controller_upgrade.py" controller_upgrade.py
           git show "$GITHUB_SHA:tools/native-release/catalog-safe/staging/run_broker_drain_fixture.py" |
             sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
               CF_BROKER_DRAIN_SYNTHETIC=1 /usr/bin/python3 -I -B -
