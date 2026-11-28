@@ -9,8 +9,12 @@ import uuid
 from pathlib import Path
 
 import release_host
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'yandex-backup'))
-import restore_controller
+_backup_modules = str(Path(__file__).resolve().parents[1] / 'yandex-backup')
+sys.path.insert(0, _backup_modules)
+try:
+    import restore_controller
+finally:
+    sys.path.remove(_backup_modules)
 
 
 @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0
