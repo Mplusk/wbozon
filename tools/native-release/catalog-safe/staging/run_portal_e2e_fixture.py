@@ -220,7 +220,27 @@ def main():
             if (Path('/run/systemd/system') / name).read_text(encoding='utf-8') != expected:
                 raise RuntimeError('Synthetic unit changed before startup')
         print('STAGE synthetic portal startup', flush=True)
-        command(['/usr/bin/systemctl', 'start', portal_unit])
+        try:
+            command(['/usr/bin/systemctl', 'start', portal_unit])
+        except Exception:
+            # Expose only finite service-state codes. Never print journal,
+            # command line, environment, credential paths or provider bodies.
+            for prop in ('ActiveState', 'SubState', 'Result', 'ExecMainCode', 'ExecMainStatus'):
+                try:
+                    value = command(['/usr/bin/systemctl', 'show', portal_unit,
+                                     '--property=' + prop, '--value']).decode('ascii').strip()
+                    if re.fullmatch(r'[A-Za-z0-9_-]{1,32}', value):
+                        print('SYNTHETIC_START_' + prop + '=' + value, flush=True)
+                except Exception:
+                    pass
+            try:
+                raw = command(['/usr/bin/systemctl', 'show', portal_unit,
+                               '--property=ExecStartPre', '--value']).decode('ascii')
+                status = re.findall(r'\bstatus=([0-9]+)', raw)
+                if status: print('SYNTHETIC_START_PRE_STATUS=' + status[-1], flush=True)
+            except Exception:
+                pass
+            raise
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             try:
