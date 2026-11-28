@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import production_installer as candidate
+import release_gate
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0,
@@ -63,6 +64,19 @@ class ProductionInstallerTests(unittest.TestCase):
         with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
         self.assertEqual(existing.read_text(), 'synthetic preexisting')
         self.assertFalse((self.state / candidate._JOURNAL).exists())
+
+    def test_release_preflight_fails_before_writes_under_the_same_held_lock(self):
+        called = []
+        def refuse(lock_fd):
+            release_gate.check_lock(lock_fd, self.lock)
+            called.append(True)
+            raise ValueError('synthetic release mismatch')
+        with self.assertRaises(ValueError):
+            candidate.install_fixture(str(self.root), release_preflight=refuse)
+        self.assertEqual(called, [True])
+        self.assertFalse((self.state / candidate._JOURNAL).exists())
+        self.assertFalse(self.target(0).exists())
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
 
     def test_market_hold_blocks_before_journal(self):
         hold = self.root / 'opt/3dprinta-portal/.market-cutover-pending'
@@ -200,6 +214,7 @@ class ProductionInstallerTests(unittest.TestCase):
 
     def test_production_entry_is_inert_until_gates_are_implemented(self):
         with self.assertRaises(ValueError): candidate.install_production()
+        with self.assertRaises(ValueError): candidate._production_preflight(-1)
 
 
 if __name__ == '__main__': unittest.main()

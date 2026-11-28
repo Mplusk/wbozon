@@ -232,7 +232,7 @@ def _publish(directory, name, mode, data):
     os.fsync(directory)
 
 
-def _execute(root_fd, templates):
+def _execute(root_fd, templates, *, release_preflight=None):
     import fcntl
     root_info = os.fstat(root_fd)
     if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != 0 or root_info.st_mode & 0o022:
@@ -264,6 +264,12 @@ def _execute(root_fd, templates):
         for directory in (libexec, systemd, state):
             if any(item.startswith(_STAGE) for item in os.listdir(directory)):
                 raise ValueError('Unreconciled staged file')
+        # Testable hook: a reviewed release gate must run under this same lock
+        # before any journal or output is written. Production is still disabled
+        # until the complete preflight and activation transaction are wired.
+        if release_preflight is not None:
+            if not callable(release_preflight): raise ValueError('Invalid release preflight')
+            release_preflight(lock)
         journal = os.open(_JOURNAL, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                           0o600, dir_fd=state)
         stack.callback(os.close, journal)
@@ -287,7 +293,7 @@ def _execute(root_fd, templates):
         os.fsync(state)
 
 
-def install_fixture(root):
+def install_fixture(root, *, release_preflight=None):
     """Test-only redirection; accepts no live host paths."""
     if (sys.platform != 'linux' or os.geteuid() != 0 or os.environ.get('GITHUB_ACTIONS') != 'true' or
             os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or os.environ.get('CATALOG_INSTALLER_SYNTHETIC') != '1'):
@@ -305,7 +311,7 @@ def install_fixture(root):
         st = os.fstat(marker)
         if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or st.st_mode & 0o077 or
                 os.read(marker, len(_MARKER) + 1) != _MARKER): raise ValueError('Invalid synthetic marker')
-        _execute(fd, _templates())
+        _execute(fd, _templates(), release_preflight=release_preflight)
 
 
 def _trusted_source():
@@ -325,6 +331,12 @@ def _trusted_source():
         cursor = os.path.dirname(cursor)
 
 
+def _production_preflight(_lock_fd):
+    # The standalone release gate is not yet wired to verified production
+    # dependencies, and systemd activation checks are still incomplete.
+    raise ValueError('Required production preflight unavailable')
+
+
 def install_production():
     """Install inert artifacts only, with fixed destination paths and no args."""
     if PRODUCTION_GATES_IMPLEMENTED is not True:
@@ -335,7 +347,7 @@ def install_production():
     templates = _templates()
     root = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        _execute(root, templates)
+        _execute(root, templates, release_preflight=_production_preflight)
     finally:
         os.close(root)
 
