@@ -53,44 +53,9 @@ def main():
         # Only this disposable VM is affected; do not copy this setup to a server.
         command(['/usr/bin/systemctl', 'start', 'dbus.service'])
     def read(unit, fields):
-        raw = command(['/usr/bin/systemctl', 'show', '--all', unit, '--property=' + ','.join(fields)], allow_failure=True)
-        result = {}
-        for line in raw.splitlines():
-            if '=' in line:
-                name, value = line.split('=', 1)
-                if name in fields:
-                    if name in result: raise RuntimeError('Duplicate synthetic property')
-                    result[name] = value
-        hooks = ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost')
-        if unit == gate.SERVICE and (('LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]') or
-                                     any(name in fields and name not in result for name in hooks)):
-            # Keep a D-Bus reference while querying: an inactive unit can be
-            # garbage-collected between two independent busctl processes.
-            import dbus
-            bus = dbus.SystemBus()
-            manager = dbus.Interface(bus.get_object('org.freedesktop.systemd1', '/org/freedesktop/systemd1'),
-                                     'org.freedesktop.systemd1.Manager')
-            unit_path = str(manager.LoadUnit(unit))
-            if not unit_path.startswith('/org/freedesktop/systemd1/unit/'):
-                raise RuntimeError('Synthetic unit D-Bus path unavailable')
-            manager.RefUnit(unit)
-            try:
-                props = dbus.Interface(bus.get_object('org.freedesktop.systemd1', unit_path),
-                                       'org.freedesktop.DBus.Properties')
-                if 'LoadCredential' in fields:
-                    credential = [(str(item[0]), str(item[1])) for item in
-                                  props.Get('org.freedesktop.systemd1.Service', 'LoadCredential')]
-                    if len(credential) != 1: raise RuntimeError('Synthetic credential mapping unavailable')
-                    result['LoadCredential'] = credential[0][0] + ':' + credential[0][1]
-                for name in hooks:
-                    if name in fields and name not in result:
-                        value = props.Get('org.freedesktop.systemd1.Service', name)
-                        result[name] = '' if len(value) == 0 else 'configured'
-            finally:
-                manager.UnrefUnit(unit)
-        return result
+        return gate.systemd_read(unit, fields)
     def jobs(unit):
-        return command(['/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', unit], allow_failure=True).strip()
+        return gate.systemd_jobs(unit)
     gate.absent(read, jobs)
     targets = {
         Path(gate.ROOT) / gate.SERVICE: source_bytes[gate.SERVICE],

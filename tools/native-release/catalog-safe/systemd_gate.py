@@ -5,6 +5,7 @@ hold the deployment lock, and recheck state immediately before activation.
 Unknown systemd renderings intentionally fail closed.
 """
 import re
+import subprocess
 
 SERVICE = '3dprinta-model-catalog-refresh.service'
 TIMER = '3dprinta-model-catalog-refresh.timer'
@@ -22,6 +23,61 @@ SERVICE_FIELDS = ('LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'Frag
 TIMER_FIELDS = ('LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'FragmentPath', 'DropInPaths',
                 'NeedDaemonReload', 'Unit', 'TimersCalendar', 'Persistent')
 UNLOADED_FIELDS = ('LoadState', 'ActiveState', 'FragmentPath')
+
+
+def _systemctl(args):
+    result = subprocess.run(['/usr/bin/systemctl', *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, timeout=20, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'})
+    if result.returncode or len(result.stdout) > 65536:
+        raise ValueError('Systemd query unavailable')
+    return result.stdout
+
+
+def systemd_jobs(unit):
+    if unit not in (SERVICE, TIMER, *LEGACY): raise ValueError('Unexpected catalog unit')
+    return _systemctl(['list-jobs', '--no-legend', '--no-pager', unit]).strip()
+
+
+def systemd_read(unit, fields):
+    if (unit not in (SERVICE, TIMER, *LEGACY) or not isinstance(fields, tuple) or
+            any(not re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', name) for name in fields)):
+        raise ValueError('Unexpected systemd query')
+    raw = _systemctl(['show', '--all', unit, '--property=' + ','.join(fields)])
+    result = {}
+    for line in raw.splitlines():
+        if '=' in line:
+            name, value = line.split('=', 1)
+            if name in fields:
+                if name in result: raise ValueError('Duplicate systemd property')
+                result[name] = value
+    hooks = ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost')
+    if unit == SERVICE and (('LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]') or
+                            any(name in fields and name not in result for name in hooks)):
+        # Keep the connection and unit reference alive during the D-Bus query;
+        # otherwise systemd may garbage-collect an inactive unit in between.
+        import dbus
+        bus = dbus.SystemBus()
+        manager = dbus.Interface(bus.get_object('org.freedesktop.systemd1', '/org/freedesktop/systemd1'),
+                                 'org.freedesktop.systemd1.Manager')
+        unit_path = str(manager.LoadUnit(unit))
+        if not unit_path.startswith('/org/freedesktop/systemd1/unit/'):
+            raise ValueError('Systemd unit object unavailable')
+        manager.RefUnit(unit)
+        try:
+            properties = dbus.Interface(bus.get_object('org.freedesktop.systemd1', unit_path),
+                                        'org.freedesktop.DBus.Properties')
+            if 'LoadCredential' in fields:
+                credential = [(str(item[0]), str(item[1])) for item in
+                              properties.Get('org.freedesktop.systemd1.Service', 'LoadCredential')]
+                if len(credential) != 1: raise ValueError('Systemd credential mapping differs')
+                result['LoadCredential'] = credential[0][0] + ':' + credential[0][1]
+            for name in hooks:
+                if name in fields and name not in result:
+                    value = properties.Get('org.freedesktop.systemd1.Service', name)
+                    result[name] = '' if len(value) == 0 else 'configured'
+        finally:
+            manager.UnrefUnit(unit)
+    return result
 
 
 def _read(read, unit, fields):

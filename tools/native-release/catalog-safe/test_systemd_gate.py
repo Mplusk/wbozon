@@ -1,5 +1,7 @@
 """Checks for a synthetic systemd response; no system services are touched."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import systemd_gate as gate
 
@@ -57,6 +59,10 @@ class SystemdGateTests(unittest.TestCase):
         self.setUp()
         self.loaded[gate.TIMER]['NeedDaemonReload'] = 'yes'
         with self.assertRaises(ValueError): gate.preactivation(self.reader(self.loaded), self.no_jobs)
+
+    def test_systemd_command_failure_never_means_no_jobs(self):
+        with patch.object(gate.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
+            with self.assertRaises(ValueError): gate.systemd_jobs(gate.SERVICE)
 
 
 if __name__ == '__main__': unittest.main()
