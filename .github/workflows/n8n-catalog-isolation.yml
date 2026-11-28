@@ -4,11 +4,22 @@ name: Synthetic n8n catalog isolation
 on:
   push:
     branches: ['codex/model-catalog-nightly-20261128']
-    paths: ['content-factory-prototype/github-actions/**', '.github/workflows/n8n-catalog-isolation.yml']
+    paths: ['content-factory-prototype/github-actions/**', 'content-factory-prototype/catalog-lease-prototype/**', '.github/workflows/n8n-catalog-isolation.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  lease-unit:
+    if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test synthetic lease prototype
+        working-directory: content-factory-prototype/catalog-lease-prototype
+        run: python3 -m unittest -v
   isolated-n8n:
     if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
     runs-on: ubuntu-24.04
