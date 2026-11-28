@@ -28,6 +28,7 @@ jobs:
           git cat-file -e 24b35fb10ced2b9b9d68462894dccd662628c749^{commit} || \
             git fetch --no-tags --depth=1 origin 24b35fb10ced2b9b9d68462894dccd662628c749
           python3 -B tools/native-release/catalog-safe/check_controller_compatibility.py
+          python3 -I -B tools/native-release/catalog-safe/test_previous_controller_import.py
       - name: Verify synthetic restore barrier and delayed restart
         working-directory: tools/native-release
         shell: bash
