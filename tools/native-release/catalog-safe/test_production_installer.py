@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import production_installer as candidate
 import release_gate
 import controller_source_gate
+import activation_file_gate
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.geteuid() == 0,
@@ -42,8 +43,18 @@ class ProductionInstallerTests(unittest.TestCase):
         directory, name, _, _ = candidate._OUTPUTS[index]
         return self.root / directory / name
 
+    def verify_artifacts(self, installer_sha256=None):
+        if installer_sha256 is None:
+            installer_sha256 = hashlib.sha256(Path(candidate.__file__).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+        root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return activation_file_gate.verify(root_fd, owner=0, installer_sha256=installer_sha256)
+        finally:
+            os.close(root_fd)
+
     def test_fixed_artifacts_and_metadata_only_journal(self):
         candidate.install_fixture(str(self.root))
+        self.assertIsNone(self.verify_artifacts())
         for index, (_, _, mode, _) in enumerate(candidate._OUTPUTS):
             info = self.target(index).lstat()
             self.assertTrue(stat.S_ISREG(info.st_mode))
@@ -56,6 +67,33 @@ class ProductionInstallerTests(unittest.TestCase):
         self.assertEqual([json.loads(line)['event'] for line in records.splitlines()], ['started', 'complete'])
         self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
         with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+
+    def test_artifact_verification_refuses_unreviewed_installer(self):
+        candidate.install_fixture(str(self.root))
+        with self.assertRaises(ValueError): self.verify_artifacts('0' * 64)
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
+
+    def test_artifact_verification_refuses_changed_digest(self):
+        candidate.install_fixture(str(self.root))
+        self.target(1).write_bytes(b'0' * 64)
+        with self.assertRaises(ValueError): self.verify_artifacts()
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
+
+    def test_artifact_verification_refuses_changed_template(self):
+        candidate.install_fixture(str(self.root))
+        self.target(4).write_bytes(b'altered synthetic timer\n')
+        with self.assertRaises(ValueError): self.verify_artifacts()
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
+
+    def test_artifact_verification_refuses_wrong_mode_or_symlink(self):
+        candidate.install_fixture(str(self.root))
+        os.chmod(self.target(0), 0o644)
+        with self.assertRaises(ValueError): self.verify_artifacts()
+        os.chmod(self.target(0), 0o600)
+        self.target(4).unlink()
+        self.target(4).symlink_to(self.target(3))
+        with self.assertRaises(OSError): self.verify_artifacts()
+        self.assertEqual(self.unrelated.read_bytes(), b'unrelated synthetic data')
 
     def test_pending_or_existing_target_aborts_without_journal(self):
         (self.state / 'pending.json').write_text('{}')
@@ -193,6 +231,7 @@ class ProductionInstallerTests(unittest.TestCase):
         self.assertEqual([json.loads(line)['event'] for line in journal.splitlines()], ['started'])
         self.assertTrue(self.target(0).exists()); self.assertFalse(self.target(1).exists())
         with self.assertRaises(ValueError): candidate.install_fixture(str(self.root))
+        with self.assertRaises(ValueError): self.verify_artifacts()
 
     def test_busy_deploy_lock_never_creates_journal(self):
         import fcntl

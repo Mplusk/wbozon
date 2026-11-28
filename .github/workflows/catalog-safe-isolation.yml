@@ -206,7 +206,7 @@ jobs:
           test ! -e /var/lib/cf-guarded-installer-source
           test ! -L /var/lib/cf-guarded-installer-source
           sudo mkdir -m 0700 /var/lib/cf-guarded-installer-source
-          for file in production_installer.py test_production_installer.py release_gate.py controller_source_gate.py systemd_gate.py trigger.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer; do
+          for file in production_installer.py test_production_installer.py release_gate.py controller_source_gate.py systemd_gate.py activation_file_gate.py trigger.py 3dprinta-model-catalog-refresh.service 3dprinta-model-catalog-refresh.timer; do
             git show "$GITHUB_SHA:tools/native-release/catalog-safe/$file" |
               sudo tee "/var/lib/cf-guarded-installer-source/$file" >/dev/null
             sudo chmod 0600 "/var/lib/cf-guarded-installer-source/$file"
