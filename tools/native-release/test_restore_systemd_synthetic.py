@@ -23,19 +23,27 @@ class SyntheticSystemdRestoreTests(unittest.TestCase):
         safe_to_cleanup = False
         host = release_host.Host.__new__(release_host.Host)
         host.unit = unit
+        unit_path = Path('/run/systemd/system') / unit
+        description = 'synthetic-restore-fixture-' + unit
         try:
             marker, program = root / 'starts', root / 'fail.py'
             program.write_text('from pathlib import Path\np=Path(' + repr(str(marker)) + ')\n'
                                'with p.open("a") as f: f.write("x")\nraise SystemExit(1)\n')
+            unit_text = ('[Unit]\nDescription=' + description + '\n[Service]\nType=exec\n'
+                         'Restart=on-failure\nRestartSec=10s\nKillMode=mixed\n'
+                         'ExecStart=/usr/bin/python3 ' + str(program) + '\n')
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+            fd = os.open(unit_path, flags, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream: stream.write(unit_text)
+            subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
             def systemctl(*args):
                 return subprocess.run(['/usr/bin/systemctl', *args, unit], check=True,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout
             try:
-                subprocess.run(['/usr/bin/systemd-run', '--quiet', '--unit=' + unit,
-                                '--property=Type=exec', '--property=Restart=on-failure',
-                                '--property=RestartSec=10s', '--property=KillMode=mixed',
-                                '/usr/bin/python3', str(program)], check=True)
+                if systemctl('show', '--property=Description', '--value').strip() != description:
+                    raise RuntimeError('synthetic unit identity mismatch')
                 started = True
+                systemctl('start')
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
                     state = systemctl('show', '--property=SubState', '--value').strip()
@@ -52,10 +60,16 @@ class SyntheticSystemdRestoreTests(unittest.TestCase):
             finally:
                 if started:
                     # Fail closed: keep program/state if systemd did not stop.
+                    if systemctl('show', '--property=Description', '--value').strip() != description:
+                        raise RuntimeError('synthetic unit identity changed')
                     host.stop()
                     host.portal_quiescent()
-                    subprocess.run(['/usr/bin/systemctl', 'reset-failed', unit], check=True,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    info = unit_path.lstat()
+                    if (not unit_path.is_file() or unit_path.is_symlink() or info.st_uid != 0
+                            or info.st_nlink != 1 or unit_path.read_text(encoding='utf-8') != unit_text):
+                        raise RuntimeError('synthetic unit file changed')
+                    unit_path.unlink()
+                    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True)
                     safe_to_cleanup = True
         finally:
             if safe_to_cleanup:
