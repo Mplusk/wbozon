@@ -1,0 +1,30 @@
+name: Synthetic portal restore barrier
+on:
+  push:
+    branches: ['codex/model-catalog-safe-20261128']
+    paths:
+      - 'tools/native-release/release_host.py'
+      - 'tools/native-release/test_restore_portal_quiescence.py'
+      - 'tools/native-release/test_restore_systemd_synthetic.py'
+      - 'tools/yandex-backup/restore_controller.py'
+      - 'tools/yandex-backup/test_restore_controller.py'
+      - '.github/workflows/catalog-restore-isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disposable-systemd:
+    if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify synthetic restore barrier and delayed restart
+        working-directory: tools/native-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUN_SYNTHETIC_SYSTEMD_TESTS=1 \
+            python3 -B -m unittest -v test_restore_portal_quiescence test_restore_systemd_synthetic

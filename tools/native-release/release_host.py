@@ -454,6 +454,44 @@ class Host:
         if props['ActiveState'] != 'inactive' or int(props['MainPID']):
             raise ReleaseError('portal has not stopped')
 
+    def portal_quiescent(self):
+        """Fail closed unless the stopped portal's cgroup v2 tree is empty."""
+        expected = '/system.slice/' + self.unit
+        root = Path('/sys/fs/cgroup')
+        if not (root / 'cgroup.controllers').is_file():
+            raise ReleaseError('cgroup v2 unavailable')
+        if unit_properties(self.unit, ['Slice']).get('Slice') != 'system.slice':
+            raise ReleaseError('unexpected portal slice')
+        self.settled()
+        before = self.props()
+        if (before.get('ActiveState') != 'inactive' or before.get('MainPID') != '0'
+                or before.get('ControlGroup') not in ('', expected)):
+            raise ReleaseError('portal is not quiescent')
+        tree = root / 'system.slice' / self.unit
+        try:
+            st = tree.lstat()
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                raise ReleaseError('invalid portal cgroup')
+            def inspect(directory):
+                if (directory / 'cgroup.procs').read_text().split():
+                    raise ReleaseError('portal cgroup still has processes')
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.is_symlink():
+                            raise ReleaseError('invalid portal cgroup child')
+                        if entry.is_dir(follow_symlinks=False):
+                            inspect(directory / entry.name)
+            try:
+                inspect(tree)
+            except OSError as exc:
+                raise ReleaseError('portal cgroup unreadable') from exc
+        self.settled()
+        if self.props() != before:
+            raise ReleaseError('portal changed during quiescence inspection')
+
     def holder(self):
         unit = self.cfg['holder']
         if unit_properties(unit, ['ActiveState'])['ActiveState'] != 'active':

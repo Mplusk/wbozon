@@ -68,6 +68,15 @@
 !content_factory_budget_config.py
 !content_factory_n8n_budget.py
 !content_factory_model_config.py
+!content_factory_model_catalog.py
+!content_factory_model_catalog_control.py
+!content_factory_catalog_adapter.py
+!content_factory_catalog_atomic.py
+!content_factory_catalog_endpoint.py
+!content_factory_catalog_fetch.py
+!content_factory_catalog_helper.py
+!content_factory_catalog_invocation.py
+!content_factory_catalog_run.py
 !content_factory_cutover.py
 !content_factory_cutover_jobs.py
 !content_factory_cutover_ui.py

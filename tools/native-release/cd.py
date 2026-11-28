@@ -78,6 +78,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Content-factory controls; budget gateway state uses a separate database.
     'c5b96b2eebcb1dfe0b304e5453f9885ff23f3ac88f7207b87b72fb066786ea16',
     '01fe5914a31b18d2728d5a0ed3bfbd677e67e066aad818c1652a802deda56c63',
+    '936b9dbf08faf800f787d35217b67368c16a0fd74ac0eefb3268752c6d3954fe',
 )
 
 

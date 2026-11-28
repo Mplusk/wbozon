@@ -1,0 +1,18 @@
+[Unit]
+Description=Request content factory model catalog refresh
+After=3dprinta-portal.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=cf-catalog-token:/etc/3dprinta-model-catalog/token
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/3dprinta-model-catalog-trigger.py
+TimeoutStartSec=40s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+UMask=0077
