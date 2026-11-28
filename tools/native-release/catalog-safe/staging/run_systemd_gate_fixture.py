@@ -13,9 +13,12 @@ import sys
 
 
 def command(args, *, allow_failure=False):
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             timeout=20, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'})
-    if result.returncode and not allow_failure: raise RuntimeError('Synthetic systemd command failed')
+    if result.returncode and not allow_failure:
+        # Commands inspect only synthetic unit names and never read token bytes.
+        if args[0] == '/usr/bin/busctl': print('SYNTHETIC BUS ERROR', result.stderr.strip()[:300], flush=True)
+        raise RuntimeError('Synthetic systemd command failed')
     return result.stdout
 
 
@@ -44,6 +47,12 @@ def main():
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != digest: raise ValueError('Synthetic source digest differs')
         source_bytes[name] = raw
+    probe = subprocess.run(['/usr/bin/busctl', '--no-pager', 'list'], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10,
+                           env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'})
+    if probe.returncode:
+        # Only this disposable VM is affected; do not copy this setup to a server.
+        command(['/usr/bin/systemctl', 'start', 'dbus.service'])
     def read(unit, fields):
         raw = command(['/usr/bin/systemctl', 'show', '--all', unit, '--property=' + ','.join(fields)], allow_failure=True)
         result = {}
