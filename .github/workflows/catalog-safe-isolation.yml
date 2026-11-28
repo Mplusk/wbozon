@@ -78,23 +78,24 @@ jobs:
       - name: Prepare root-owned hash-locked test runtime
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test ! -e /opt/cf-catalog-e2e-venv
-          test ! -L /opt/cf-catalog-e2e-venv
-          test "$(stat -c '%u %a' /opt)" = '0 755'
-          sudo /usr/bin/python3 -m venv --copies /opt/cf-catalog-e2e-venv
+          test ! -e /var/lib/cf-catalog-e2e-venv
+          test ! -L /var/lib/cf-catalog-e2e-venv
+          test "$(stat -c '%u %a' /var)" = '0 755'
+          test "$(stat -c '%u %a' /var/lib)" = '0 755'
+          sudo /usr/bin/python3 -m venv --copies /var/lib/cf-catalog-e2e-venv
           git show "$GITHUB_SHA:tools/native-test-bundle/requirements-offline.lock" |
-            sudo tee /opt/cf-catalog-e2e-venv/requirements.lock >/dev/null
+            sudo tee /var/lib/cf-catalog-e2e-venv/requirements.lock >/dev/null
           sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 \
-            /opt/cf-catalog-e2e-venv/bin/python -I -m pip install --isolated --no-cache-dir \
-            --only-binary=:all: --require-hashes -r /opt/cf-catalog-e2e-venv/requirements.lock
-          test ! -L /opt/cf-catalog-e2e-venv/bin/python
-          test "$(stat -c '%u %a' /opt/cf-catalog-e2e-venv/bin/python)" = '0 755'
+            /var/lib/cf-catalog-e2e-venv/bin/python -I -m pip install --isolated --no-cache-dir \
+            --only-binary=:all: --require-hashes -r /var/lib/cf-catalog-e2e-venv/requirements.lock
+          test ! -L /var/lib/cf-catalog-e2e-venv/bin/python
+          test "$(stat -c '%u %a' /var/lib/cf-catalog-e2e-venv/bin/python)" = '0 755'
           sudo /usr/bin/python3 -I - <<'PY'
           import os, pathlib, stat
-          root = pathlib.Path('/opt/cf-catalog-e2e-venv')
+          root = pathlib.Path('/var/lib/cf-catalog-e2e-venv')
           for current, dirs, files in os.walk(root, followlinks=False):
               for path in [pathlib.Path(current)] + [pathlib.Path(current, n) for n in dirs + files]:
                   st = path.lstat()
@@ -113,5 +114,5 @@ jobs:
           git show "$GITHUB_SHA:tools/native-release/catalog-safe/staging/run_portal_e2e_fixture.py" |
             sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_SYNTHETIC_STAGING=1 \
               CATALOG_STAGING_VENV_HASH_VERIFIED=1 GITHUB_SHA="$GITHUB_SHA" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
-              CATALOG_STAGING_PYTHON=/opt/cf-catalog-e2e-venv/bin/python \
-              /opt/cf-catalog-e2e-venv/bin/python -I -B -
+              CATALOG_STAGING_PYTHON=/var/lib/cf-catalog-e2e-venv/bin/python \
+              /var/lib/cf-catalog-e2e-venv/bin/python -I -B -
