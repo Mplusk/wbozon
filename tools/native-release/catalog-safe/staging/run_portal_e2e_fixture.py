@@ -736,12 +736,25 @@ def main():
         # fixtures are intentionally left for disposal of the ephemeral VM.
         try:
             if loaded:
-                for unit in (timer_unit, trigger_unit, portal_unit):
+                for unit, label in ((timer_unit, 'timer'), (trigger_unit, 'trigger'), (portal_unit, 'portal')):
+                    print('STAGE synthetic cleanup stop ' + label, flush=True)
                     observed = command(['/usr/bin/systemctl', 'show', unit, '--property=Description', '--value']).decode().strip()
                     if observed != descriptions[unit]: raise RuntimeError('Fixture unit identity changed')
                     command(['/usr/bin/systemctl', 'stop', unit], timeout=90)
+                print('STAGE synthetic cleanup portal quiescence', flush=True)
                 host.portal_quiescent()
                 trigger_host = Host.__new__(Host); trigger_host.unit = trigger_unit
+                trigger_host.settled()
+                trigger_state = trigger_host.props()
+                if trigger_state.get('ActiveState') == 'failed':
+                    # This fixture intentionally runs failing oneshots. Reset
+                    # their failed state only after explicit stop, no jobs and
+                    # zero MainPID; the normal cgroup-empty check still follows.
+                    if (trigger_state.get('MainPID') != '0' or
+                            trigger_state.get('ControlGroup') not in ('', '/system.slice/' + trigger_unit)):
+                        raise RuntimeError('Synthetic failed trigger is still running')
+                    command(['/usr/bin/systemctl', 'reset-failed', trigger_unit])
+                print('STAGE synthetic cleanup trigger quiescence', flush=True)
                 trigger_host.portal_quiescent()
                 timer_host = Host.__new__(Host); timer_host.unit = timer_unit
                 timer_host.settled()
@@ -757,6 +770,7 @@ def main():
                     path.unlink()
                 command(['/usr/bin/systemctl', 'daemon-reload'])
                 safe_to_remove_units = True
+                print('PASS synthetic unit cleanup', flush=True)
         finally:
             if mock is not None and mock_pidfd is not None:
                 try:
@@ -771,6 +785,7 @@ def main():
                 if command(['/usr/sbin/ip', 'netns', 'pids', net]).strip():
                     raise RuntimeError('Synthetic network still has processes')
                 command(['/usr/sbin/ip', 'netns', 'delete', net])
+                print('PASS synthetic network cleanup', flush=True)
         # Deliberately do not recursively delete app, TLS, credentials or state:
         # their runner is disposable and an incomplete cleanup is safer.
 
