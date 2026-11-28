@@ -1,0 +1,26 @@
+# Synthetic test only: no production data, credentials, or external providers.
+# Runs in an ephemeral GitHub-hosted runner; only test containers are network-isolated.
+name: Synthetic n8n catalog isolation
+on:
+  push:
+    branches: ['codex/model-catalog-nightly-20261128']
+    paths: ['content-factory-prototype/github-actions/**', '.github/workflows/n8n-catalog-isolation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-n8n:
+    if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run disposable network-isolated n8n and PostgreSQL fixture
+        shell: bash
+        # Set independently verified image digest references before enabling.
+        env:
+          N8N_IMAGE: 'docker.io/n8nio/n8n@sha256:a1a9955a4a9e5dd9fa65a62f59e0751351b45b9e5cd2c17e6e330a8d0026cad8' # n8nio/n8n:2.49.6; registry lookup
+          POSTGRES_IMAGE: 'postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d' # postgres:16-alpine; registry lookup
+        run: bash content-factory-prototype/github-actions/run_n8n_data_table_fixture.sh

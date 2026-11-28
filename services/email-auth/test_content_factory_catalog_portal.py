@@ -3,6 +3,7 @@ import gc
 import hashlib
 import os
 import secrets
+import re
 import shutil
 import time
 import unittest
@@ -13,6 +14,17 @@ from app import LoginApp
 from portal import Portal, Vault
 from portal import create_portal
 import test_portal
+
+
+def cleanup_synthetic_fixture(prefix):
+    absolute = os.path.abspath(prefix)
+    if os.path.dirname(absolute) != os.path.abspath(os.getcwd()) or not re.fullmatch(r'cf-catalog-test-[0-9a-f]{32}', os.path.basename(absolute)):
+        raise ValueError('Invalid synthetic fixture path')
+    for base in ('-login.sqlite', '-vault.sqlite', '-vault.sqlite.avito-keys', '-vault.sqlite.catalog-keys'):
+        for ending in ('', '-journal', '-wal', '-shm'):
+            path = absolute + base + ending
+            try: os.unlink(path)
+            except FileNotFoundError: pass
 
 
 class CatalogPortalTests(unittest.TestCase):
@@ -34,10 +46,22 @@ class CatalogPortalTests(unittest.TestCase):
 
     def tearDown(self):
         gc.collect()
-        for suffix in ('-login.sqlite', '-login.sqlite-journal', '-login.sqlite-wal', '-login.sqlite-shm',
-                       '-vault.sqlite', '-vault.sqlite-journal', '-vault.sqlite-wal', '-vault.sqlite-shm'):
-            path = self.prefix + suffix
-            if os.path.exists(path): os.unlink(path)
+        cleanup_synthetic_fixture(self.prefix)
+
+    def test_fixture_cleanup_removes_only_its_sqlite_sidecars(self):
+        prefix = os.path.join(os.getcwd(), 'cf-catalog-test-' + uuid.uuid4().hex)
+        paths = [prefix + base + suffix for base in ('-vault.sqlite.avito-keys', '-vault.sqlite.catalog-keys')
+                 for suffix in ('', '-journal', '-wal', '-shm')]
+        foreign = prefix + '-unrelated'
+        try:
+            for path in paths + [foreign]:
+                with open(path, 'xb') as f: f.write(b'synthetic')
+            cleanup_synthetic_fixture(prefix)
+            self.assertTrue(all(not os.path.exists(path) for path in paths))
+            self.assertTrue(os.path.exists(foreign))
+        finally:
+            cleanup_synthetic_fixture(prefix)
+            if os.path.exists(foreign): os.unlink(foreign)
 
     def test_route_auth_csrf_origin_recent_login_and_disabled(self):
         path = '/settings/content-factory/catalog/key'
