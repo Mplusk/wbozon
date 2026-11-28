@@ -76,7 +76,7 @@ def main():
     if os.stat('/proc/self/ns/net').st_ino == os.stat('/proc/1/ns/net').st_ino:
         raise RuntimeError('Separate test network namespace required')
     root = Path(sys.argv[1])
-    if (not root.is_absolute() or root.is_symlink() or root.parent.resolve() != Path('/tmp')
+    if (not root.is_absolute() or root.is_symlink() or root.parent.resolve() != Path('/var/lib')
             or not re.fullmatch(r'cf-catalog-tls-test-[0-9a-f]{32}', root.name)):
         raise RuntimeError('Invalid fixture path')
     info = root.lstat()

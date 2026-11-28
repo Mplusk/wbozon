@@ -69,12 +69,19 @@ def main():
     trigger_unit = 'cf-e2e-' + suffix[:12] + '.service'
     units = (portal_unit, timer_unit, trigger_unit)
     descriptions = {name: 'synthetic-catalog-e2e-' + suffix + '-' + name for name in units}
-    app = Path('/tmp') / ('cf-catalog-app-test-' + suffix)
-    tls = Path('/tmp') / ('cf-catalog-tls-test-' + suffix)
+    # DynamicUser=yes implies a private /tmp. Use dedicated root-owned
+    # synthetic paths under trusted /var/lib, never the private host /tmp.
+    for parent in (Path('/'), Path('/var'), Path('/var/lib')):
+        info = parent.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or parent.is_symlink() or info.st_uid != 0
+                or info.st_mode & 0o022): raise RuntimeError('Untrusted fixture parent')
+    app = Path('/var/lib') / ('cf-catalog-app-test-' + suffix)
+    tls = Path('/var/lib') / ('cf-catalog-tls-test-' + suffix)
     app.mkdir(mode=0o755); tls.mkdir(mode=0o700)
+    os.chmod(app, 0o755); os.chmod(tls, 0o700)
     for root, mode in ((app, 0o755), (tls, 0o700)):
         info = root.lstat()
-        if (root.parent != Path('/tmp') or root.is_symlink() or info.st_uid != 0
+        if (root.parent != Path('/var/lib') or root.is_symlink() or info.st_uid != 0
                 or stat.S_IMODE(info.st_mode) != mode): raise RuntimeError('Invalid fixture root')
         (root / '.fixture-owner').write_text(suffix, encoding='ascii')
     host = None
@@ -92,12 +99,22 @@ def main():
                           'rev-parse', 'HEAD']).strip().decode('ascii')
         if (not re.fullmatch(r'[0-9a-f]{40}', commit) or commit != os.environ.get('GITHUB_SHA')):
             raise RuntimeError('Unverified checkout revision')
-        checkout = app / 'checkout'; checkout.mkdir(mode=0o755)
+        checkout = app / 'checkout'; checkout.mkdir(mode=0o755); os.chmod(checkout, 0o755)
+        def public_dir(path):
+            if not path.is_relative_to(checkout): raise RuntimeError('Invalid synthetic source directory')
+            cursor = checkout
+            for part in path.relative_to(checkout).parts:
+                cursor = cursor / part
+                cursor.mkdir(mode=0o755, exist_ok=True)
+                info = cursor.lstat()
+                if cursor.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != 0:
+                    raise RuntimeError('Invalid synthetic source directory')
+                os.chmod(cursor, 0o755)
         def extract(subtree, destination):
             archive = command(['/usr/bin/git', '-c', 'safe.directory=' + str(workspace), '-C', str(workspace),
                                'archive', commit + ':' + subtree])
             if len(archive) > 50 * 1024 * 1024: raise RuntimeError('Synthetic source too large')
-            destination.mkdir(mode=0o755, parents=True, exist_ok=True)
+            public_dir(destination)
             with tarfile.open(fileobj=io.BytesIO(archive), mode='r:') as bundle:
                 for item in bundle:
                     path = PurePosixPath(item.name)
@@ -105,14 +122,18 @@ def main():
                             not (item.isdir() or item.isfile()) or item.size > 5 * 1024 * 1024):
                         raise RuntimeError('Unsafe synthetic source archive')
                     dest = destination.joinpath(*path.parts)
-                    if item.isdir(): dest.mkdir(mode=0o755, parents=True, exist_ok=True); continue
-                    dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                    if item.isdir():
+                        public_dir(dest)
+                        continue
+                    public_dir(dest.parent)
                     source = bundle.extractfile(item)
                     if source is None: raise RuntimeError('Synthetic source unavailable')
                     data = source.read(item.size + 1)
                     if len(data) != item.size: raise RuntimeError('Invalid synthetic source')
                     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-                    with os.fdopen(fd, 'wb') as output: output.write(data)
+                    with os.fdopen(fd, 'wb') as output:
+                        os.fchmod(output.fileno(), 0o644)
+                        output.write(data)
         service = checkout / 'services/email-auth'
         native = checkout / 'tools/native-release'
         yandex = checkout / 'tools/yandex-backup'
@@ -127,7 +148,9 @@ def main():
             source = staging / name
             if source.is_symlink() or not source.is_file(): raise RuntimeError('Invalid fixture composition')
             shutil.copyfile(source, service / name)
+            os.chmod(service / name, 0o644)
         shutil.copyfile(native / 'catalog-safe/trigger.py', app / 'trigger.py')
+        os.chmod(app / 'trigger.py', 0o644)
         mock_script = staging / 'mock_https_provider.py'
         if mock_script.is_symlink() or not mock_script.is_file(): raise RuntimeError('Invalid fake provider')
 
@@ -146,6 +169,7 @@ def main():
             with os.fdopen(fd, 'wb') as stream: stream.write(value)
         credential_dir = Path('/etc/3dprinta-model-catalog')
         credential_dir.mkdir(mode=0o755)
+        os.chmod(credential_dir, 0o755)
         (credential_dir / '.fixture-owner').write_text(suffix, encoding='ascii')
         token_path = credential_dir / 'token'
         fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -162,7 +186,9 @@ def main():
                  '-CAkey', str(tls / 'ca-key.pem'), '-CAcreateserial', '-out', str(tls / 'cert.pem'),
                  '-days', '1', '-extfile', str(tls / 'san.cnf')])
         os.chmod(tls / 'key.pem', 0o600); os.chmod(tls / 'ca-key.pem', 0o600)
+        os.chmod(tls / 'ca.pem', 0o644)
         (tls / 'hosts').write_text('127.0.0.1 localhost api.openai.com generativelanguage.googleapis.com\n', encoding='ascii')
+        os.chmod(tls / 'hosts', 0o644)
         print('STAGE synthetic network', flush=True)
         command(['/usr/sbin/ip', 'netns', 'add', net]); net_created = True
         command(['/usr/sbin/ip', '-n', net, 'link', 'set', 'lo', 'up'])
@@ -259,6 +285,22 @@ def main():
             raise RuntimeError('Synthetic provider is outside the test network')
         main_pid = int(command(['/usr/bin/systemctl', 'show', portal_unit,
                                 '--property=MainPID', '--value']).strip())
+        # DynamicUser must be able to traverse the staged code and read only
+        # the public digest; the separate root-only trigger token stays private.
+        status = (Path('/proc') / str(main_pid) / 'status').read_text(encoding='ascii')
+        uid_match = re.search(r'^Uid:\s+([0-9]+)', status, re.MULTILINE)
+        gid_match = re.search(r'^Gid:\s+([0-9]+)', status, re.MULTILINE)
+        if not uid_match or not gid_match: raise RuntimeError('Synthetic portal identity unavailable')
+        identity = ['/usr/bin/setpriv', '--reuid=' + uid_match.group(1), '--regid=' + gid_match.group(1),
+                    '--clear-groups', '--', '/usr/bin/test']
+        for path in (service / 'synthetic_portal_wsgi.py', service / 'portal.py', app / 'trigger.py',
+                     credential_dir / 'token.sha256'):
+            command([*identity, '-r', str(path)], timeout=5)
+        for path in (token_path, tls / 'vault-key', tls / 'ca-key.pem', tls / 'key.pem'):
+            private_read = subprocess.run([*identity, '-r', str(path)], check=False,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}, timeout=5)
+            if private_read.returncode != 1: raise RuntimeError('Synthetic private credential is not private')
         group = Path('/sys/fs/cgroup/system.slice') / portal_unit / 'cgroup.procs'
         pids = {int(value) for value in group.read_text(encoding='ascii').split()}
         if len(pids) != 3 or main_pid not in pids:
