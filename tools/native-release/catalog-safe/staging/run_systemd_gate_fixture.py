@@ -6,7 +6,6 @@ enables or starts the units, and must not run on a real or self-hosted machine.
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import stat
 import subprocess
 import sys
@@ -63,16 +62,25 @@ def main():
                     if name in result: raise RuntimeError('Duplicate synthetic property')
                     result[name] = value
         if unit == gate.SERVICE and 'LoadCredential' in fields and result.get('LoadCredential') == '[unprintable]':
-            locator = shlex.split(command(['/usr/bin/busctl', 'call', 'org.freedesktop.systemd1',
-                                           '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
-                                           'GetUnit', 's', unit]))
-            if len(locator) != 2 or locator[0] != 'o' or not locator[1].startswith('/org/freedesktop/systemd1/unit/'):
+            # Keep a D-Bus reference while querying: an inactive unit can be
+            # garbage-collected between two independent busctl processes.
+            import dbus
+            bus = dbus.SystemBus()
+            manager = dbus.Interface(bus.get_object('org.freedesktop.systemd1', '/org/freedesktop/systemd1'),
+                                     'org.freedesktop.systemd1.Manager')
+            unit_path = str(manager.LoadUnit(unit))
+            if not unit_path.startswith('/org/freedesktop/systemd1/unit/'):
                 raise RuntimeError('Synthetic unit D-Bus path unavailable')
-            credential = shlex.split(command(['/usr/bin/busctl', 'get-property', 'org.freedesktop.systemd1',
-                                              locator[1], 'org.freedesktop.systemd1.Service', 'LoadCredential']))
-            if len(credential) != 4 or credential[:2] != ['a(ss)', '1']:
-                raise RuntimeError('Synthetic credential mapping unavailable')
-            result['LoadCredential'] = credential[2] + ':' + credential[3]
+            manager.RefUnit(unit)
+            try:
+                props = dbus.Interface(bus.get_object('org.freedesktop.systemd1', unit_path),
+                                       'org.freedesktop.DBus.Properties')
+                credential = [(str(item[0]), str(item[1])) for item in
+                              props.Get('org.freedesktop.systemd1.Service', 'LoadCredential')]
+            finally:
+                manager.UnrefUnit(unit)
+            if len(credential) != 1: raise RuntimeError('Synthetic credential mapping unavailable')
+            result['LoadCredential'] = credential[0][0] + ':' + credential[0][1]
         return result
     def jobs(unit):
         return command(['/usr/bin/systemctl', 'list-jobs', '--no-legend', '--no-pager', unit], allow_failure=True).strip()

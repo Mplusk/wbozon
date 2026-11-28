@@ -117,6 +117,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends python3-dbus
           test ! -e /var/lib/cf-systemd-gate-source
           test ! -L /var/lib/cf-systemd-gate-source
           sudo mkdir -m 0700 /var/lib/cf-systemd-gate-source
