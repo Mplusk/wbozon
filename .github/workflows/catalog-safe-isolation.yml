@@ -41,7 +41,8 @@ jobs:
           "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_content_factory_ui
       - name: Test local timer client
         working-directory: tools/native-release/catalog-safe
-        run: "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_trigger
+        run: |
+          "$RUNNER_TEMP/catalog-venv/bin/python" -B -m unittest -v test_trigger
   disposable-systemd:
     if: github.ref == 'refs/heads/codex/model-catalog-nightly-20261128'
     runs-on: ubuntu-24.04
