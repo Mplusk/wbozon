@@ -89,13 +89,14 @@ def main():
     (root / 'gate').write_bytes(b''); (root / 'gate').chmod(0o600)
     (root / 'events').write_bytes(b''); (root / 'events').chmod(0o600)
     run = '/usr/bin/python3 -I -B ' + str(entry) + ' ' + str(root) + ' '
+    unlimited = '[Unit]\nStartLimitIntervalSec=0\n'
     units = {
-        deploy: '[Service]\nType=oneshot\nExecStart=' + run + 'deploy\n',
-        recover: '[Service]\nType=oneshot\nExecStart=' + run + 'recover\n',
-        condition: '[Service]\nType=oneshot\nExecCondition=' + run + 'condition\nExecStart=' + run + 'condition-start\n',
-        sockunit: '[Socket]\nListenStream=' + sockpath + '\nAccept=yes\nSocketMode=0600\n',
-        socketservice: '[Service]\nType=oneshot\nSlice=system.slice\nStandardInput=socket\nExecStart=' + run + 'restore\n',
-        holder: '[Service]\nType=oneshot\nExecStart=' + run + 'hold\n',
+        deploy: unlimited + '[Service]\nType=oneshot\nExecStart=' + run + 'deploy\n',
+        recover: unlimited + '[Service]\nType=oneshot\nExecStart=' + run + 'recover\n',
+        condition: unlimited + '[Service]\nType=oneshot\nExecCondition=' + run + 'condition\nExecStart=' + run + 'condition-start\n',
+        sockunit: unlimited + '[Socket]\nListenStream=' + sockpath + '\nAccept=yes\nSocketMode=0600\n',
+        socketservice: unlimited + '[Service]\nType=oneshot\nSlice=system.slice\nStandardInput=socket\nExecStart=' + run + 'restore\n',
+        holder: unlimited + '[Service]\nType=oneshot\nExecStart=' + run + 'hold\n',
     }
     paths = {}
     loaded = False
@@ -118,6 +119,9 @@ def main():
                 observed = events()
                 if all(observed.count(item) >= count for item, count in expected.items()): return
                 time.sleep(.05)
+            print('STAGE synthetic admission event timeout', flush=True)
+            for label in sorted(expected):
+                print('EVENT', label, observed.count(label), expected[label], flush=True)
             raise RuntimeError('synthetic admission events unavailable')
         def exercise(outcome, counts):
             processes = [subprocess.Popen(['/usr/bin/systemctl', 'start', name], stdin=subprocess.DEVNULL,
