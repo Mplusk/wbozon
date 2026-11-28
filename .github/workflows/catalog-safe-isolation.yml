@@ -215,6 +215,49 @@ jobs:
           sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 \
             GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted CATALOG_INSTALLER_SYNTHETIC=1 TMPDIR=/tmp \
             /usr/bin/python3 -I -B -c 'import sys,unittest; sys.path.insert(0,"/var/lib/cf-guarded-installer-source"); unittest.main(module="test_production_installer",verbosity=2)'
+  restore-broker-drain:
+    if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Drain a synthetic socket with actual predecessor module imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git cat-file -e 24b35fb10ced2b9b9d68462894dccd662628c749^{commit} || \
+            git fetch --no-tags --depth=1 origin 24b35fb10ced2b9b9d68462894dccd662628c749
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends python3-cryptography
+          test ! -e /var/lib/cf-broker-drain-source
+          test ! -L /var/lib/cf-broker-drain-source
+          sudo mkdir -m 0700 /var/lib/cf-broker-drain-source
+          copy_source() {
+            git show "$1" | sudo tee "/var/lib/cf-broker-drain-source/$2" >/dev/null
+            sudo chmod 0600 "/var/lib/cf-broker-drain-source/$2"
+            test "$(sudo stat -c '%u %a %h' "/var/lib/cf-broker-drain-source/$2")" = '0 600 1'
+          }
+          for file in build_release.py github_artifact.py finance_guard.py native_release.py release_host.py; do
+            copy_source "24b35fb10ced2b9b9d68462894dccd662628c749:tools/native-release/$file" "old-dep-$file"
+          done
+          for file in backup.py restore_broker.py restore_archive.py restore_decrypt.py restore_disk.py restore_files.py restore_prepare.py restore_transform.py; do
+            copy_source "24b35fb10ced2b9b9d68462894dccd662628c749:tools/yandex-backup/$file" "old-dep-$file"
+          done
+          copy_source '24b35fb10ced2b9b9d68462894dccd662628c749:tools/native-release/cd.py' old-cd.py
+          copy_source '24b35fb10ced2b9b9d68462894dccd662628c749:tools/yandex-backup/restore_controller.py' old-restore_controller.py
+          copy_source "$GITHUB_SHA:tools/native-release/cd.py" new-cd.py
+          copy_source "$GITHUB_SHA:tools/yandex-backup/restore_controller.py" new-restore_controller.py
+          copy_source "$GITHUB_SHA:tools/native-release/catalog-safe/actual_pair_fixture.py" actual_pair_fixture.py
+          git show "$GITHUB_SHA:tools/native-release/catalog-safe/staging/run_broker_drain_fixture.py" |
+            sudo env -i PATH=/usr/bin:/bin HOME=/root LANG=C.UTF-8 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+              CF_BROKER_DRAIN_SYNTHETIC=1 /usr/bin/python3 -I -B -
   synthetic-admission:
     if: github.ref == 'refs/heads/codex/model-catalog-safe-20261128'
     runs-on: ubuntu-24.04
