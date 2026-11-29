@@ -420,6 +420,9 @@ jobs:
           factory_selection="$RUNNER_TEMP/marketplace-model-selection/service"
           mkdir -p "$factory_selection"
           git -c core.autocrlf=false archive 2b7735a77adf7a6b7c199b09c465156062ffe41e:services/email-auth | tar -x -C "$factory_selection"
+          factory_deployed="$RUNNER_TEMP/factory-schedule-deployed/service"
+          mkdir -p "$factory_deployed"
+          git -c core.autocrlf=false archive d88ce21e7c0715f007efaecad18444983eea389a:services/email-auth | tar -x -C "$factory_deployed"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -460,6 +463,7 @@ jobs:
             --successor 24b35fb10ced2b9b9d68462894dccd662628c749 "$content_factory_current" \
             --successor 08728cc4112170217b6720259fb6fe3835093116 "$factory_catalog" \
             --successor 2b7735a77adf7a6b7c199b09c465156062ffe41e "$factory_selection" \
+            --successor d88ce21e7c0715f007efaecad18444983eea389a "$factory_deployed" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
