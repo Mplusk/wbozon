@@ -43,10 +43,10 @@ class Fence:
     def prepare(self, owner, operation, target, binding, *, ttl=300):
         if not isinstance(owner, str) or len(owner) < 16 or operation not in ('models', 'credential', 'budget', 'cutover'):
             raise ValueError('Invalid request')
-        if target not in ('factory-text', 'factory-image', 'factory-model-config', 'factory-openai', 'factory-gemini', 'factory-reader', 'factory-budget', 'factory-cutover') or not 1 <= ttl <= 300:
+        if target not in ('factory-text', 'factory-image', 'factory-model-config', 'factory-openai', 'factory-gemini', 'factory-reader', 'factory-schedule', 'factory-budget', 'factory-cutover') or not 1 <= ttl <= 300:
             raise ValueError('Invalid target')
         allowed = {'models': ('factory-text', 'factory-image', 'factory-model-config'),
-                   'credential': ('factory-openai', 'factory-gemini', 'factory-reader'),
+                   'credential': ('factory-openai', 'factory-gemini', 'factory-reader', 'factory-schedule'),
                    'budget': ('factory-budget',), 'cutover': ('factory-cutover',)}
         if target not in allowed[operation]:
             raise ValueError('Invalid target')

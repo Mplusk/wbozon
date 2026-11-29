@@ -105,5 +105,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(data['serviceHost'],'3dprinta.shop')
         self.assertFalse(any(request.full_url.endswith('/test') for request, _ in opener.requests))
 
+    def test_schedule_claim_credential_is_scoped_to_portal(self):
+        meta = {'id':'ScheduleID123', 'name':'SIDZEN CF Schedule Claim', 'type':'httpTemplatedCustomAuth', 'updatedAt':'v1'}
+        absent = HTTPError('https://n8n.gamelife.shop',404,'not found',{},io.BytesIO())
+        opener = Opener([absent,meta,meta])
+        token = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg'
+        self.assertEqual(provision_and_verify('schedule','ScheduleID123','t'*32,token,'p'*24,opener=opener),'accepted_unconfirmed')
+        data = json.loads(opener.requests[1][0].data)['data']
+        self.assertEqual(json.loads(data['template']), {'headers': {'Authorization': 'Bearer {{api_key}}'}})
+        self.assertEqual(json.loads(data['placeholderValues']), {'api_key': token})
+        self.assertEqual(data['serviceOrigin'], 'https://3dprinta.shop')
+
 
 if __name__ == '__main__': unittest.main()

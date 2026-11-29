@@ -50,7 +50,7 @@ def _card(title, body):
     return '<section class="market-card"><h2>' + h(title) + '</h2>' + body + '</section>'
 
 
-def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_ready=False, budget_settings=None, write_token_setup=False, write_token_present=False, budget_gateway_configured=False, ai_gateway_configured=False, model_config_enabled=False, cutover_configured=False, budget_vault_feature=False, budget_vault_enabled=False,catalog_ready=False,catalog_setup_feature=False,catalog_setup_pending=False):
+def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_ready=False, budget_settings=None, write_token_setup=False, write_token_present=False, budget_gateway_configured=False, ai_gateway_configured=False, model_config_enabled=False, cutover_configured=False, budget_vault_feature=False, budget_vault_enabled=False,catalog_ready=False,catalog_setup_feature=False,catalog_setup_pending=False, schedule_ready=False):
     """Render trusted snapshot data; data absence is never represented as zero."""
     data = snapshot if isinstance(snapshot, dict) else {}
     workflow = data.get("workflow") if isinstance(data.get("workflow"), dict) else {}
@@ -72,14 +72,35 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
               '<p class="status">Состояние конвейера: <strong>' + state + '</strong>. '
               'Источник n8n: <strong>' + connection + '</strong>.</p>'
               '<div class="market-grid">')
+    schedule = data.get('schedule') if isinstance(data.get('schedule'), dict) else {}
     schedule_body = ('<p>Время указано в часовом поясе, полученном из настройки конвейера.</p><dl>'
-                     '<dt>Создание контента</dt><dd>' + _text(config.get("generation_time")) + '</dd>'
-                     '<dt>Публикация</dt><dd>Недоступно</dd>'
+                     '<dt>Создание контента</dt><dd>' + _text(schedule.get('generation_time') if schedule_ready else config.get("generation_time")) + '</dd>'
+                     '<dt>Публикация</dt><dd>' + _text(schedule.get('publication_time')) + '</dd>'
                      '<dt>Проверка очереди</dt><dd>' +
                      ('Каждые 5 минут' if config.get("poll_cron") == '*/5 * * * *' else 'Недоступно') +
-                     '</dd><dt>Часовой пояс</dt><dd>' + _text(config.get("timezone")) + '</dd></dl>'
-                     '<button type="button" disabled>Изменить расписание</button>'
-                     '<p>Изменение расписания пока не подключено.</p>')
+                     '</dd><dt>Часовой пояс</dt><dd>' + _text(config.get("timezone")) + '</dd></dl>')
+    import content_factory_schedule_ui
+    schedule_body += content_factory_schedule_ui.render(schedule, csrf, ready=schedule_ready)
+    claim_states = {
+        'claimed': 'ожидает запуска',
+        'started': 'генерация выполняется',
+        'needs_attention': 'результат неясен, требуется сверка в n8n перед повтором',
+        'completed': 'поставлено в очередь',
+        'missed': 'пропущена: время публикации прошло до начала генерации',
+    }
+    claim = data.get('schedule_claim')
+    if isinstance(claim, dict) and claim.get('state') in claim_states:
+        schedule_body += ('<p>Последняя задача: ' + claim_states[claim['state']] + '. '
+                          'План публикации: ' + _moscow_datetime(claim.get('scheduled_at')) + '.</p>')
+    unresolved = data.get('schedule_unresolved')
+    if isinstance(unresolved, list):
+        rows = [item for item in unresolved[:50] if isinstance(item, dict)
+                and item.get('state') in ('needs_attention', 'missed')
+                and (not isinstance(claim, dict) or item.get('local_date') != claim.get('local_date'))]
+        if rows:
+            schedule_body += ('<p>Прошлые задачи, требующие внимания:</p><ul>' + ''.join(
+                '<li>' + _moscow_datetime(item.get('scheduled_at')) + ' — ' + claim_states[item['state']] + '</li>'
+                for item in rows) + '</ul>')
     result += _card("Расписание", schedule_body)
     account_rows = ''.join('<li>' + _text(item.get("platform")) + ' · ' + _text(item.get("name")) +
                            ' — ' + _text(item.get("status"), "статус неизвестен") + '</li>'

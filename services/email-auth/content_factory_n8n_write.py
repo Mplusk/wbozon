@@ -125,19 +125,25 @@ def provision_and_verify(provider, credential_id, token, new_key, idempotency_ke
     the dispatch fence. Unknown includes any failure, including the preflight
     lookup: never infer absence from a timeout or permission error.
     """
-    if provider not in (*_TYPES, 'reader') or not isinstance(credential_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,16}', credential_id):
+    if provider not in (*_TYPES, 'reader', 'schedule') or not isinstance(credential_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,16}', credential_id):
         raise ValueError('Invalid destination')
     if not isinstance(token, str) or not re.fullmatch(r'[!-~]{16,2048}', token): raise ValueError('Invalid access')
     if not isinstance(new_key, str) or not re.fullmatch(r'[!-~]{16,2048}', new_key) or new_key.startswith('='):
         raise ValueError('Invalid input')
-    if provider == 'reader' and (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}',new_key) or len(set(new_key)) < 16):
+    if provider in ('reader', 'schedule') and (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}',new_key) or len(set(new_key)) < 16):
         raise ValueError('Invalid reader token')
     if not isinstance(idempotency_key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,64}', idempotency_key):
         raise ValueError('Invalid idempotency key')
     opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     headers = {'X-N8N-API-KEY': token, 'Accept': 'application/json', 'Content-Type': 'application/json'}
     detail = _BASE + 'credentials/' + credential_id
-    if provider == 'reader':
+    if provider == 'schedule':
+        kind, name = _READER_TYPE, 'SIDZEN CF Schedule Claim'
+        data = {'template': json.dumps({'headers':{'Authorization':'Bearer {{api_key}}'}},separators=(',',':')),
+                'placeholderDefs':json.dumps([{'name':'api_key','title':'Schedule claim token','type':'password'}],separators=(',',':')),
+                'placeholderValues':json.dumps({'api_key':new_key},separators=(',',':')),
+                'serviceHost':'3dprinta.shop','serviceOrigin':'https://3dprinta.shop'}
+    elif provider == 'reader':
         kind, name = _READER_TYPE, _READER_NAME
         data = {'template': json.dumps({'headers':{'Authorization':'Bearer {{api_key}}'}},separators=(',',':')),
                 'placeholderDefs':json.dumps([{'name':'api_key','title':'Reader token','type':'password'}],separators=(',',':')),

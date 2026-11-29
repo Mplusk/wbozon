@@ -1,0 +1,370 @@
+{
+  "id": "zWAbNcKhgzOX2PZq",
+  "nodes": [
+    {
+      "name": "Генерация — 10:00 МСК",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -440,
+        176
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Публикация — проверка каждые 5 минут",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        864
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "План публикации",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        464,
+        96
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "scheduled",
+              "name": "scheduled_at",
+              "type": "string",
+              "value": "={{ (() => { const now = $now.setZone('Europe/Moscow'); const noon = now.set({hour:12,minute:0,second:0,millisecond:0}); return (now < noon ? noon : noon.plus({days:1})).toISO(); })() }}"
+            },
+            {
+              "id": "format",
+              "name": "media_type",
+              "type": "string",
+              "value": "={{ (() => { const now = $now.setZone('Europe/Moscow'); const noon = now.set({hour:12,minute:0,second:0,millisecond:0}); return (now < noon ? noon : noon.plus({days:1})).weekday === 1 ? 'reel' : 'image'; })() }}"
+            },
+            {
+              "id": "file",
+              "name": "file_id",
+              "type": "string",
+              "value": "={{ 'cf' + $execution.id + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) }}"
+            },
+            {
+              "id": "month",
+              "name": "month_key",
+              "type": "string",
+              "value": "={{ $now.setZone('Europe/Moscow').toFormat('yyyy-MM') }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Идея в очереди — изображение",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        5584,
+        -160
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "fWb8j5VxtlQaEsjP",
+          "cachedResultName": "CF_Ideas"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $('Сохранить черновик').first().json.id }}"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "needs_visual"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "queued",
+            "scheduled_at": "={{ $('План публикации').first().json.scheduled_at }}"
+          },
+          "schema": [
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string"
+            },
+            {
+              "id": "scheduled_at",
+              "displayName": "scheduled_at",
+              "type": "dateTime"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Идея в очереди — видео",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        6704,
+        256
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "fWb8j5VxtlQaEsjP",
+          "cachedResultName": "CF_Ideas"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $('Сохранить черновик').first().json.id }}"
+            },
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "needs_visual"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "queued",
+            "scheduled_at": "={{ $('План публикации').first().json.scheduled_at }}"
+          },
+          "schema": [
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string"
+            },
+            {
+              "id": "scheduled_at",
+              "displayName": "scheduled_at",
+              "type": "dateTime"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Бюджет позволяет?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1776,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Зарезервировать расход",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        96
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "7eN0LBcISrVvxfb6",
+          "cachedResultName": "CF_BudgetLedger"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "job_key": "={{ $('План публикации').first().json.file_id }}",
+            "month_key": "={{ $('План публикации').first().json.month_key }}",
+            "media_type": "={{ $('План публикации').first().json.media_type }}",
+            "estimated_usd": "={{ $('Рассчитать бюджет').first().json.estimated_usd }}",
+            "note": "Оценочный резерв на генерацию; фактические списания определяет провайдер."
+          },
+          "schema": [
+            {
+              "id": "job_key",
+              "displayName": "job_key",
+              "type": "string"
+            },
+            {
+              "id": "month_key",
+              "displayName": "month_key",
+              "type": "string"
+            },
+            {
+              "id": "media_type",
+              "displayName": "media_type",
+              "type": "string"
+            },
+            {
+              "id": "estimated_usd",
+              "displayName": "estimated_usd",
+              "type": "number"
+            },
+            {
+              "id": "note",
+              "displayName": "note",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Модели из кабинета",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -216,
+        96
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://3dprinta.shop/api/content-factory/selected-models",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "synthetic",
+          "name": "Synthetic credential"
+        }
+      }
+    },
+    {
+      "name": "Проверить выбор моделей",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function resolveSelection(input) {\n  if (!input || !/^[a-f0-9]{64}$/.test(input.revision) ||\n      !input.models || Array.isArray(input.models) ||\n      Object.keys(input.models).sort().join(',') !== 'image,text,video') {\n    throw new Error('Некорректная версия настроек моделей в кабинете');\n  }\n  const models = {...input.models};\n  const formats = {\n    text: /^(?:gpt-[a-z0-9]|o[1-9])[a-z0-9._-]*$/,\n    image: /^(?:gpt-image-[a-z0-9][a-z0-9._-]*|models\\/(?:gemini-[a-z0-9._-]*image[a-z0-9._-]*|nano-banana[a-z0-9._-]*))$/,\n    video: /^gemini-omni-[a-z0-9][a-z0-9._-]*$/,\n  };\n  const defaults = {text: 'gpt-5.4-mini', image: 'models/gemini-3.1-flash-image', video: 'gemini-omni-1.2-flash'};\n  for (const [kind, format] of Object.entries(formats)) {\n    if (models[kind] === null) models[kind] = defaults[kind];\n    if (typeof models[kind] !== 'string' || models[kind].length > 80 || !format.test(models[kind]) ||\n        /sk-|aiza/i.test(models[kind]) || (kind === 'text' && /image|audio|realtime|transcribe|tts|embedding|moderation/.test(models[kind]))) {\n      throw new Error('Неподдерживаемая модель в настройках ' + kind);\n    }\n  }\n  return {models, revision: input.revision};\n}\nreturn [{json:resolveSelection($input.first().json)}];"
+      }
+    }
+  ],
+  "connections": {
+    "Генерация — 10:00 МСК": {
+      "main": [
+        [
+          {
+            "node": "Модели из кабинета",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Публикация — проверка каждые 5 минут": {
+      "main": [
+        [
+          {
+            "node": "Instagram — подготовить",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Бюджет позволяет?": {
+      "main": [
+        [
+          {
+            "node": "Зарезервировать расход",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Бюджет исчерпан",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

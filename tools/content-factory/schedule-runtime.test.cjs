@@ -1,0 +1,31 @@
+'use strict';
+const assert=require('node:assert/strict');
+const runtime=require('./schedule-runtime.cjs');
+const input=require('./schedule-fixture-input.json');
+const reference=JSON.stringify(input);
+const credential={id:'FixtureClaim5234',name:'SIDZEN CF Schedule Claim'};
+const ops=runtime.build(input,credential);
+assert.equal(JSON.stringify(input),reference,'builder must not mutate the original workflow');
+assert.equal(ops.filter(x=>x.type==='setNodeDisabled' && x.nodeName===runtime.TRIGGER && x.disabled===true).length,1);
+assert.ok(ops.some(x=>x.type==='addNode' && x.node.name===runtime.GENERATION_POLL && x.node.parameters.rule.interval[0].expression==='*/5 * * * *'));
+assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.GENERATION_POLL && x.target===runtime.CLAIM));
+assert.ok(!ops.some(x=>x.type==='removeConnection' && x.source===runtime.POLL));
+assert.ok(ops.some(x=>x.type==='removeConnection' && x.source===runtime.BUDGET && x.target===runtime.RESERVE));
+assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.SCHEDULED && x.target===runtime.RESERVE && x.sourceIndex===1));
+assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.WON && x.target===runtime.RESERVE));
+for(const name of [runtime.IMAGE_QUEUED,runtime.VIDEO_QUEUED]) assert.ok(ops.some(x=>x.type==='addConnection' && x.source===name && x.target===runtime.FINISH_GATE));
+for(const name of [runtime.CLAIM,runtime.BEGIN,runtime.FINISH]) {
+  const node=ops.find(x=>x.type==='addNode' && x.node.name===name).node;
+  assert.equal(node.parameters.authentication,'genericCredentialType');
+  assert.equal(node.parameters.genericAuthType,'httpTemplatedCustomAuth');
+  assert.deepEqual(node.credentials.httpTemplatedCustomAuth,credential);
+  assert.equal(node.parameters.options.redirect.redirect.followRedirects,false);
+  assert.equal(node.retryOnFail,undefined);
+}
+const plan=ops.find(x=>x.type==='updateNodeParameters' && x.nodeName===runtime.PLAN).parameters.assignments.assignments;
+for(const name of ['scheduled_at','media_type']) assert.ok(plan.find(x=>x.name===name).value.includes(`$('${runtime.CLAIM}').isExecuted`));
+const bad=JSON.parse(reference);
+bad.connections[runtime.POLL].main[0].push({node:'unrelated',type:'main',index:0});
+assert.throws(()=>runtime.build(bad,credential),/publish timer/);
+assert.throws(()=>runtime.build(input,{id:'bad',name:'wrong'}),/credential/);
+console.log('PASS targeted operations, drift guard, manual path, authenticated requests');

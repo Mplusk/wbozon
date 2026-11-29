@@ -710,7 +710,7 @@ def render_preview(provider, result, fetched_at, sensitive_values=(), lookup_nm_
 
 class Portal:
     native_provider = staticmethod(provider_read)
-    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None, external_key_store=None, oauth_store=None, finance_gate_dir=None, ai_gateway=None, budget_gateway=None, write_token_setup=False, ai_gateway_inspector=None, model_config_enabled=False, ai_cutover=None, ai_cutover_jobs=None, budget_vault_feature=False, budget_vault_path=None,model_catalog=None,model_catalog_schedule_path=None,catalog_setup_feature=False,catalog_atomic=None):
+    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None, external_key_store=None, oauth_store=None, finance_gate_dir=None, ai_gateway=None, budget_gateway=None, write_token_setup=False, ai_gateway_inspector=None, model_config_enabled=False, ai_cutover=None, ai_cutover_jobs=None, budget_vault_feature=False, budget_vault_path=None,model_catalog=None,model_catalog_schedule_path=None,catalog_setup_feature=False,catalog_atomic=None,schedule_enabled=False,schedule_edit_enabled=False):
         if not re.fullmatch(r'[0-9a-f]{64}',read_token_hash): raise ValueError('Expected SHA256 token hash')
         if mcp_read_token_hash is not None and (not re.fullmatch(r'[0-9a-f]{64}',mcp_read_token_hash) or hmac.compare_digest(read_token_hash,mcp_read_token_hash)):
             raise ValueError('Expected distinct SHA256 MCP token hash')
@@ -718,6 +718,8 @@ class Portal:
         self.ai_gateway=ai_gateway
         self.ai_gateway_inspector=ai_gateway_inspector
         self.model_config_enabled=model_config_enabled is True
+        self.schedule_enabled=schedule_enabled is True
+        self.schedule_edit_enabled=schedule_edit_enabled is True and self.schedule_enabled
         self.model_catalog=model_catalog
         self.catalog_atomic=catalog_atomic
         self.model_catalog_schedule_path=model_catalog_schedule_path
@@ -967,7 +969,7 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/mcp','/api/read','/healthz'):
+        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
@@ -986,6 +988,42 @@ class Portal:
                 return reply(content_factory_ai.selected_models(self.vault),json_response=True)
             except content_factory_ai.UnsupportedSelection as error:
                 return reply({'error':'unsupported_selection', 'field':error.field},'422 Unprocessable Entity',True)
+            except Exception:
+                return reply({'error':'unavailable'},'503 Service Unavailable',True)
+        if path in ('/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish'):
+            if not self.schedule_enabled:
+                return reply({'error':'unavailable'},'404 Not Found',True)
+            expected_method = 'GET' if path.endswith('/schedule') else 'POST'
+            if method != expected_method or e.get('QUERY_STRING',''):
+                return reply({'error':'invalid_request'},'400 Bad Request',True)
+            if path.endswith('/claim') and e.get('CONTENT_LENGTH', '') not in ('', '0'):
+                return reply({'error':'invalid_request'},'400 Bad Request',True)
+            import content_factory_ai, content_factory_live_schedule
+            auth = e.get('HTTP_AUTHORIZATION','')
+            authorized = (content_factory_live_schedule.authenticate_claim(self.vault, auth)
+                          if expected_method == 'POST' else content_factory_ai.authenticate_reader(auth))
+            if not authorized:
+                return reply({'error':'unauthorized'},'401 Unauthorized',True)
+            try:
+                if not self.login.permit('content-factory-schedule-reader',120,60):
+                    return reply({'error':'rate_limited'},'429 Too Many Requests',True)
+                if path.endswith(('/begin', '/finish')):
+                    if e.get('CONTENT_TYPE','').split(';')[0] != 'application/json': raise ValueError()
+                    length = int(e.get('CONTENT_LENGTH','0'))
+                    if not 0 < length <= 1024: raise ValueError()
+                    raw = e['wsgi.input'].read(length)
+                    if len(raw) != length: raise ValueError()
+                    values = json.loads(raw.decode('utf-8'))
+                    if not isinstance(values, dict) or set(values) != {'local_date','revision'}: raise ValueError()
+                    operation = (content_factory_live_schedule.begin_claim if path.endswith('/begin')
+                                 else content_factory_live_schedule.finish_claim)
+                    result = operation(self.vault, '17841424373107722', values['local_date'], values['revision'], datetime.now(timezone.utc))
+                elif path.endswith('/claim'):
+                    result = content_factory_live_schedule.claim_due(self.vault, '17841424373107722', datetime.now(timezone.utc))
+                else:
+                    result = content_factory_live_schedule.read(self.vault)
+                if result is None: raise ValueError('Schedule unavailable')
+                return reply(result,json_response=True)
             except Exception:
                 return reply({'error':'unavailable'},'503 Service Unavailable',True)
         if path == '/api/content-factory/model-config':
@@ -1656,6 +1694,24 @@ class Portal:
             except (ValueError,TypeError,UnicodeError): return reply('Проверьте ключ каталога.','400 Bad Request')
             except Exception: return reply('Не удалось сохранить ключ каталога.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
+        if path == '/settings/content-factory/schedule':
+            if not self.schedule_edit_enabled: return reply('Настройка расписания недоступна.','503 Service Unavailable')
+            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
+            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
+            try:
+                form = parse_qs(body('application/x-www-form-urlencoded',maximum=4096),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
+                if set(form) != {'csrf','revision','generation_time','publication_time'} or any(len(v) != 1 for v in form.values()): raise ValueError()
+                form = {k:v[0] for k,v in form.items()}
+                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',form['csrf']) or not hmac.compare_digest(form['csrf'],session[1]):
+                    return reply('Forbidden','403 Forbidden')
+                if not re.fullmatch(r'[1-9][0-9]{0,15}',form['revision']): raise ValueError()
+                import content_factory_live_schedule
+                content_factory_live_schedule.compare_and_save(self.vault, int(form['revision']), form['generation_time'], form['publication_time'])
+            except (ValueError,TypeError,UnicodeError):
+                return reply('Проверьте расписание и обновите страницу перед повторной попыткой.','400 Bad Request')
+            except Exception:
+                return reply('Не удалось сохранить расписание.','503 Service Unavailable')
+            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path == '/settings/content-factory/models':
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
             if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
@@ -1690,6 +1746,14 @@ class Portal:
                 if parsed != {'tab': ['content-factory']}: raise ValueError()
                 import content_factory, content_factory_ui
                 snapshot = content_factory.snapshot(self.vault)
+                schedule_ready = False
+                if self.schedule_enabled:
+                    import content_factory_live_schedule
+                    snapshot['schedule'] = content_factory_live_schedule.read(self.vault)
+                    claims = content_factory_live_schedule.claim_statuses(self.vault, '17841424373107722', datetime.now(timezone.utc))
+                    snapshot['schedule_claim'] = claims['latest']
+                    snapshot['schedule_unresolved'] = claims['unresolved']
+                    schedule_ready = self.schedule_edit_enabled and snapshot['schedule'] is not None
                 import content_factory_ai
                 snapshot.update(content_factory_ai.snapshot(self.vault))
                 catalog_ready = self.model_catalog_ready()
@@ -1704,7 +1768,7 @@ class Portal:
                 write_setup = self.write_token_setup_available()
                 token_present = write_setup and 'n8n_content_factory_write' in self.vault.present()
                 budget_configured = self.budget_gateway is not None and (not self.budget_vault_feature or self.budget_gateway.enabled())
-                return reply(document('Контент-фабрика', content_factory_ui.render(snapshot, csrf=session[1], ai_gateway_ready=self.ai_gateway_available(), budget_gateway_ready=budget_ready, budget_settings=budget_settings, write_token_setup=write_setup, write_token_present=token_present, budget_gateway_configured=budget_configured, ai_gateway_configured=self.ai_gateway is not None, model_config_enabled=self.model_config_enabled, cutover_configured=self.ai_cutover is not None, budget_vault_feature=self.budget_vault_feature, budget_vault_enabled=budget_configured,catalog_ready=catalog_ready,catalog_setup_feature=self.catalog_setup_feature,catalog_setup_pending=self.catalog_setup_pending() if not catalog_ready else False), content_factory=True))
+                return reply(document('Контент-фабрика', content_factory_ui.render(snapshot, csrf=session[1], ai_gateway_ready=self.ai_gateway_available(), budget_gateway_ready=budget_ready, budget_settings=budget_settings, write_token_setup=write_setup, write_token_present=token_present, budget_gateway_configured=budget_configured, ai_gateway_configured=self.ai_gateway is not None, model_config_enabled=self.model_config_enabled, cutover_configured=self.ai_cutover is not None, budget_vault_feature=self.budget_vault_feature, budget_vault_enabled=budget_configured,catalog_ready=catalog_ready,schedule_ready=schedule_ready,catalog_setup_feature=self.catalog_setup_feature,catalog_setup_pending=self.catalog_setup_pending() if not catalog_ready else False), content_factory=True))
             except (ValueError, TypeError, UnicodeError):
                 return reply('Проверьте параметры запроса.', '400 Bad Request')
             except (sqlite3.Error, OSError):
@@ -1998,6 +2062,12 @@ def create_portal():
     if model_config_flag == '1' and (os.environ.get('CF_MODEL_CONFIG_STAGING_VERIFIED') != '1' or control is None
                                      or control.model_reader_id is None):
         raise ValueError('Model configuration staging and gateway required')
+    schedule_runtime = os.environ.get('CF_SCHEDULE_RUNTIME_ENABLED', '0')
+    schedule_edit = os.environ.get('CF_SCHEDULE_EDIT_ENABLED', '0')
+    if schedule_runtime not in ('0', '1') or schedule_edit not in ('0', '1'):
+        raise ValueError('Invalid schedule flags')
+    if schedule_edit == '1' and schedule_runtime != '1':
+        raise ValueError('Schedule editing requires the schedule runtime')
     cutover_flag=os.environ.get('CF_CUTOVER_ENABLED','0')
     if cutover_flag not in ('0','1'): raise ValueError('Invalid cutover flag')
     cutover=None
@@ -2028,7 +2098,8 @@ def create_portal():
                   finance_gate_dir=os.environ.get('OZON_FINANCE_GATE_DIR'), ai_gateway=control,
                   ai_gateway_inspector=inspector, budget_gateway=budget_control, write_token_setup=write_token_setup,
                   model_config_enabled=model_config_flag == '1', ai_cutover=cutover, ai_cutover_jobs=cutover_jobs,
-                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic)
+                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic,
+                  schedule_enabled=schedule_runtime == '1',schedule_edit_enabled=schedule_edit == '1')
 
 if _worker_cli:
     if sys.argv[2:]:
