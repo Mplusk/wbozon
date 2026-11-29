@@ -181,12 +181,14 @@ def _published_config(workflow):
     destination = "={{ $('План публикации').first().json.instagram_account_id }}"
     worker_path = ('Instagram — проверять подключения', 'Взять профиль на проверку', 'Есть профиль на проверку?',
                    'Meta — проверить профиль', 'Meta — проверить доступ к публикации', 'Сохранить проверку профиля')
-    def accounts_header(name):
+    def accounts_header(name, version):
         params = node(name, 'n8n-nodes-base.httpRequest').get('parameters', {})
         return (params.get('sendHeaders') is True and params.get('headerParameters', {}).get('parameters') ==
-                [{'name':'X-Content-Factory-Accounts', 'value':'1'}])
+                [{'name':'X-Content-Factory-Accounts', 'value':version}])
+    def protocol(version):
+        return all(accounts_header(name, version) for name in ('Модели из кабинета', 'Получить задачу по расписанию'))
     config['routes_instagram_accounts'] = bool(
-        accounts_header('Модели из кабинета') and accounts_header('Получить задачу по расписанию')
+        (protocol('1') or protocol('2'))
         and all(node(name, 'n8n-nodes-base.dataTable').get('parameters', {}).get('columns', {}).get('value', {}).get('instagram_account_id') == destination
                 for name in ('В очередь — изображение', 'В очередь — видео'))
         and all(routes_to(source, target) for source, target in zip(worker_path, worker_path[1:]))
@@ -194,6 +196,16 @@ def _published_config(workflow):
                 for name in worker_path[3:5])
         and node(worker_path[0], 'n8n-nodes-base.scheduleTrigger').get('parameters', {}).get('rule', {}).get('interval') ==
             [{'field':'cronExpression','expression':'2-59/5 * * * *'}])
+    minute = [{'field':'cronExpression', 'expression':'* * * * *'}]
+    config['per_profile_schedules'] = bool(
+        config['routes_instagram_accounts'] and protocol('2')
+        and all(node(name,'n8n-nodes-base.scheduleTrigger').get('parameters', {}).get('rule', {}).get('interval') == minute
+                for name in ('Генерация — проверка каждую минуту', 'Публикация — проверка каждую минуту'))
+        and all(accounts_header(name, '2') for name in ('Получить блокировку бюджета','Подтвердить запуск по расписанию',
+                                                         'Подтвердить резерв бюджета','Снять блокировку бюджета'))
+        and routes_to('Зарезервировать расход', 'Подтвердить резерв бюджета'))
+    if config['per_profile_schedules']:
+        config['poll_cron'] = '* * * * *'
     return config
 
 

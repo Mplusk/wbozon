@@ -220,8 +220,11 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         main = workflow['connections'].get(source, {}).get('main', [])
         if len(main) <= index or main[index] != [{'node': target, 'type': 'main', 'index': 0}]:
             raise ValueError('Unexpected schedule connection')
-    cron = [{'field': 'cronExpression', 'expression': '*/5 * * * *'}]
-    for name in ('Генерация — проверка каждые 5 минут', 'Публикация — проверка каждые 5 минут'):
+    multi = any(n.get('name') == 'Получить блокировку бюджета' for n in nodes)
+    gen = 'Генерация — проверка каждую минуту' if multi else 'Генерация — проверка каждые 5 минут'
+    pub = 'Публикация — проверка каждую минуту' if multi else 'Публикация — проверка каждые 5 минут'
+    cron = [{'field': 'cronExpression', 'expression': '* * * * *' if multi else '*/5 * * * *'}]
+    for name in (gen, pub):
         node = one(name, 'n8n-nodes-base.scheduleTrigger')
         if node.get('disabled') is True or node.get('parameters', {}).get('rule', {}).get('interval') != cron:
             raise ValueError('Unexpected schedule trigger')
@@ -266,7 +269,10 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
     body = "={{ JSON.stringify({local_date:$('Получить задачу по расписанию').first().json.local_date,revision:$('Получить задачу по расписанию').first().json.revision}) }}"
     if accounts_graph:
         body = body.replace('}) }}', ",instagram_account_id:$('Получить задачу по расписанию').first().json.instagram_account_id}) }}")
-        for name in ('Подтвердить запуск по расписанию', 'Отметить успешную постановку в очередь'):
+        same_body = ['Отметить успешную постановку в очередь']
+        if not multi:
+            same_body.append('Подтвердить запуск по расписанию')
+        for name in same_body:
             if one(name, 'n8n-nodes-base.httpRequest')['parameters'].get('jsonBody') != body:
                 raise ValueError('Unexpected schedule destination')
     if (skip.get('authentication') != 'genericCredentialType' or skip.get('genericAuthType') != 'httpTemplatedCustomAuth'
@@ -277,7 +283,39 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         raise ValueError('Unexpected publication skip request')
     edge('План публикации', 0, 'Проверить дату в очереди')
     edge('Проверить дату в очереди', 0, 'Дата свободна?')
-    edge('Дата свободна?', 0, 'Настройки бюджета')
+    if multi:
+        schedule_node = "$('Получить задачу по расписанию')"
+        binding = ("execution_id:$execution.id,instagram_account_id:$('План публикации').first().json.instagram_account_id,"
+                   f"local_date:{schedule_node}.isExecuted ? {schedule_node}.first().json.local_date : null,"
+                   f"revision:{schedule_node}.isExecuted ? {schedule_node}.first().json.revision : null")
+        for name, suffix in (('Получить блокировку бюджета','budget-lock'),('Подтвердить запуск по расписанию','begin'),
+                             ('Снять блокировку бюджета','budget-release'),('Подтвердить резерв бюджета','budget-release')):
+            node = one(name, 'n8n-nodes-base.httpRequest')
+            params = node.get('parameters', {})
+            outcome = {'Снять блокировку бюджета':",outcome:'denied'",'Подтвердить резерв бюджета':",outcome:'reserved'"}.get(name,'')
+            if (node.get('disabled') is True or params.get('method') != 'POST' or not params.get('sendBody')
+                    or params.get('url') != 'https://3dprinta.shop/api/content-factory/schedule/' + suffix
+                    or params.get('jsonBody') != '={{ JSON.stringify({' + binding + outcome + '}) }}'
+                    or params.get('sendHeaders') is not True
+                    or params.get('headerParameters', {}).get('parameters') != [{'name':'X-Content-Factory-Accounts','value':'2'}]
+                    or node.get('credentials', {}).get('httpTemplatedCustomAuth', {}).get('id') != 'cfSchedClaimV01'):
+                raise ValueError('Unexpected budget reservation guard')
+        check_if('Блокировка бюджета получена?', '={{ $json.granted === true }}')
+        check_if('Резерв бюджета подтверждён?', '={{ $json.released === true }}')
+        edge('Дата свободна?', 0, 'Получить блокировку бюджета')
+        edge('Получить блокировку бюджета', 0, 'Блокировка бюджета получена?')
+        edge('Блокировка бюджета получена?', 0, 'Настройки бюджета')
+        edge('Бюджет позволяет?', 0, 'Подтвердить запуск по расписанию')
+        edge('Бюджет позволяет?', 1, 'Снять блокировку бюджета')
+        edge('Снять блокировку бюджета', 0, 'Бюджет исчерпан')
+        edge('Зарезервировать расход', 0, 'Подтвердить резерв бюджета')
+        edge('Подтвердить резерв бюджета', 0, 'Резерв бюджета подтверждён?')
+        edge('Резерв бюджета подтверждён?', 0, 'OpenAI — идея и текст')
+    else:
+        edge('Дата свободна?', 0, 'Настройки бюджета')
+        edge('Бюджет позволяет?', 0, 'Запуск по расписанию?')
+        edge('Запуск по расписанию?', 0, 'Подтвердить запуск по расписанию')
+        edge('Запуск по расписанию?', 1, 'Зарезервировать расход')
     edge('Дата свободна?', 1, 'Занятая дата по расписанию?')
     edge('Занятая дата по расписанию?', 0, 'Отметить занятую дату')
     occupied_edges = workflow['connections'].get('Занятая дата по расписанию?', {}).get('main', [])
@@ -285,18 +323,15 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         raise ValueError('Unexpected manual publication branch')
     if workflow['connections'].get('Отметить занятую дату'):
         raise ValueError('Unexpected publication skip continuation')
-    edge('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию')
+    edge(gen, 0, 'Получить задачу по расписанию')
     edge('Получить задачу по расписанию', 0, 'Наступило время генерации?')
     edge('Наступило время генерации?', 0, 'Модели из кабинета')
-    edge('Бюджет позволяет?', 0, 'Запуск по расписанию?')
-    edge('Запуск по расписанию?', 0, 'Подтвердить запуск по расписанию')
-    edge('Запуск по расписанию?', 1, 'Зарезервировать расход')
     edge('Подтвердить запуск по расписанию', 0, 'Запуск получен?')
     edge('Запуск получен?', 0, 'Зарезервировать расход')
     edge('Идея в очереди — изображение', 0, 'Завершить запланированный запуск?')
     edge('Идея в очереди — видео', 0, 'Завершить запланированный запуск?')
     edge('Завершить запланированный запуск?', 0, 'Отметить успешную постановку в очередь')
-    edge('Публикация — проверка каждые 5 минут', 0, 'Instagram — подготовить')
+    edge(pub, 0, 'Instagram — подготовить')
     edge('Instagram — подготовить', 0, 'Instagram — проверить и опубликовать')
     activate_edit(vault, workflow['activeVersionId'])
 
@@ -345,6 +380,9 @@ def compare_and_save(vault, expected_revision, generation_time, publication_time
     _require_reachable_schedule(generation_time, publication_time)
     with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
         db.execute('BEGIN IMMEDIATE')
+        import content_factory_accounts as accounts
+        if db.execute('SELECT 1 FROM vault WHERE provider=?', (accounts.SCHEDULES_SLOT,)).fetchone():
+            raise accounts.AccountConflict('Use per-account schedules')
         row = db.execute('SELECT blob FROM vault WHERE provider=?', (SLOT,)).fetchone()
         current = 0
         if row:
@@ -424,15 +462,12 @@ def claim_due(vault, account_id, now, *, registry=False, account_aware=False):
         db.execute('BEGIN IMMEDIATE')
         if registry:
             import content_factory_accounts as accounts
+            if db.execute('SELECT 1 FROM vault WHERE provider=?', (accounts.SCHEDULES_SLOT,)).fetchone():
+                raise accounts.AccountConflict('Upgrade scheduler')
             account_id = accounts.selected_account_id(vault, db=db)
             if not account_aware and account_id != accounts.LEGACY_ACCOUNT_ID:
                 raise ValueError('Workflow cannot route to the selected account')
-        db.execute('CREATE TABLE IF NOT EXISTS content_factory_schedule_claims '
-                   '(account_id TEXT NOT NULL, local_date TEXT NOT NULL, '
-                   'revision INTEGER NOT NULL, scheduled_at TEXT NOT NULL, '
-                   'media_type TEXT NOT NULL, claimed_at TEXT NOT NULL, '
-                   'state TEXT NOT NULL, state_changed_at TEXT NOT NULL, '
-                   'PRIMARY KEY (account_id, local_date))')
+        _claims_table(db)
         condition, bindings = ("state='claimed'", ()) if registry else ("state='claimed' AND account_id=?", (account_id,))
         pending = db.execute('SELECT local_date,revision,scheduled_at,media_type,claimed_at,account_id '
                              'FROM content_factory_schedule_claims WHERE ' + condition +
@@ -489,6 +524,176 @@ def claim_due(vault, account_id, now, *, registry=False, account_aware=False):
                 'instagram_account_id': account_id}
 
 
+def _claims_table(db):
+    db.execute('CREATE TABLE IF NOT EXISTS content_factory_schedule_claims '
+               '(account_id TEXT NOT NULL, local_date TEXT NOT NULL, '
+               'revision INTEGER NOT NULL, scheduled_at TEXT NOT NULL, '
+               'media_type TEXT NOT NULL, claimed_at TEXT NOT NULL, '
+               'state TEXT NOT NULL, state_changed_at TEXT NOT NULL, '
+               'PRIMARY KEY (account_id, local_date))')
+
+
+def _multi_tables(db):
+    _claims_table(db)
+    db.execute('CREATE TABLE IF NOT EXISTS cf_schedule_dispatch '
+               '(account_id TEXT NOT NULL, local_date TEXT NOT NULL, expires INTEGER NOT NULL, '
+               'offered INTEGER, PRIMARY KEY(account_id,local_date))')
+    db.execute('CREATE TABLE IF NOT EXISTS cf_budget_owners '
+               '(execution_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, local_date TEXT, revision INTEGER, '
+               'phase TEXT NOT NULL, changed INTEGER NOT NULL)')
+    db.execute("CREATE INDEX IF NOT EXISTS cf_budget_active ON cf_budget_owners(phase) WHERE phase IN ('reading','writing')")
+    db.execute("CREATE INDEX IF NOT EXISTS cf_budget_denied ON cf_budget_owners(account_id,local_date,revision) WHERE phase='denied'")
+
+
+def _instant(now):
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('Timezone-aware time required')
+    return now.astimezone(timezone.utc)
+
+
+def claim_due_multi(vault, now):
+    """Reserve every due account, then return one immutable job per worker.
+
+    A new reservation may start up to a day after its intended publication
+    time. Legacy claims retain their original deadline. A newly enabled
+    schedule never backfills previous days when it is first polled.
+    """
+    import content_factory_accounts as accounts
+    utc = _instant(now)
+    local = utc.astimezone(ZoneInfo('Europe/Moscow'))
+    stamp = int(utc.timestamp())
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        _multi_tables(db)
+        settings = accounts.schedule_state(vault, db=db)
+        timestamp = utc.isoformat()
+        minute = local.strftime('%H:%M')
+        for profile in settings['accounts']:
+            if not profile['enabled'] or profile['generation_time'] != minute:
+                continue
+            target_day = local.date() + timedelta(days=int(profile['publication_time'] <= minute))
+            if target_day.isoweekday() not in profile['days']:
+                continue
+            target = datetime.combine(target_day, time.fromisoformat(profile['publication_time']), local.tzinfo)
+            key = (profile['instagram_account_id'], target_day.isoformat())
+            media = 'reel' if target_day.isoweekday() == 1 else 'image'
+            inserted = db.execute('INSERT OR IGNORE INTO content_factory_schedule_claims '
+                                  '(account_id,local_date,revision,scheduled_at,media_type,claimed_at,state,state_changed_at) '
+                                  "VALUES (?,?,?,?,?,?,'claimed',?)", (*key,settings['schedule_revision'],
+                                  target.isoformat(),media,timestamp,timestamp)).rowcount
+            if inserted:
+                db.execute('INSERT INTO cf_schedule_dispatch(account_id,local_date,expires) VALUES (?,?,?)',
+                           (*key,int(target.timestamp()) + 86400))
+        # Materialize deadline metadata for outstanding legacy claims on first use.
+        # SQLite converts their existing ISO timestamps including UTC offsets.
+        db.execute('INSERT OR IGNORE INTO cf_schedule_dispatch(account_id,local_date,expires) '
+                   "SELECT account_id,local_date,unixepoch(scheduled_at) FROM content_factory_schedule_claims WHERE state='claimed'")
+        db.execute("UPDATE content_factory_schedule_claims SET state='missed',state_changed_at=? WHERE state='claimed' "
+                   'AND (account_id,local_date) IN (SELECT account_id,local_date FROM cf_schedule_dispatch WHERE expires<=?)',
+                   (timestamp,stamp))
+        job = db.execute('SELECT c.account_id,c.local_date,c.revision,c.scheduled_at,c.media_type,d.offered '
+                         'FROM content_factory_schedule_claims c JOIN cf_schedule_dispatch d USING(account_id,local_date) '
+                         "WHERE c.state='claimed' ORDER BY d.offered IS NOT NULL,d.offered,c.scheduled_at,c.claimed_at,c.account_id LIMIT 1").fetchone()
+        if job is not None:
+            db.execute('UPDATE cf_schedule_dispatch SET offered=? WHERE account_id=? AND local_date=?',
+                       (stamp,job[0],job[1]))
+        db.commit()
+    if job is None:
+        return {'claimed': False}
+    return {'claimed': True, 'instagram_account_id': job[0], 'local_date': job[1], 'revision': job[2],
+            'scheduled_at': job[3], 'media_type': job[4], 'resumed': job[5] is not None}
+
+
+def _budget_inputs(execution_id, account_id, local_date, revision, now):
+    if not isinstance(execution_id, str) or not re.fullmatch(r'[1-9][0-9]{0,31}',execution_id):
+        raise ValueError('Invalid execution ID')
+    if not isinstance(account_id, str) or not re.fullmatch(r'[1-9][0-9]{0,31}',account_id):
+        raise ValueError('Invalid account ID')
+    if local_date is not None or revision is not None:
+        if (not isinstance(local_date, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',local_date)
+                or type(revision) is not int or not 1 <= revision <= MAX_REVISION):
+            raise ValueError('Invalid scheduled reservation')
+    return _instant(now)
+
+
+def _bindable(db, account_id, local_date, revision, stamp):
+    return db.execute('SELECT 1 FROM content_factory_schedule_claims c '
+                      'JOIN cf_schedule_dispatch d USING(account_id,local_date) '
+                      "WHERE c.account_id=? AND c.local_date=? AND c.revision=? AND c.state='claimed' AND d.expires>?",
+                      (account_id,local_date,revision,stamp)).fetchone() is not None
+
+
+def acquire_budget(vault, execution_id, account_id, local_date, revision, now):
+    """Fence the n8n read/check/reserve sequence across manual and timed jobs."""
+    stamp = int(_budget_inputs(execution_id, account_id, local_date, revision, now).timestamp())
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        _multi_tables(db)
+        db.execute("UPDATE cf_budget_owners SET phase='expired',changed=? WHERE phase='reading' AND changed<=?",
+                   (stamp,stamp-120))
+        binding = (account_id,local_date,revision)
+        if local_date is None:
+            import content_factory_accounts as accounts
+            record = accounts._find(accounts._read(db, vault), account_id)
+            allowed = record is not None and record['status'] == 'verified'
+        else:
+            allowed = _bindable(db, *binding, stamp)
+        holder = db.execute('SELECT account_id,local_date,revision,phase FROM cf_budget_owners WHERE execution_id=?',
+                            (execution_id,)).fetchone()
+        if holder is not None:
+            allowed = allowed and holder == (*binding,'reading')
+        elif allowed:
+            busy = db.execute("SELECT 1 FROM cf_budget_owners WHERE phase IN ('reading','writing') LIMIT 1").fetchone()
+            allowed = busy is None
+            if allowed:
+                db.execute("INSERT INTO cf_budget_owners VALUES (?,?,?,?, 'reading',?)",
+                           (execution_id,*binding,stamp))
+        db.commit()
+    return {'granted': allowed}
+
+
+def begin_budget(vault, execution_id, account_id, local_date, revision, now):
+    """Only the execution with a live read lease may reserve the cost once."""
+    utc = _budget_inputs(execution_id, account_id, local_date, revision, now)
+    stamp = int(utc.timestamp())
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        _multi_tables(db)
+        if local_date is not None and not _bindable(db, account_id,local_date,revision,stamp):
+            return {'begun':False}
+        changed = db.execute("UPDATE cf_budget_owners SET phase='writing',changed=? WHERE execution_id=? AND account_id=? "
+                             "AND local_date IS ? AND revision IS ? AND phase='reading' AND changed>?",
+                             (stamp,execution_id,account_id,local_date,revision,stamp-120)).rowcount
+        if changed and local_date is not None:
+            db.execute("UPDATE content_factory_schedule_claims SET state='started',state_changed_at=? "
+                       'WHERE account_id=? AND local_date=? AND revision=?', (utc.isoformat(),account_id,local_date,revision))
+        db.commit()
+    return {'begun':bool(changed)}
+
+
+def release_budget(vault, execution_id, account_id, local_date, revision, now, *, outcome):
+    utc = _budget_inputs(execution_id, account_id, local_date, revision, now)
+    if outcome not in ('reserved','denied'):
+        raise ValueError('Invalid budget outcome')
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        _multi_tables(db)
+        row = db.execute('SELECT phase FROM cf_budget_owners WHERE execution_id=? AND account_id=? '
+                         'AND local_date IS ? AND revision IS ?',(execution_id,account_id,local_date,revision)).fetchone()
+        if row is None or row[0] not in (outcome,'writing' if outcome == 'reserved' else 'reading'):
+            return {'released':False}
+        if row[0] != outcome:
+            db.execute('UPDATE cf_budget_owners SET phase=?,changed=? WHERE execution_id=?',
+                       (outcome,int(utc.timestamp()),execution_id))
+            if outcome == 'denied' and local_date is not None:
+                # Previous releases understand 'missed'; the owner record retains the exact reason.
+                db.execute("UPDATE content_factory_schedule_claims SET state='missed',state_changed_at=? "
+                           "WHERE account_id=? AND local_date=? AND revision=? AND state='claimed'",
+                           (utc.isoformat(),account_id,local_date,revision))
+        db.commit()
+    return {'released':True}
+
+
 def begin_claim(vault, account_id, local_date, revision, now):
     """Allow one worker past the paid-generation boundary."""
     if not isinstance(account_id, str) or not re.fullmatch(r'[0-9]{1,32}', account_id): raise ValueError('Invalid account')
@@ -497,6 +702,10 @@ def begin_claim(vault, account_id, local_date, revision, now):
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None: raise ValueError('Invalid current time')
     with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
         db.execute('BEGIN IMMEDIATE')
+        dispatch = db.execute("SELECT 1 FROM sqlite_master WHERE name='cf_schedule_dispatch' AND type='table'").fetchone()
+        if dispatch and db.execute('SELECT 1 FROM cf_schedule_dispatch WHERE account_id=? AND local_date=?',
+                                   (account_id, local_date)).fetchone():
+            return {'begun': False}
         row = db.execute('SELECT scheduled_at FROM content_factory_schedule_claims '
                          "WHERE account_id=? AND local_date=? AND revision=? AND state='claimed'",
                          (account_id, local_date, revision)).fetchone()
@@ -553,27 +762,60 @@ def _claim_status(row, now):
     state = row[3]
     if state == 'started' and now.astimezone(timezone.utc) - datetime.fromisoformat(row[4]) >= timedelta(minutes=30):
         state = 'needs_attention'
-    if state == 'claimed' and now >= datetime.fromisoformat(row[2]):
+    deadline = datetime.fromtimestamp(row[6],timezone.utc) if row[6] is not None else datetime.fromisoformat(row[2])
+    if state == 'claimed' and now >= deadline:
         state = 'missed'
-    if state not in ('claimed', 'started', 'needs_attention', 'completed', 'missed', 'skipped_existing'): raise ValueError('Invalid claim state')
-    return {'local_date': row[0], 'revision': row[1], 'scheduled_at': row[2], 'state': state, 'state_changed_at': row[4]}
+    if state not in ('claimed', 'started', 'needs_attention', 'completed', 'missed', 'skipped_existing','budget_denied'): raise ValueError('Invalid claim state')
+    return {'local_date': row[0], 'revision': row[1], 'scheduled_at': row[2], 'state': state,
+            'state_changed_at': row[4], 'instagram_account_id':row[5]}
 
 
 def claim_statuses(vault, account_id, now):
     if not isinstance(account_id, str) or not re.fullmatch(r'[0-9]{1,32}', account_id): raise ValueError('Invalid account')
-    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None: raise ValueError('Invalid current time')
+    return _statuses(vault, account_id, now)
+
+
+def claim_statuses_all(vault, now):
+    return _statuses(vault, None, now)
+
+
+def _statuses(vault, account_id, now):
+    utc = _instant(now)
+    empty = {'latest': None, 'unresolved': []}
     with closing(sqlite3.connect(vault.path, timeout=5)) as db:
-        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_factory_schedule_claims'").fetchone()
-        if not exists: return {'latest': None, 'unresolved': []}
-        row = db.execute('SELECT local_date,revision,scheduled_at,state,state_changed_at FROM content_factory_schedule_claims '
-                         'WHERE account_id=? ORDER BY claimed_at DESC LIMIT 1', (account_id,)).fetchone()
-        if not row: return {'latest': None, 'unresolved': []}
-        previous = db.execute('SELECT local_date,revision,scheduled_at,state,state_changed_at FROM content_factory_schedule_claims '
-                              "WHERE account_id=? AND local_date<>? AND state IN ('started','missed','claimed') "
-                              'ORDER BY claimed_at DESC LIMIT 100', (account_id, row[0])).fetchall()
-    unresolved = [_claim_status(item, now) for item in previous]
-    unresolved = [item for item in unresolved if item['state'] in ('needs_attention', 'missed')][:20]
-    return {'latest': _claim_status(row, now), 'unresolved': unresolved}
+        db.execute('BEGIN')
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                                           "('content_factory_schedule_claims','cf_schedule_dispatch','cf_budget_owners')")}
+        if account_id is None:
+            empty['budget_reconciliation'] = None
+            if 'cf_budget_owners' in tables:
+                held = db.execute('SELECT execution_id,account_id,local_date,revision,changed FROM cf_budget_owners '
+                                  "WHERE phase='writing' AND changed<=? LIMIT 1", (int(utc.timestamp())-120,)).fetchone()
+                if held:
+                    empty['budget_reconciliation'] = {
+                        'execution_id':held[0], 'instagram_account_id':held[1], 'local_date':held[2], 'revision':held[3],
+                        'started_at':datetime.fromtimestamp(held[4],timezone.utc).isoformat()}
+        if 'content_factory_schedule_claims' not in tables: return empty
+        deadline = 'd.expires' if 'cf_schedule_dispatch' in tables else 'NULL'
+        state = 'c.state'
+        if 'cf_budget_owners' in tables:
+            state = ("CASE WHEN c.state='missed' AND EXISTS (SELECT 1 FROM cf_budget_owners b "
+                     "WHERE b.phase='denied' AND b.account_id=c.account_id AND b.local_date=c.local_date AND b.revision=c.revision) "
+                     "THEN 'budget_denied' ELSE c.state END")
+        query = ('SELECT c.local_date,c.revision,c.scheduled_at,' + state + ' AS display_state,c.state_changed_at,c.account_id,' + deadline +
+                 ' FROM content_factory_schedule_claims c ')
+        if 'cf_schedule_dispatch' in tables:
+            query += 'LEFT JOIN cf_schedule_dispatch d USING(account_id,local_date) '
+        query += 'WHERE c.account_id=? ' if account_id is not None else 'WHERE 1=1 '
+        args = (account_id,) if account_id is not None else ()
+        order = ' ORDER BY c.claimed_at DESC,c.account_id,c.local_date DESC '
+        row = db.execute(query + order + 'LIMIT 1', args).fetchone()
+        if row is None: return empty
+        previous = db.execute(query + 'AND (c.account_id,c.local_date)<>(?,?) AND '
+                              "(display_state='missed' OR (c.state='started' AND unixepoch(c.state_changed_at)<=?) "
+                              "OR (c.state='claimed' AND coalesce(" + deadline + ',unixepoch(c.scheduled_at))<=?))' +
+                              order + 'LIMIT 20', (*args,row[5],row[0],int(utc.timestamp())-1800,int(utc.timestamp()))).fetchall()
+    return {**empty, 'latest': _claim_status(row, utc), 'unresolved': [_claim_status(item, utc) for item in previous]}
 
 
 def latest_claim(vault, account_id, now):

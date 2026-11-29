@@ -55,6 +55,9 @@ CF_ACCOUNT_FORMS = {
     '/settings/content-factory/accounts/' + action: action for action in ('add', 'select', 'remove')
 }
 CF_ACCOUNT_WORKER = {'/api/content-factory/accounts/pending', '/api/content-factory/accounts/result'}
+CF_SCHEDULE_API = {'/api/content-factory/schedule' + suffix for suffix in
+                   ('', '/claim', '/begin', '/finish', '/skip', '/budget-lock', '/budget-release')}
+CF_SCHEDULES_FORM = '/settings/content-factory/schedules'
 BRIDGE_OUTCOMES = {'ok':'данные получены', 'not_configured':'ключ не добавлен', 'failed':'не удалось получить данные', 'rate_limited':'превышен лимит запросов'}
 
 def public_retry_delay(delay, creds):
@@ -762,6 +765,9 @@ class Portal:
     def accounts_edit_available(self, snapshot):
         config = snapshot.get('workflow', {}).get('config', {})
         return config.get('routes_instagram_accounts') is True and self.schedule_edit_available(snapshot)
+    def profile_schedules_available(self, snapshot):
+        config = snapshot.get('workflow', {}).get('config', {})
+        return config.get('per_profile_schedules') is True and self.accounts_edit_available(snapshot)
     def ai_gateway_available(self):
         try:
             return self.ai_gateway is not None and self.ai_gateway.ready() is True
@@ -988,7 +994,7 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/api/content-factory/schedule/skip','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
+        if path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
@@ -1033,18 +1039,20 @@ class Portal:
                 if not self.login.permit('content-factory-selected-models',60,60):
                     return reply({'error':'rate_limited'},'429 Too Many Requests',True)
                 selected = accounts.selected_account_id(self.vault)
-                if schedule.restore_blocked(self.vault) or (selected != accounts.LEGACY_ACCOUNT_ID and
-                        (e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS') != '1' or not self.schedule_runtime_available())):
+                protocol = e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS')
+                if (schedule.restore_blocked(self.vault) or (protocol != '2' and accounts.schedules_configured(self.vault))
+                        or (selected != accounts.LEGACY_ACCOUNT_ID and
+                            (protocol not in ('1', '2') or not self.schedule_runtime_available()))):
                     return reply({'error':'account_routing_unavailable'}, '409 Conflict', True)
                 result = content_factory_ai.selected_models(self.vault)
-                if e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS') == '1':
+                if protocol in ('1', '2'):
                     result['instagram_account_id'] = selected
                 return reply(result,json_response=True)
             except content_factory_ai.UnsupportedSelection as error:
                 return reply({'error':'unsupported_selection', 'field':error.field},'422 Unprocessable Entity',True)
             except Exception:
                 return reply({'error':'unavailable'},'503 Service Unavailable',True)
-        if path in ('/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/api/content-factory/schedule/skip'):
+        if path in CF_SCHEDULE_API:
             if not self.schedule_runtime_available():
                 return reply({'error':'unavailable'},'404 Not Found',True)
             expected_method = 'GET' if path.endswith('/schedule') else 'POST'
@@ -1061,13 +1069,26 @@ class Portal:
             try:
                 if not self.login.permit('content-factory-schedule-reader',120,60):
                     return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                if path.endswith(('/begin', '/finish', '/skip')):
+                protocol = e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS')
+                if path.endswith(('/begin', '/finish', '/skip', '/budget-lock', '/budget-release')):
                     if e.get('CONTENT_TYPE','').split(';')[0] != 'application/json': raise ValueError()
                     length = int(e.get('CONTENT_LENGTH','0'))
                     if not 0 < length <= 1024: raise ValueError()
                     raw = e['wsgi.input'].read(length)
                     if len(raw) != length: raise ValueError()
                     values = json.loads(raw.decode('utf-8'))
+                    if path.endswith(('/budget-lock', '/budget-release')) or (path.endswith('/begin') and protocol == '2'):
+                        required = {'instagram_account_id','local_date','revision','execution_id'}
+                        release = path.endswith('/budget-release')
+                        if release: required.add('outcome')
+                        if protocol != '2' or not isinstance(values, dict) or set(values) != required:
+                            return reply({'error':'invalid_request'},'400 Bad Request',True)
+                        operation = (content_factory_live_schedule.release_budget if release else
+                                     content_factory_live_schedule.begin_budget if path.endswith('/begin') else content_factory_live_schedule.acquire_budget)
+                        args = [self.vault, values['execution_id'], values['instagram_account_id'],
+                                values['local_date'], values['revision'], datetime.now(timezone.utc)]
+                        result = operation(*args, **({'outcome':values['outcome']} if release else {}))
+                        return reply(result, json_response=True)
                     if not isinstance(values, dict) or set(values) not in ({'local_date','revision'}, {'local_date','revision','instagram_account_id'}): raise ValueError()
                     account_id = values.get('instagram_account_id', accounts.LEGACY_ACCOUNT_ID)
                     if not isinstance(account_id, str) or not re.fullmatch(r'[1-9][0-9]{0,31}', account_id): raise ValueError()
@@ -1075,6 +1096,8 @@ class Portal:
                                  content_factory_live_schedule.skip_claim if path.endswith('/skip') else
                                  content_factory_live_schedule.finish_claim)
                     result = operation(self.vault, account_id, values['local_date'], values['revision'], datetime.now(timezone.utc))
+                elif path.endswith('/claim') and protocol == '2':
+                    result = content_factory_live_schedule.claim_due_multi(self.vault, datetime.now(timezone.utc))
                 elif path.endswith('/claim'):
                     result = content_factory_live_schedule.claim_due(self.vault, accounts.LEGACY_ACCOUNT_ID, datetime.now(timezone.utc),
                               registry=True, account_aware=e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS') == '1')
@@ -1752,6 +1775,29 @@ class Portal:
             except (ValueError,TypeError,UnicodeError): return reply('Проверьте ключ каталога.','400 Bad Request')
             except Exception: return reply('Не удалось сохранить ключ каталога.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
+        if path == CF_SCHEDULES_FORM:
+            import content_factory, content_factory_accounts as accounts, content_factory_schedule_ui as editor
+            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
+            if e.get('HTTP_ORIGIN') != self.login.origin or e.get('QUERY_STRING'): return reply('Forbidden','403 Forbidden')
+            try:
+                form = parse_qs(body('application/x-www-form-urlencoded', maximum=96*1024), max_num_fields=1103,
+                                keep_blank_values=True, strict_parsing=True)
+                token = form.get('csrf', [])
+                if len(token) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{32}', token[0]) or not hmac.compare_digest(token[0], session[1]):
+                    return reply('Forbidden','403 Forbidden')
+                revision, schedule_revision, rows = editor.schedule_fields(form)
+                if not self.login.permit('cf-profile-schedules-owner', 30, 300):
+                    return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
+                if not self.profile_schedules_available(content_factory.snapshot(self.vault)):
+                    return reply('Не удалось подтвердить версию конвейера. Обновите страницу.', '503 Service Unavailable')
+                accounts.save_schedules(self.vault, revision, schedule_revision, rows)
+            except accounts.AccountConflict:
+                return reply('Аккаунты или расписания изменились. Обновите страницу перед сохранением.', '409 Conflict')
+            except (ValueError, TypeError, UnicodeError):
+                return reply('Для каждого профиля укажите оба времени и хотя бы один день публикации.', '400 Bad Request')
+            except Exception:
+                return reply('Не удалось сохранить расписания Instagram.', '503 Service Unavailable')
+            start('303 See Other',[('Location','/settings?tab=content-factory#schedules'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path in CF_ACCOUNT_FORMS:
             import content_factory, content_factory_accounts as accounts
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
@@ -1764,20 +1810,26 @@ class Portal:
                 if not re.fullmatch(r'0|[1-9][0-9]{0,15}', form['revision'][0]): raise ValueError()
                 if not self.login.permit('cf-account-owner', 30, 300):
                     return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
-                if not self.accounts_edit_available(content_factory.snapshot(self.vault)):
+                snapshot = content_factory.snapshot(self.vault)
+                multi = self.profile_schedules_available(snapshot)
+                if not self.accounts_edit_available(snapshot) or (not multi and accounts.schedules_configured(self.vault)):
                     return reply('Сейчас не удалось подтвердить подключение конвейера. Обновите страницу.', '503 Service Unavailable')
-                action = {'add':accounts.add, 'select':accounts.select, 'remove':accounts.remove}[CF_ACCOUNT_FORMS[path]]
+                selector = accounts.select_manual if multi else accounts.select
+                action = {'add':accounts.add, 'select':selector, 'remove':accounts.remove}[CF_ACCOUNT_FORMS[path]]
                 action(self.vault, form['account_id'][0], int(form['revision'][0]))
             except accounts.AccountConflict:
                 return reply('Список изменился. Обновите страницу и повторите действие.', '409 Conflict')
             except (ValueError, TypeError, UnicodeError):
-                return reply('Проверьте ID и статус аккаунта. Для удаления выбранного профиля сначала выберите другой.', '400 Bad Request')
+                return reply('Проверьте ID и статус аккаунта. Перед удалением выключите его расписание и выберите другой профиль для ручного запуска.', '400 Bad Request')
             except Exception:
                 return reply('Не удалось сохранить подключение Instagram.', '503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory#instagram'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path == '/settings/content-factory/schedule':
-            import content_factory, content_factory_live_schedule
-            if not self.schedule_edit_available(content_factory.snapshot(self.vault)):
+            import content_factory, content_factory_live_schedule, content_factory_accounts as accounts
+            snapshot = content_factory.snapshot(self.vault)
+            if self.profile_schedules_available(snapshot) or accounts.schedules_configured(self.vault):
+                return reply('Откройте актуальную форму расписаний аккаунтов.', '409 Conflict')
+            if not self.schedule_edit_available(snapshot):
                 return reply('Настройка расписания недоступна.','503 Service Unavailable')
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
             if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
@@ -1834,8 +1886,14 @@ class Portal:
                 snapshot = content_factory.snapshot(self.vault)
                 import content_factory_live_schedule, content_factory_accounts as accounts
                 try:
-                    snapshot['instagram_accounts'] = accounts.public_state(self.vault)
                     snapshot['accounts_editable'] = self.accounts_edit_available(snapshot)
+                    snapshot['schedules_editable'] = self.profile_schedules_available(snapshot)
+                    if snapshot['schedules_editable'] or accounts.schedules_configured(self.vault):
+                        snapshot['profile_schedules'] = accounts.schedule_state(self.vault)
+                        snapshot['instagram_accounts'] = snapshot['profile_schedules']
+                        snapshot['accounts_editable'] = snapshot['schedules_editable']
+                    else:
+                        snapshot['instagram_accounts'] = accounts.public_state(self.vault)
                 except Exception:
                     snapshot['instagram_accounts'] = None
                 snapshot['schedule_restore_blocked'] = content_factory_live_schedule.restore_blocked(self.vault)
@@ -1843,8 +1901,12 @@ class Portal:
                 if self.schedule_runtime_available():
                     snapshot['schedule'] = content_factory_live_schedule.read(self.vault)
                     destination = (snapshot['instagram_accounts'] or {}).get('selected_account_id')
-                    claims = (content_factory_live_schedule.claim_statuses(self.vault, destination, datetime.now(timezone.utc))
-                              if destination else {'latest': None, 'unresolved': []})
+                    if snapshot.get('profile_schedules'):
+                        claims = content_factory_live_schedule.claim_statuses_all(self.vault, datetime.now(timezone.utc))
+                        snapshot['budget_reconciliation'] = claims.get('budget_reconciliation')
+                    else:
+                        claims = (content_factory_live_schedule.claim_statuses(self.vault, destination, datetime.now(timezone.utc))
+                                  if destination else {'latest': None, 'unresolved': []})
                     snapshot['schedule_claim'] = claims['latest']
                     snapshot['schedule_unresolved'] = claims['unresolved']
                     schedule_ready = self.schedule_edit_available(snapshot) and snapshot['schedule'] is not None

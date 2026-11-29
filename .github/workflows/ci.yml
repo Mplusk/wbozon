@@ -34,7 +34,7 @@ jobs:
       - name: Check content factory model routing and video files
         run: node --test tools/content-factory/model-selection.test.cjs
       - name: Check content factory schedule and Instagram account routing
-        run: node --test tools/content-factory/schedule-runtime.test.cjs tools/content-factory/accounts-runtime.test.cjs
+        run: node --test tools/content-factory/schedule-runtime.test.cjs tools/content-factory/accounts-runtime.test.cjs tools/content-factory/profile-schedules.test.cjs
 
   email-auth:
     name: Email auth tests and isolated smoke
@@ -428,6 +428,9 @@ jobs:
           factory_schedule="$RUNNER_TEMP/factory-schedule-active/service"
           mkdir -p "$factory_schedule"
           git -c core.autocrlf=false archive c637f383db59de3339dd60ce48b79f314f184844:services/email-auth | tar -x -C "$factory_schedule"
+          factory_accounts="$RUNNER_TEMP/factory-accounts-active/service"
+          mkdir -p "$factory_accounts"
+          git -c core.autocrlf=false archive 3a22320172841996842ff0877e0dadc5bc3b9dc8:services/email-auth | tar -x -C "$factory_accounts"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -470,9 +473,10 @@ jobs:
             --successor 2b7735a77adf7a6b7c199b09c465156062ffe41e "$factory_selection" \
             --successor d88ce21e7c0715f007efaecad18444983eea389a "$factory_deployed" \
             --successor c637f383db59de3339dd60ce48b79f314f184844 "$factory_schedule" \
+            --successor 3a22320172841996842ff0877e0dadc5bc3b9dc8 "$factory_accounts" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
-            --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
+            --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$active" "$scoped"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$scoped" "$packaged" --catalog
           sudo python3 -B -u -I tools/native-release/host_acceptance.py --market-reports --interrupted-finance \
@@ -597,7 +601,9 @@ jobs:
           check_pair "$factory_selection" "$factory_deployed"
           factory_schedule="$RUNNER_TEMP/factory-schedule-active/service"
           check_pair "$factory_deployed" "$factory_schedule"
-          check_pair "$factory_schedule" "$packaged"
+          factory_accounts="$RUNNER_TEMP/factory-accounts-active/service"
+          check_pair "$factory_schedule" "$factory_accounts"
+          check_pair "$factory_accounts" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

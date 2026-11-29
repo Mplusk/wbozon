@@ -79,36 +79,50 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                      ('Каждые 5 минут' if config.get("poll_cron") == '*/5 * * * *' else 'Недоступно') +
                      '</dd><dt>Часовой пояс</dt><dd>' + _text(config.get("timezone")) + '</dd></dl>')
     import content_factory_schedule_ui
-    schedule_body += content_factory_schedule_ui.render(schedule, csrf, ready=schedule_ready)
+    profiles = data.get('profile_schedules')
+    if profiles:
+        schedule_body = content_factory_schedule_ui.render_profiles(profiles, csrf, editable=data.get('schedules_editable') is True)
+    else:
+        schedule_body += content_factory_schedule_ui.render(schedule, csrf, ready=schedule_ready)
     if data.get('schedule_restore_blocked') is True:
         schedule_body += ('<p class="status">Обнаружено восстановление хранилища. '
                           'Автоматическая генерация остановлена. Перед возобновлением '
                           'нужно сверить историю запусков n8n и очередь публикаций.</p>')
+    reconciliation = data.get('budget_reconciliation')
+    if isinstance(reconciliation, dict):
+        schedule_body += ('<p class="status">Новые генерации ожидают сверки резерва бюджета. '
+                          'Номер запуска n8n — ' + h(reconciliation.get('execution_id')) + '.</p>')
     claim_states = {
         'claimed': 'ожидает запуска',
         'started': 'генерация выполняется',
         'needs_attention': 'результат неясен, требуется сверка в n8n перед повтором',
         'completed': 'поставлено в очередь',
-        'missed': 'пропущена: время публикации прошло до начала генерации',
+        'missed': ('пропущена после истечения срока ожидания' if profiles else 'пропущена: время публикации прошло до начала генерации'),
         'skipped_existing': 'На эту дату уже есть запись публикации',
+        'budget_denied': 'пропущена по лимиту бюджета',
     }
     claim = data.get('schedule_claim')
+    handles = {row['instagram_account_id']: '@'+row['username'] for row in (profiles or {}).get('accounts', []) if row['username']}
+    def claim_profile(item):
+        ident = item.get('instagram_account_id')
+        return (' · ' + h(handles.get(ident, ident))) if profiles and ident else ''
     if isinstance(claim, dict) and claim.get('state') in claim_states:
-        schedule_body += ('<p>Последняя задача: ' + claim_states[claim['state']] + '. '
+        schedule_body += ('<p>Последняя задача: ' + claim_states[claim['state']] + claim_profile(claim) + '. '
                           'План публикации: ' + _moscow_datetime(claim.get('scheduled_at')) + '.</p>')
     unresolved = data.get('schedule_unresolved')
     if isinstance(unresolved, list):
         rows = [item for item in unresolved[:50] if isinstance(item, dict)
                 and item.get('state') in ('needs_attention', 'missed')
-                and (not isinstance(claim, dict) or item.get('local_date') != claim.get('local_date'))]
+                and (not isinstance(claim, dict) or (item.get('local_date'), item.get('instagram_account_id')) !=
+                     (claim.get('local_date'), claim.get('instagram_account_id')))]
         if rows:
             schedule_body += ('<p>Прошлые задачи, требующие внимания:</p><ul>' + ''.join(
-                '<li>' + _moscow_datetime(item.get('scheduled_at')) + ' — ' + claim_states[item['state']] + '</li>'
+                '<li>' + _moscow_datetime(item.get('scheduled_at')) + claim_profile(item) + ' — ' + claim_states[item['state']] + '</li>'
                 for item in rows) + '</ul>')
-    result += _card("Расписание", schedule_body)
+    result += '<section class="market-card" id="schedules"><h2>Расписание</h2>' + schedule_body + '</section>'
     import content_factory_accounts_ui
-    accounts_body = content_factory_accounts_ui.render(data.get('instagram_accounts'), csrf,
-                                                       editable=data.get('accounts_editable') is True)
+    accounts_body = content_factory_accounts_ui.render(profiles or data.get('instagram_accounts'), csrf,
+                                                       editable=data.get('accounts_editable') is True, per_profile=bool(profiles))
     result += '<section class="market-card" id="instagram"><h2>Социальные сети</h2>' + accounts_body + '</section>'
     settings = data.get("ai_settings") if isinstance(data.get("ai_settings"), dict) else {}
     uses_selection = config.get('reads_selected_models') is True

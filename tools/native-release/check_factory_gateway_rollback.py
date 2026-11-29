@@ -54,11 +54,55 @@ def check_accounts_rollback(python, previous, candidate, env):
         "assert accounts.challenge(v)=={'pending':False}")
 
 
+def check_profile_rollback(python, previous, candidate, env):
+    # Use an independent vault so this rehearsal can also run on its own.
+    env = {**env, 'VAULT_PATH':str(Path(env['VAULT_PATH']).with_name('profiles.db'))}
+    setup = ("import os, portal, content_factory_accounts as accounts, content_factory_live_schedule as schedule\n"
+             "from datetime import datetime,timedelta\n"
+             "v=portal.Vault(os.environ['VAULT_PATH'],portal.secret_file('VAULT_KEY_FILE',True))\n"
+             "old=accounts.LEGACY_ACCOUNT_ID; ig='17841499999999999999999999999999'\n"
+             "now=datetime.fromisoformat('2026-11-30T10:00:00+03:00')\n")
+    run(python, previous, env, setup +
+        "schedule.compare_and_save(v,0,'10:00','12:00')\n"
+        "accounts.add(v,ig,0); nonce=accounts.challenge(v)['nonce']\n"
+        "assert accounts.complete(v,ig,nonce,'verified','offline_profile')['updated']")
+    rules = ("keys=('instagram_account_id','enabled','generation_time','publication_time','days')\n"
+             "def rows(): return [{k:a[k] for k in keys} for a in accounts.schedule_state(v)['accounts']]\n")
+    run(python, candidate, env, setup + rules +
+        "state=accounts.schedule_state(v); assert [a['enabled'] for a in rows()]==[True,False]\n"
+        "values=rows(); values[0].update(days=[1],publication_time='11:00'); "
+        "values[1].update(enabled=True,days=[1,4],publication_time='12:34')\n"
+        "accounts.save_schedules(v,state['revision'],state['schedule_revision'],values)\n"
+        "first=schedule.claim_due_multi(v,now); assert first['instagram_account_id']==old\n"
+        "args=(v,'1001',old,first['local_date'],first['revision'],now)\n"
+        "assert schedule.acquire_budget(*args)['granted'] and schedule.begin_budget(*args)['begun']")
+    run(python, previous, env, setup +
+        "before=accounts.public_state(v); assert before['selected_account_id']==old\n"
+        "accounts.select(v,ig,before['revision']); schedule.compare_and_save(v,1,'08:00','09:00')\n"
+        "assert schedule.latest_claim(v,old,now)['state']=='started'")
+    run(python, candidate, env, setup + rules +
+        "state=accounts.schedule_state(v); assert state['selected_account_id']==ig\n"
+        "assert [(r['enabled'],r['generation_time'],r['publication_time'],r['days']) for r in rows()]"
+        "==[(True,'10:00','11:00',[1]),(True,'10:00','12:34',[1,4])]\n"
+        "later=now+timedelta(minutes=3); next_job=schedule.claim_due_multi(v,later)\n"
+        "assert next_job['instagram_account_id']==ig and next_job['scheduled_at'].endswith('12:34:00+03:00')\n"
+        "pending=(v,'1002',ig,next_job['local_date'],next_job['revision'],later)\n"
+        "assert not schedule.acquire_budget(*pending)['granted']\n"
+        "writing=(v,'1001',old,next_job['local_date'],next_job['revision'],later)\n"
+        "assert not schedule.begin_budget(*writing)['begun']\n"
+        "assert schedule.claim_statuses_all(v,later)['budget_reconciliation']['execution_id']=='1001'\n"
+        "assert schedule.release_budget(*writing,outcome='reserved')['released']\n"
+        "assert schedule.acquire_budget(*pending)['granted'] and schedule.release_budget(*pending,outcome='denied')['released']\n"
+        "assert schedule.latest_claim(v,ig,later)['state']=='budget_denied'")
+    run(python, previous, env, setup + "assert schedule.latest_claim(v,ig,now)['state']=='missed'")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--previous', required=True, type=Path)
     parser.add_argument('--model-predecessor', type=Path)
     parser.add_argument('--accounts-predecessor', type=Path)
+    parser.add_argument('--profile-predecessor', type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--python', required=True)
     args=parser.parse_args()
@@ -91,6 +135,9 @@ def main():
         if args.accounts_predecessor:
             check_accounts_rollback(args.python, args.accounts_predecessor, args.candidate, env)
             print('PASS: Instagram destination survives schedule-service rollback and restart')
+        if args.profile_predecessor:
+            check_profile_rollback(args.python, args.profile_predecessor, args.candidate, env)
+            print('PASS: per-profile schedules, outstanding jobs and budget ownership survive rollback and restart')
     print('PASS: gateway unknown state survives previous-service rollback and restart')
 
 

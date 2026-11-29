@@ -58,6 +58,15 @@ CSS += """
 .restore-page .restore-check input{width:18px;height:18px;flex:none;margin:2px 0 0;accent-color:var(--green)}
 @media(max-width:650px){.restore-page .calc-panel{padding:20px}.restore-page .calc-actions button{width:100%}}
 """
+CSS += """
+.cf-schedules>fieldset{min-width:0;border:1px solid var(--line);border-radius:10px;padding:14px;margin:14px 0}
+.cf-schedules legend{color:var(--ink);font-weight:650;padding:0 4px}
+.cf-schedules .cf-check{display:inline-flex;align-items:center;gap:6px;margin:4px 12px 4px 0;font-size:13px;font-weight:500}
+.cf-schedules .cf-check input{width:16px;height:16px;min-height:0;margin:0;accent-color:var(--green)}
+.cf-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px}
+.cf-schedules .cf-days{padding:0;border:0;margin:12px 0 0}
+.cf-schedules .cf-days legend{padding:0;font-size:13px}
+"""
 STYLE_HASH=base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
 SCRIPT = '''
 document.addEventListener('submit', function (event) {

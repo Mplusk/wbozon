@@ -4,10 +4,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import admit_content_accounts as admission
+from test_admit_profile_schedules import accounts_controller
 
 
 def first_accounts_controller():
-    installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+    installed = accounts_controller()
     line = b'    # The first accounts package was rejected before deployment.\n' + ("    '" + admission.APPROVED + "',\n").encode('ascii')
     if installed.count(line) != 1:
         raise AssertionError('Missing reviewed account inventory')
@@ -28,7 +29,7 @@ def schedule_controller():
 class AccountsAdmissionTests(unittest.TestCase):
     def test_only_the_uninstalled_successor_is_replaced(self):
         previous = first_accounts_controller()
-        expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        expected = accounts_controller()
         self.assertNotEqual(len(previous), len(expected))
         self.assertEqual(admission.candidate(previous), expected)
         self.assertEqual(admission.candidate(expected), expected)
@@ -45,7 +46,8 @@ class AccountsAdmissionTests(unittest.TestCase):
             with patch.object(cd, 'market_inventory', side_effect=[before, after]):
                 self.assertEqual(cd.market_transition('old', 'new'), 'preserve_blocked_finance')
         self.assertNotIn(admission.REPLACED, cd.MARKET_REPORT_SUCCESSORS)
-        for unrelated in ('1' * 64, cd.MARKET_REPORT_SUCCESSORS[-3], admission.REPLACED):
+        earlier = cd.MARKET_REPORT_SUCCESSORS[cd.MARKET_REPORT_SUCCESSORS.index(admission.PREVIOUS)-1]
+        for unrelated in ('1' * 64, earlier, admission.REPLACED):
             with patch.object(cd, 'market_inventory', side_effect=[admission.APPROVED, unrelated]):
                 with self.assertRaises(cd.ReleaseError):
                     cd.market_transition('old', 'new')
