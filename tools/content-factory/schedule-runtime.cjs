@@ -15,6 +15,10 @@ const POLL = 'Публикация — проверка каждые 5 мину�
 const GENERATION_POLL = 'Генерация — проверка каждые 5 минут';
 const PREPARE = 'Instagram — подготовить';
 const PLAN = 'План публикации';
+const QUEUE_CHECK = 'Проверить дату в очереди';
+const DATE_FREE = 'Дата свободна?';
+const OCCUPIED_SCHEDULED = 'Занятая дата по расписанию?';
+const SKIP_EXISTING = 'Отметить занятую дату';
 const BUDGET = 'Бюджет позволяет?';
 const RESERVE = 'Зарезервировать расход';
 const IMAGE_QUEUED = 'Идея в очереди — изображение';
@@ -42,10 +46,36 @@ function build(workflow, claimCredential) {
     if (nodes.length !== 1) throw new Error('Missing or duplicate node: ' + name);
     return nodes[0];
   };
-  if (workflow.nodes.some(node => [CLAIM,DUE,BEGIN,WON,SCHEDULED,FINISH_GATE,FINISH,GENERATION_POLL].includes(node.name))) throw new Error('Schedule nodes already exist');
-  const trigger = find(TRIGGER), poll = find(POLL), reader = find(READER), plan = find(PLAN);
+  if (workflow.nodes.some(node => [CLAIM,DUE,BEGIN,WON,SCHEDULED,FINISH_GATE,FINISH,GENERATION_POLL,OCCUPIED_SCHEDULED,SKIP_EXISTING].includes(node.name))) throw new Error('Schedule nodes already exist');
+  const trigger = find(TRIGGER), poll = find(POLL), reader = find(READER), plan = find(PLAN), queueCheck = find(QUEUE_CHECK), dateFree = find(DATE_FREE);
   for (const name of [BUDGET,RESERVE,IMAGE_QUEUED,VIDEO_QUEUED]) find(name);
   if (trigger.type !== 'n8n-nodes-base.scheduleTrigger' || reader.type !== 'n8n-nodes-base.httpRequest' || plan.type !== 'n8n-nodes-base.set') throw new Error('Unexpected node type');
+  const queue = queueCheck.parameters;
+  const expectedFilters = [
+    {keyName:'instagram_account_id', condition:'eq', keyValue:'17841424373107722'},
+    {keyName:'scheduled_at', condition:'eq', keyValue:"={{ $('План публикации').first().json.scheduled_at }}"},
+  ];
+  if (queueCheck.type !== 'n8n-nodes-base.dataTable' || queueCheck.alwaysOutputData !== true || queue?.resource !== 'row' || queue.operation !== 'get' ||
+      queue.dataTableId?.value !== 'IeU0DQdy1Qq33yxz' || queue.matchType !== 'allConditions' ||
+      JSON.stringify(queue.filters?.conditions) !== JSON.stringify(expectedFilters) || queue.returnAll !== false || queue.limit !== 1) {
+    throw new Error('Unexpected queue date guard');
+  }
+  const onlyEdge = target => [[{node:target,type:'main',index:0}]];
+  const freeConditions = dateFree.parameters?.conditions;
+  if (dateFree.type !== 'n8n-nodes-base.if' || dateFree.disabled === true ||
+      JSON.stringify(freeConditions?.conditions) !== JSON.stringify([{leftValue:'={{ !$json.id }}',rightValue:true,operator:{type:'boolean',operation:'equals'}}]) ||
+      freeConditions?.combinator !== 'and' ||
+      JSON.stringify(workflow.connections?.[PLAN]?.main) !== JSON.stringify(onlyEdge(QUEUE_CHECK)) ||
+      JSON.stringify(workflow.connections?.[QUEUE_CHECK]?.main) !== JSON.stringify(onlyEdge(DATE_FREE)) ||
+      JSON.stringify(workflow.connections?.[DATE_FREE]?.main) !== JSON.stringify(onlyEdge('Настройки бюджета'))) {
+    throw new Error('Unexpected queue guard connections');
+  }
+  const queueParams = JSON.parse(JSON.stringify(queue));
+  const day = "DateTime.fromISO($('План публикации').first().json.scheduled_at, {setZone: true}).setZone('Europe/Moscow').startOf('day')";
+  queueParams.filters.conditions = [expectedFilters[0],
+    {keyName:'scheduled_at', condition:'gte', keyValue:`={{ ${day}.toUTC().toISO() }}`},
+    {keyName:'scheduled_at', condition:'lt', keyValue:`={{ ${day}.plus({days: 1}).toUTC().toISO() }}`},
+  ];
   const edge = workflow.connections?.[TRIGGER]?.main;
   if (JSON.stringify(edge) !== JSON.stringify([[{node:READER,type:'main',index:0}]])) throw new Error('Unexpected trigger connection');
   if (poll.type !== 'n8n-nodes-base.scheduleTrigger' || JSON.stringify(poll.parameters?.rule?.interval) !== JSON.stringify([{field:'cronExpression',expression:'*/5 * * * *'}]) ||
@@ -76,12 +106,17 @@ function build(workflow, claimCredential) {
   const isScheduled = name => ({name,type:'n8n-nodes-base.if',typeVersion:2.2,position:[trigger.position[0]+800,trigger.position[1]-120],
     parameters:{conditions:{options:{caseSensitive:true,leftValue:'',typeValidation:'strict',version:2},conditions:[{leftValue:`={{ $('${CLAIM}').isExecuted }}`,rightValue:true,operator:{type:'boolean',operation:'equals'}}],combinator:'and'},options:{}}});
   const finish = {...begin,name:FINISH,parameters:{...begin.parameters,url:'https://3dprinta.shop/api/content-factory/schedule/finish'}};
+  const occupiedScheduled = {...isScheduled(OCCUPIED_SCHEDULED),position:[queueCheck.position[0]+460,queueCheck.position[1]+240]};
+  const skip = {...begin,name:SKIP_EXISTING,position:[queueCheck.position[0]+680,queueCheck.position[1]+240],
+    parameters:{...begin.parameters,url:'https://3dprinta.shop/api/content-factory/schedule/skip'}};
   const generationPoll = {name:GENERATION_POLL,type:poll.type,typeVersion:poll.typeVersion,position:[poll.position[0],poll.position[1]+400],parameters:JSON.parse(JSON.stringify(poll.parameters))};
   return [
     {type:'addNode',node:generationPoll}, {type:'addNode',node:claim}, {type:'addNode',node:due}, {type:'addNode',node:begin}, {type:'addNode',node:won},
     {type:'addNode',node:isScheduled(SCHEDULED)}, {type:'addNode',node:isScheduled(FINISH_GATE)}, {type:'addNode',node:finish},
+    {type:'addNode',node:occupiedScheduled}, {type:'addNode',node:skip},
     {type:'setNodeDisabled',nodeName:TRIGGER,disabled:true},
     {type:'updateNodeParameters',nodeName:PLAN,parameters:params},
+    {type:'updateNodeParameters',nodeName:QUEUE_CHECK,parameters:queueParams},
     {type:'addConnection',source:GENERATION_POLL,target:CLAIM},
     {type:'addConnection',source:CLAIM,target:DUE},
     {type:'addConnection',source:DUE,target:READER,sourceIndex:0},
@@ -91,9 +126,11 @@ function build(workflow, claimCredential) {
     {type:'addConnection',source:SCHEDULED,target:RESERVE,sourceIndex:1},
     {type:'addConnection',source:BEGIN,target:WON},
     {type:'addConnection',source:WON,target:RESERVE,sourceIndex:0},
+    {type:'addConnection',source:DATE_FREE,target:OCCUPIED_SCHEDULED,sourceIndex:1},
+    {type:'addConnection',source:OCCUPIED_SCHEDULED,target:SKIP_EXISTING,sourceIndex:0},
     {type:'addConnection',source:IMAGE_QUEUED,target:FINISH_GATE},
     {type:'addConnection',source:VIDEO_QUEUED,target:FINISH_GATE},
     {type:'addConnection',source:FINISH_GATE,target:FINISH,sourceIndex:0},
   ];
 }
-module.exports = {build, CLAIM, DUE, BEGIN, WON, SCHEDULED, FINISH_GATE, FINISH, READER, TRIGGER, POLL, GENERATION_POLL, PREPARE, PLAN, BUDGET, RESERVE, IMAGE_QUEUED, VIDEO_QUEUED, CLAIM_URL, dueExpression};
+module.exports = {build, CLAIM, DUE, BEGIN, WON, SCHEDULED, FINISH_GATE, FINISH, READER, TRIGGER, POLL, GENERATION_POLL, PREPARE, PLAN, QUEUE_CHECK, DATE_FREE, OCCUPIED_SCHEDULED, SKIP_EXISTING, BUDGET, RESERVE, IMAGE_QUEUED, VIDEO_QUEUED, CLAIM_URL, dueExpression};

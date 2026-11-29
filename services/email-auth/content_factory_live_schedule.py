@@ -22,6 +22,22 @@ MAX_REVISION = 2**53 - 1
 FACTORY_ID = 'zWAbNcKhgzOX2PZq'
 
 
+class UnreachableSchedule(ValueError):
+    """The first nominal scheduler check cannot precede publication."""
+
+
+def _require_reachable_schedule(generation_time, publication_time):
+    gh, gm = map(int, generation_time.split(':'))
+    ph, pm = map(int, publication_time.split(':'))
+    generation = gh * 60 + gm
+    publication = ph * 60 + pm
+    if publication <= generation:
+        publication += 24 * 60
+    first_check = ((generation + 4) // 5) * 5
+    if publication <= first_check:
+        raise UnreachableSchedule('Publication must follow the first scheduler check')
+
+
 def _vault_identity(vault):
     path = os.path.abspath(vault.path)
     flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
@@ -197,8 +213,8 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         raise ValueError('Unexpected workflow settings')
     nodes = workflow['nodes']
     def one(name, node_type):
-        matching = [node for node in nodes if isinstance(node, dict) and node.get('name') == name and node.get('type') == node_type]
-        if len(matching) != 1: raise ValueError('Unexpected schedule node')
+        matching = [node for node in nodes if isinstance(node, dict) and node.get('name') == name]
+        if len(matching) != 1 or matching[0].get('type') != node_type: raise ValueError('Unexpected schedule node')
         return matching[0]
     def edge(source, index, target):
         main = workflow['connections'].get(source, {}).get('main', [])
@@ -213,7 +229,8 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         raise ValueError('Original schedule still enabled')
     for name, suffix in (('Получить задачу по расписанию', 'claim'),
                          ('Подтвердить запуск по расписанию', 'begin'),
-                         ('Отметить успешную постановку в очередь', 'finish')):
+                         ('Отметить успешную постановку в очередь', 'finish'),
+                         ('Отметить занятую дату', 'skip')):
         node = one(name, 'n8n-nodes-base.httpRequest')
         params = node.get('parameters', {})
         credential = node.get('credentials', {}).get('httpTemplatedCustomAuth', {})
@@ -221,6 +238,46 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
                 or params.get('url') != 'https://3dprinta.shop/api/content-factory/schedule/' + suffix
                 or credential.get('id') != 'cfSchedClaimV01' or credential.get('name') != 'SIDZEN CF Schedule Claim'):
             raise ValueError('Unexpected schedule credential or endpoint')
+    guard = one('Проверить дату в очереди', 'n8n-nodes-base.dataTable')
+    params = guard.get('parameters', {})
+    day = "DateTime.fromISO($('План публикации').first().json.scheduled_at, {setZone: true}).setZone('Europe/Moscow').startOf('day')"
+    filters = [
+        {'keyName': 'instagram_account_id', 'condition': 'eq', 'keyValue': '17841424373107722'},
+        {'keyName': 'scheduled_at', 'condition': 'gte', 'keyValue': '={{ ' + day + '.toUTC().toISO() }}'},
+        {'keyName': 'scheduled_at', 'condition': 'lt', 'keyValue': '={{ ' + day + '.plus({days: 1}).toUTC().toISO() }}'},
+    ]
+    if (guard.get('disabled') is True or guard.get('alwaysOutputData') is not True
+            or params.get('resource') != 'row' or params.get('operation') != 'get'
+            or params.get('dataTableId', {}).get('value') != 'IeU0DQdy1Qq33yxz'
+            or params.get('matchType') != 'allConditions' or params.get('filters', {}).get('conditions') != filters
+            or params.get('returnAll') is not False or params.get('limit') != 1):
+        raise ValueError('Unexpected publication day guard')
+    def check_if(name, expression):
+        node = one(name, 'n8n-nodes-base.if')
+        conditions = node.get('parameters', {}).get('conditions', {})
+        expected = [{'leftValue': expression, 'rightValue': True, 'operator': {'type': 'boolean', 'operation': 'equals'}}]
+        if node.get('disabled') is True or conditions.get('combinator') != 'and' or conditions.get('conditions') != expected:
+            raise ValueError('Unexpected publication day condition')
+    check_if('Дата свободна?', '={{ !$json.id }}')
+    check_if('Занятая дата по расписанию?', "={{ $('Получить задачу по расписанию').isExecuted }}")
+    skip = one('Отметить занятую дату', 'n8n-nodes-base.httpRequest').get('parameters', {})
+    body = "={{ JSON.stringify({local_date:$('Получить задачу по расписанию').first().json.local_date,revision:$('Получить задачу по расписанию').first().json.revision}) }}"
+    if (skip.get('authentication') != 'genericCredentialType' or skip.get('genericAuthType') != 'httpTemplatedCustomAuth'
+            or skip.get('sendBody') is not True or skip.get('contentType') != 'json'
+            or skip.get('specifyBody') != 'json' or skip.get('jsonBody') != body
+            or skip.get('options', {}).get('timeout') != 10000
+            or skip.get('options', {}).get('redirect', {}).get('redirect', {}).get('followRedirects') is not False):
+        raise ValueError('Unexpected publication skip request')
+    edge('План публикации', 0, 'Проверить дату в очереди')
+    edge('Проверить дату в очереди', 0, 'Дата свободна?')
+    edge('Дата свободна?', 0, 'Настройки бюджета')
+    edge('Дата свободна?', 1, 'Занятая дата по расписанию?')
+    edge('Занятая дата по расписанию?', 0, 'Отметить занятую дату')
+    occupied_edges = workflow['connections'].get('Занятая дата по расписанию?', {}).get('main', [])
+    if len(occupied_edges) > 2 or (len(occupied_edges) == 2 and occupied_edges[1]):
+        raise ValueError('Unexpected manual publication branch')
+    if workflow['connections'].get('Отметить занятую дату'):
+        raise ValueError('Unexpected publication skip continuation')
     edge('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию')
     edge('Получить задачу по расписанию', 0, 'Наступило время генерации?')
     edge('Наступило время генерации?', 0, 'Модели из кабинета')
@@ -278,6 +335,7 @@ def compare_and_save(vault, expected_revision, generation_time, publication_time
     candidate = _validate({'revision': expected_revision + 1,
                            'generation_time': generation_time,
                            'publication_time': publication_time})
+    _require_reachable_schedule(generation_time, publication_time)
     with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT blob FROM vault WHERE provider=?', (SLOT,)).fetchone()
@@ -452,13 +510,31 @@ def finish_claim(vault, account_id, local_date, revision, now):
     return {'finished': bool(row and row[0] in ('started', 'completed'))}
 
 
+def skip_claim(vault, account_id, local_date, revision, now):
+    """Stop before generation when a publication record already exists."""
+    if not isinstance(account_id, str) or not re.fullmatch(r'[0-9]{1,32}', account_id): raise ValueError('Invalid account')
+    if not isinstance(local_date, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', local_date): raise ValueError('Invalid date')
+    if type(revision) is not int or not 1 <= revision <= MAX_REVISION: raise ValueError('Invalid revision')
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None: raise ValueError('Invalid current time')
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT state FROM content_factory_schedule_claims WHERE account_id=? AND local_date=? AND revision=?',
+                         (account_id, local_date, revision)).fetchone()
+        if row and row[0] in ('claimed', 'missed'):
+            db.execute("UPDATE content_factory_schedule_claims SET state='skipped_existing',state_changed_at=? "
+                       "WHERE account_id=? AND local_date=? AND revision=? AND state IN ('claimed','missed')",
+                       (now.astimezone(timezone.utc).isoformat(), account_id, local_date, revision))
+        db.commit()
+    return {'skipped': bool(row and row[0] in ('claimed', 'missed', 'skipped_existing'))}
+
+
 def _claim_status(row, now):
     state = row[3]
     if state == 'started' and now.astimezone(timezone.utc) - datetime.fromisoformat(row[4]) >= timedelta(minutes=30):
         state = 'needs_attention'
     if state == 'claimed' and now >= datetime.fromisoformat(row[2]):
         state = 'missed'
-    if state not in ('claimed', 'started', 'needs_attention', 'completed', 'missed'): raise ValueError('Invalid claim state')
+    if state not in ('claimed', 'started', 'needs_attention', 'completed', 'missed', 'skipped_existing'): raise ValueError('Invalid claim state')
     return {'local_date': row[0], 'revision': row[1], 'scheduled_at': row[2], 'state': state, 'state_changed_at': row[4]}
 
 

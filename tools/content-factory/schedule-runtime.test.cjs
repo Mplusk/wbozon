@@ -13,8 +13,11 @@ assert.ok(!ops.some(x=>x.type==='removeConnection' && x.source===runtime.POLL));
 assert.ok(ops.some(x=>x.type==='removeConnection' && x.source===runtime.BUDGET && x.target===runtime.RESERVE));
 assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.SCHEDULED && x.target===runtime.RESERVE && x.sourceIndex===1));
 assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.WON && x.target===runtime.RESERVE));
+assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.DATE_FREE && x.sourceIndex===1 && x.target===runtime.OCCUPIED_SCHEDULED));
+assert.ok(ops.some(x=>x.type==='addConnection' && x.source===runtime.OCCUPIED_SCHEDULED && x.sourceIndex===0 && x.target===runtime.SKIP_EXISTING));
+assert.ok(!ops.some(x=>x.type==='addConnection' && x.source===runtime.SKIP_EXISTING && x.target===runtime.RESERVE));
 for(const name of [runtime.IMAGE_QUEUED,runtime.VIDEO_QUEUED]) assert.ok(ops.some(x=>x.type==='addConnection' && x.source===name && x.target===runtime.FINISH_GATE));
-for(const name of [runtime.CLAIM,runtime.BEGIN,runtime.FINISH]) {
+for(const name of [runtime.CLAIM,runtime.BEGIN,runtime.FINISH,runtime.SKIP_EXISTING]) {
   const node=ops.find(x=>x.type==='addNode' && x.node.name===name).node;
   assert.equal(node.parameters.authentication,'genericCredentialType');
   assert.equal(node.parameters.genericAuthType,'httpTemplatedCustomAuth');
@@ -22,10 +25,30 @@ for(const name of [runtime.CLAIM,runtime.BEGIN,runtime.FINISH]) {
   assert.equal(node.parameters.options.redirect.redirect.followRedirects,false);
   assert.equal(node.retryOnFail,undefined);
 }
+const skip=ops.find(x=>x.type==='addNode' && x.node.name===runtime.SKIP_EXISTING).node;
+assert.equal(skip.parameters.url,'https://3dprinta.shop/api/content-factory/schedule/skip');
+assert.match(skip.parameters.jsonBody,/local_date.*revision/);
 const plan=ops.find(x=>x.type==='updateNodeParameters' && x.nodeName===runtime.PLAN).parameters.assignments.assignments;
 for(const name of ['scheduled_at','media_type']) assert.ok(plan.find(x=>x.name===name).value.includes(`$('${runtime.CLAIM}').isExecuted`));
+const queue=ops.find(x=>x.type==='updateNodeParameters' && x.nodeName===runtime.QUEUE_CHECK).parameters;
+assert.equal(queue.matchType,'allConditions');
+assert.equal(queue.dataTableId.value,'IeU0DQdy1Qq33yxz');
+assert.deepEqual(queue.filters.conditions.map(x=>[x.keyName,x.condition]),[
+  ['instagram_account_id','eq'],['scheduled_at','gte'],['scheduled_at','lt']
+]);
+assert.match(queue.filters.conditions[1].keyValue,/Europe\/Moscow.*startOf\('day'\).*toUTC\(\)/);
+assert.match(queue.filters.conditions[2].keyValue,/Europe\/Moscow.*startOf\('day'\).*plus\(\{days: 1\}\).*toUTC\(\)/);
 const bad=JSON.parse(reference);
 bad.connections[runtime.POLL].main[0].push({node:'unrelated',type:'main',index:0});
 assert.throws(()=>runtime.build(bad,credential),/publish timer/);
 assert.throws(()=>runtime.build(input,{id:'bad',name:'wrong'}),/credential/);
+const changedGuard=JSON.parse(reference);
+changedGuard.nodes.find(n=>n.name===runtime.QUEUE_CHECK).parameters.filters.conditions[0].keyValue='other';
+assert.throws(()=>runtime.build(changedGuard,credential),/queue date guard/);
+const noAlwaysOutput=JSON.parse(reference);
+noAlwaysOutput.nodes.find(n=>n.name===runtime.QUEUE_CHECK).alwaysOutputData=false;
+assert.throws(()=>runtime.build(noAlwaysOutput,credential),/queue date guard/);
+const occupiedEdge=JSON.parse(reference);
+occupiedEdge.connections[runtime.DATE_FREE].main.push([{node:'unexpected',type:'main',index:0}]);
+assert.throws(()=>runtime.build(occupiedEdge,credential),/queue guard connections/);
 console.log('PASS targeted operations, drift guard, manual path, authenticated requests');

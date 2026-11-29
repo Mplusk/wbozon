@@ -9,10 +9,11 @@ class ControllerAdmissionTests(unittest.TestCase):
     def test_exact_release_source_and_recovery(self):
         installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
         schedule_line = ("    '" + schedule_admission.APPROVED + "',\n").encode('ascii')
+        replaced_line = ("    '" + schedule_admission.REPLACED + "',\n").encode('ascii')
         self.assertEqual(installed.count(schedule_line), 1)
-        previous_schedule = installed.replace(schedule_line, b'', 1)
-        self.assertEqual(schedule_admission.candidate(previous_schedule), installed)
-        installed = previous_schedule
+        prior_controller = installed.replace(schedule_line, replaced_line, 1)
+        self.assertEqual(schedule_admission.candidate(prior_controller), installed)
+        installed = prior_controller.replace(replaced_line, b'', 1)
         line = ("    '" + admission.APPROVED + "',\n").encode('ascii')
         self.assertEqual(installed.count(line), 1)
         previous = installed.replace(line, b'', 1)

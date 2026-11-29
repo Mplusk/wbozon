@@ -981,7 +981,7 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
+        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/api/content-factory/schedule/skip','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
@@ -1002,7 +1002,7 @@ class Portal:
                 return reply({'error':'unsupported_selection', 'field':error.field},'422 Unprocessable Entity',True)
             except Exception:
                 return reply({'error':'unavailable'},'503 Service Unavailable',True)
-        if path in ('/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish'):
+        if path in ('/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish','/api/content-factory/schedule/skip'):
             if not self.schedule_runtime_available():
                 return reply({'error':'unavailable'},'404 Not Found',True)
             expected_method = 'GET' if path.endswith('/schedule') else 'POST'
@@ -1019,7 +1019,7 @@ class Portal:
             try:
                 if not self.login.permit('content-factory-schedule-reader',120,60):
                     return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                if path.endswith(('/begin', '/finish')):
+                if path.endswith(('/begin', '/finish', '/skip')):
                     if e.get('CONTENT_TYPE','').split(';')[0] != 'application/json': raise ValueError()
                     length = int(e.get('CONTENT_LENGTH','0'))
                     if not 0 < length <= 1024: raise ValueError()
@@ -1027,8 +1027,9 @@ class Portal:
                     if len(raw) != length: raise ValueError()
                     values = json.loads(raw.decode('utf-8'))
                     if not isinstance(values, dict) or set(values) != {'local_date','revision'}: raise ValueError()
-                    operation = (content_factory_live_schedule.begin_claim if path.endswith('/begin')
-                                 else content_factory_live_schedule.finish_claim)
+                    operation = (content_factory_live_schedule.begin_claim if path.endswith('/begin') else
+                                 content_factory_live_schedule.skip_claim if path.endswith('/skip') else
+                                 content_factory_live_schedule.finish_claim)
                     result = operation(self.vault, '17841424373107722', values['local_date'], values['revision'], datetime.now(timezone.utc))
                 elif path.endswith('/claim'):
                     result = content_factory_live_schedule.claim_due(self.vault, '17841424373107722', datetime.now(timezone.utc))
@@ -1707,7 +1708,7 @@ class Portal:
             except Exception: return reply('Не удалось сохранить ключ каталога.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path == '/settings/content-factory/schedule':
-            import content_factory
+            import content_factory, content_factory_live_schedule
             if not self.schedule_edit_available(content_factory.snapshot(self.vault)):
                 return reply('Настройка расписания недоступна.','503 Service Unavailable')
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
@@ -1719,8 +1720,9 @@ class Portal:
                 if not re.fullmatch(r'[A-Za-z0-9_-]{32}',form['csrf']) or not hmac.compare_digest(form['csrf'],session[1]):
                     return reply('Forbidden','403 Forbidden')
                 if not re.fullmatch(r'[1-9][0-9]{0,15}',form['revision']): raise ValueError()
-                import content_factory_live_schedule
                 content_factory_live_schedule.compare_and_save(self.vault, int(form['revision']), form['generation_time'], form['publication_time'])
+            except content_factory_live_schedule.UnreachableSchedule:
+                return reply('Публикация должна быть позже ближайшей проверки создания контента. Например, при создании в 10:01 укажите публикацию не раньше 10:06.','400 Bad Request')
             except (ValueError,TypeError,UnicodeError):
                 return reply('Проверьте расписание и обновите страницу перед повторной попыткой.','400 Bad Request')
             except Exception:

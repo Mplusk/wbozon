@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from portal import Vault
 from content_factory_live_schedule import activation, activate_runtime, activate_edit_for_reviewed_graph, begin_claim, claim_due, claim_statuses, compare_and_save, finish_claim, latest_claim, provision_claim_credential, read, create_claim_token, authenticate_claim, initialize_from_published_workflow, restore_blocked, CLAIM_TOKEN_SLOT
+from content_factory_live_schedule import skip_claim
 
 
 class LiveScheduleTests(unittest.TestCase):
@@ -32,6 +33,24 @@ class LiveScheduleTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 compare_and_save(self.vault, 1, bad, '12:00')
         self.assertEqual(read(self.vault), saved)
+
+    def test_publication_must_follow_first_nominal_check(self):
+        saved = compare_and_save(self.vault, 0, '10:00', '12:00')
+        for generation, publication in (('10:01', '10:02'), ('10:01', '10:05'),
+                                        ('10:04', '10:05'), ('23:59', '00:00')):
+            with self.subTest(generation=generation, publication=publication):
+                with self.assertRaisesRegex(ValueError, 'first scheduler check'):
+                    compare_and_save(self.vault, 1, generation, publication)
+                self.assertEqual(read(self.vault), saved)
+        for generation, publication in (('10:01', '10:06'), ('10:00', '10:01'),
+                                        ('10:01', '10:01'), ('20:00', '12:00'),
+                                        ('23:59', '00:01')):
+            with self.subTest(generation=generation, publication=publication):
+                saved = compare_and_save(self.vault, saved['revision'], generation, publication)
+        saved = compare_and_save(self.vault, saved['revision'], '10:01', '10:06')
+        result = claim_due(self.vault, '123', datetime(2026, 11, 29, 7, 5, tzinfo=timezone.utc))
+        self.assertTrue(result['claimed'])
+        self.assertEqual(result['revision'], saved['revision'])
 
     def test_initialize_only_exact_verified_published_schedule(self):
         scheduled = "={{ (() => { const now = $now.setZone('Europe/Moscow'); const noon = now.set({hour:12,minute:0,second:0,millisecond:0}); return (now < noon ? noon : noon.plus({days:1})).toISO(); })() }}"
@@ -75,11 +94,32 @@ class LiveScheduleTests(unittest.TestCase):
         nodes.append({'name': 'Генерация — 10:00 МСК', 'type': 'n8n-nodes-base.scheduleTrigger', 'disabled': True})
         for name, suffix in (('Получить задачу по расписанию', 'claim'),
                              ('Подтвердить запуск по расписанию', 'begin'),
-                             ('Отметить успешную постановку в очередь', 'finish')):
+                             ('Отметить успешную постановку в очередь', 'finish'),
+                             ('Отметить занятую дату', 'skip')):
             nodes.append({'name': name, 'type': 'n8n-nodes-base.httpRequest',
                           'parameters': {'method': 'POST', 'url': 'https://3dprinta.shop/api/content-factory/schedule/' + suffix},
                           'credentials': {'httpTemplatedCustomAuth': {'id':'cfSchedClaimV01', 'name':'SIDZEN CF Schedule Claim'}}})
-        pairs = [('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию'),
+        nodes[-1]['parameters'].update({'authentication': 'genericCredentialType', 'genericAuthType': 'httpTemplatedCustomAuth',
+            'sendBody': True, 'contentType': 'json', 'specifyBody': 'json',
+            'options': {'timeout': 10000, 'redirect': {'redirect': {'followRedirects': False}}},
+            'jsonBody': "={{ JSON.stringify({local_date:$('Получить задачу по расписанию').first().json.local_date,revision:$('Получить задачу по расписанию').first().json.revision}) }}"})
+        day = "DateTime.fromISO($('План публикации').first().json.scheduled_at, {setZone: true}).setZone('Europe/Moscow').startOf('day')"
+        nodes.append({'name': 'Проверить дату в очереди', 'type': 'n8n-nodes-base.dataTable', 'alwaysOutputData': True,
+            'parameters': {'resource': 'row', 'operation': 'get', 'dataTableId': {'value': 'IeU0DQdy1Qq33yxz'},
+                'matchType': 'allConditions', 'returnAll': False, 'limit': 1, 'filters': {'conditions': [
+                    {'keyName': 'instagram_account_id', 'condition': 'eq', 'keyValue': '17841424373107722'},
+                    {'keyName': 'scheduled_at', 'condition': 'gte', 'keyValue': '={{ ' + day + '.toUTC().toISO() }}'},
+                    {'keyName': 'scheduled_at', 'condition': 'lt', 'keyValue': '={{ ' + day + '.plus({days: 1}).toUTC().toISO() }}'}]}}})
+        for name, expression in (('Дата свободна?', '={{ !$json.id }}'),
+                                 ('Занятая дата по расписанию?', "={{ $('Получить задачу по расписанию').isExecuted }}")):
+            nodes.append({'name': name, 'type': 'n8n-nodes-base.if', 'parameters': {'conditions': {'combinator': 'and',
+                'conditions': [{'leftValue': expression, 'rightValue': True, 'operator': {'type': 'boolean', 'operation': 'equals'}}]}}})
+        pairs = [('План публикации', 0, 'Проверить дату в очереди'),
+                 ('Проверить дату в очереди', 0, 'Дата свободна?'),
+                 ('Дата свободна?', 0, 'Настройки бюджета'),
+                 ('Дата свободна?', 1, 'Занятая дата по расписанию?'),
+                 ('Занятая дата по расписанию?', 0, 'Отметить занятую дату'),
+                 ('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию'),
                  ('Получить задачу по расписанию', 0, 'Наступило время генерации?'),
                  ('Наступило время генерации?', 0, 'Модели из кабинета'),
                  ('Бюджет позволяет?', 0, 'Запуск по расписанию?'),
@@ -102,6 +142,24 @@ class LiveScheduleTests(unittest.TestCase):
         digest = hashlib.sha256(json.dumps(graph, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
         with self.assertRaises(ValueError): activate_edit_for_reviewed_graph(self.vault, workflow, '0'*64)
         self.assertIsNone(activation(self.vault)['edit_version'])
+        import copy
+        broken = copy.deepcopy(workflow)
+        broken['connections']['Дата свободна?']['main'][1] = [{'node': 'Настройки бюджета', 'type': 'main', 'index': 0}]
+        broken_graph = {k: broken[k] for k in ('nodes', 'connections', 'settings')}
+        broken_digest = hashlib.sha256(json.dumps(broken_graph, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
+        with self.assertRaises(ValueError): activate_edit_for_reviewed_graph(self.vault, broken, broken_digest)
+        self.assertIsNone(activation(self.vault)['edit_version'])
+        for mutation in ('account', 'range', 'always_output', 'skip_body'):
+            with self.subTest(mutation=mutation):
+                broken = copy.deepcopy(workflow)
+                guard = next(node for node in broken['nodes'] if node['name'] == 'Проверить дату в очереди')
+                if mutation == 'account': guard['parameters']['filters']['conditions'][0]['keyValue'] = '999'
+                elif mutation == 'range': guard['parameters']['filters']['conditions'][1]['condition'] = 'eq'
+                elif mutation == 'always_output': guard['alwaysOutputData'] = False
+                else: next(node for node in broken['nodes'] if node['name'] == 'Отметить занятую дату')['parameters']['jsonBody'] = '{}'
+                broken_graph = {k: broken[k] for k in ('nodes', 'connections', 'settings')}
+                broken_digest = hashlib.sha256(json.dumps(broken_graph, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
+                with self.assertRaises(ValueError): activate_edit_for_reviewed_graph(self.vault, broken, broken_digest)
         activate_edit_for_reviewed_graph(self.vault, workflow, digest)
         activate_runtime(self.vault)
         self.assertEqual(activation(self.vault)['edit_version'], version)
@@ -191,6 +249,57 @@ class LiveScheduleTests(unittest.TestCase):
         self.assertEqual(result['scheduled_at'], '2026-11-30T12:00:00+03:00')
         self.assertEqual(result['media_type'], 'reel')
 
+    def test_skip_is_idempotent_and_never_reopens_generation(self):
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        due = datetime.fromisoformat('2026-11-29T10:00:00+03:00')
+        claim_due(self.vault, '12345', due)
+        self.assertEqual(skip_claim(self.vault, '12345', '2026-11-29', 2, due), {'skipped': False})
+        self.assertEqual(skip_claim(self.vault, '12345', '2026-11-29', 1, due), {'skipped': True})
+        self.assertEqual(skip_claim(self.vault, '12345', '2026-11-29', 1, due), {'skipped': True})
+        self.assertEqual(begin_claim(self.vault, '12345', '2026-11-29', 1, due), {'begun': False})
+        self.assertEqual(claim_due(self.vault, '12345', due), {'claimed': False})
+        self.assertEqual(latest_claim(self.vault, '12345', due)['state'], 'skipped_existing')
+
+    def test_skip_racing_with_begin_has_one_winner(self):
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        due = datetime.fromisoformat('2026-11-29T10:00:00+03:00')
+        claim_due(self.vault, '12345', due)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            begin = pool.submit(begin_claim, self.vault, '12345', '2026-11-29', 1, due)
+            skip = pool.submit(skip_claim, self.vault, '12345', '2026-11-29', 1, due)
+            begun, skipped = begin.result()['begun'], skip.result()['skipped']
+        self.assertEqual(int(begun) + int(skipped), 1)
+        if begun:
+            self.assertFalse(skip_claim(self.vault, '12345', '2026-11-29', 1, due)['skipped'])
+            self.assertTrue(finish_claim(self.vault, '12345', '2026-11-29', 1, due)['finished'])
+            self.assertFalse(skip_claim(self.vault, '12345', '2026-11-29', 1, due)['skipped'])
+        else:
+            self.assertFalse(finish_claim(self.vault, '12345', '2026-11-29', 1, due)['finished'])
+
+    def test_skip_wins_over_deadline_missed_after_day_guard(self):
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        due = datetime.fromisoformat('2026-11-29T10:00:00+03:00')
+        deadline = datetime.fromisoformat('2026-11-29T12:00:00+03:00')
+        for account in ('12345', '54321'):
+            claim_due(self.vault, account, due)
+        self.assertEqual(claim_due(self.vault, '12345', deadline), {'claimed': False})
+        self.assertEqual(latest_claim(self.vault, '12345', deadline)['state'], 'missed')
+        self.assertTrue(skip_claim(self.vault, '12345', '2026-11-29', 1, deadline)['skipped'])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            expire = pool.submit(claim_due, self.vault, '54321', deadline)
+            skip = pool.submit(skip_claim, self.vault, '54321', '2026-11-29', 1, deadline)
+            self.assertEqual(expire.result(), {'claimed': False})
+            self.assertTrue(skip.result()['skipped'])
+        self.assertEqual(latest_claim(self.vault, '54321', deadline)['state'], 'skipped_existing')
+        self.assertTrue(skip_claim(self.vault, '54321', '2026-11-29', 1, deadline)['skipped'])
+        claim_due(self.vault, '98765', due)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            begin = pool.submit(begin_claim, self.vault, '98765', '2026-11-29', 1, deadline)
+            skip = pool.submit(skip_claim, self.vault, '98765', '2026-11-29', 1, deadline)
+            self.assertFalse(begin.result()['begun'])
+            self.assertTrue(skip.result()['skipped'])
+        self.assertEqual(latest_claim(self.vault, '98765', deadline)['state'], 'skipped_existing')
+
     def test_claim_requires_config_and_aware_time(self):
         with self.assertRaises(ValueError):
             claim_due(self.vault, '12345', datetime.now(timezone.utc))
@@ -210,7 +319,9 @@ class LiveScheduleTests(unittest.TestCase):
         tick = datetime.fromisoformat('2026-11-30T00:00:00+03:00')
         result = claim_due(self.vault, '12345', tick)
         self.assertEqual(result['scheduled_at'], '2026-11-30T12:00:00+03:00')
-        compare_and_save(self.vault, 1, '10:01', '10:02')
+        # A previously saved schedule can predate validation. Keep its runtime
+        # deadline protection so it can still be inspected and corrected.
+        self.vault.save('content_factory_live_schedule', {'revision': 2, 'generation_time': '10:01', 'publication_time': '10:02'})
         late = datetime.fromisoformat('2026-12-01T10:05:00+03:00')
         self.assertEqual(claim_due(self.vault, '54321', late), {'claimed': False})
         self.assertEqual(latest_claim(self.vault, '54321', late)['state'], 'missed')

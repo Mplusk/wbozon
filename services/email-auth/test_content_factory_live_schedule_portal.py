@@ -23,6 +23,16 @@ class SchedulePortalTests(test_portal.Tests):
         self.assertEqual(schedule.read(self.vault)['generation_time'], '09:15')
         self.assertTrue(self.request(path, 'POST', fields)['status'].startswith('400'))
 
+    def test_unreachable_schedule_shows_explanation_and_does_not_save(self):
+        self.app.schedule_enabled = True
+        self.app.schedule_edit_enabled = True
+        original = schedule.compare_and_save(self.vault, 0, '10:00', '12:00')
+        fields = {'csrf': self.csrf, 'revision': '1', 'generation_time': '10:01', 'publication_time': '10:02'}
+        result = self.request('/settings/content-factory/schedule', 'POST', fields)
+        self.assertTrue(result['status'].startswith('400'))
+        self.assertIn('при создании в 10:01', result['body'])
+        self.assertEqual(schedule.read(self.vault), original)
+
     def test_reader_requires_bearer_and_claim_is_post_only(self):
         token = 'x' * 43
         schedule.create_claim_token(self.vault)
@@ -51,10 +61,10 @@ class SchedulePortalTests(test_portal.Tests):
         schedule.create_claim_token(self.vault)
         token = self.vault.read(schedule.CLAIM_TOKEN_SLOT)['token']
         payload = json.dumps({'local_date': '2026-11-30', 'revision': 1}).encode()
-        def request(path):
+        def request(path, bearer=token):
             env = {'PATH_INFO': path, 'REQUEST_METHOD': 'POST', 'HTTP_HOST': '3dprinta.shop',
                    'CONTENT_TYPE': 'application/json', 'CONTENT_LENGTH': str(len(payload)),
-                   'HTTP_AUTHORIZATION': 'Bearer ' + token, 'wsgi.input': io.BytesIO(payload)}
+                   'HTTP_AUTHORIZATION': 'Bearer ' + bearer, 'wsgi.input': io.BytesIO(payload)}
             response = {}
             def start(status, headers): response['status'] = status
             response['body'] = json.loads(b''.join(self.app(env, start)))
@@ -66,6 +76,11 @@ class SchedulePortalTests(test_portal.Tests):
             self.assertEqual(begin.call_args.args[2:4], ('2026-11-30', 1))
         with patch.object(schedule, 'finish_claim', return_value={'finished': True}):
             self.assertTrue(request('/api/content-factory/schedule/finish')['body']['finished'])
+        with patch.object(schedule, 'skip_claim', return_value={'skipped': True}) as skip:
+            self.assertTrue(request('/api/content-factory/schedule/skip', 'z' * 43)['status'].startswith('401'))
+            skip.assert_not_called()
+            self.assertEqual(request('/api/content-factory/schedule/skip')['body'], {'skipped': True})
+            self.assertEqual(skip.call_args.args[2:4], ('2026-11-30', 1))
 
     def test_vault_activation_and_live_version_drift_fail_closed(self):
         schedule.compare_and_save(self.vault, 0, '10:00', '12:00')

@@ -9,8 +9,9 @@ import types
 
 BASE = 'd88ce21e7c0715f007efaecad18444983eea389a'
 PREVIOUS = '0d1ba6a8e1ccb8f3e454b05a633d1205a5527db56b068d7c30acb089eb75873a'
-APPROVED = '58c8006ba0fb3758c8e42a0f5ec5a8cab470a68d03c85251e9b68a3f01cb772d'
-CONTROLLER_SHA = '0d2d17ad68a394c6ef8b712f15c35bc09c0aca7f467a99a8aac7a3d0de864822'
+REPLACED = '58c8006ba0fb3758c8e42a0f5ec5a8cab470a68d03c85251e9b68a3f01cb772d'
+APPROVED = 'a91dd64059240bef401aacf743404eb98089525406705ec692feb1b167d7a2b9'
+CONTROLLER_SHA = '62068d568030031c27523a9ad0a7eb9ede73fe34fa2ef342d7a1a39c32a24e66'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-content-schedule-v1')
 GUARDS = {
@@ -50,13 +51,14 @@ def load_guard(name):
 
 
 def candidate(current):
-    """The only allowed difference is adding a single literal to the end of the tuple."""
-    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED == PREVIOUS:
+    """Replace only the uninstalled successor with the reviewed successor."""
+    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED in (PREVIOUS, REPLACED):
         raise ValueError('Reviewed inventory required')
     previous_line = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    addition = ("    '" + APPROVED + "',\n").encode('ascii')
-    anchor = previous_line + b')\n'
-    successor = previous_line + addition + b')\n'
+    old_line = ("    '" + REPLACED + "',\n").encode('ascii')
+    new_line = ("    '" + APPROVED + "',\n").encode('ascii')
+    anchor = previous_line + old_line + b')\n'
+    successor = previous_line + new_line + b')\n'
     if current.count(successor) == 1:
         base = current.replace(successor, anchor, 1)
     else:

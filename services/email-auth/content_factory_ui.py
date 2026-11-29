@@ -91,6 +91,7 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
         'needs_attention': 'результат неясен, требуется сверка в n8n перед повтором',
         'completed': 'поставлено в очередь',
         'missed': 'пропущена: время публикации прошло до начала генерации',
+        'skipped_existing': 'На эту дату уже есть запись публикации',
     }
     claim = data.get('schedule_claim')
     if isinstance(claim, dict) and claim.get('state') in claim_states:

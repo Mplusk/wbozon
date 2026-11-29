@@ -21,13 +21,20 @@ class ScheduleUiTests(unittest.TestCase):
         self.assertIn('value="token&quot;&lt;script&gt;"', page)
         self.assertNotIn('<script>', page)
         self.assertIn('применяется к новым задачам', page)
-        self.assertIn('задержаться до 5 минут', page)
+        self.assertIn('Пока конвейер работает', page)
+        self.assertIn('публикация может выйти позже', page)
+        self.assertIn('запуск может быть пропущен', page)
         self.assertIn('запланирована на следующий день', page)
+        self.assertIn('при создании в 10:01 укажите публикацию не раньше 10:06', page)
 
     def test_invalid_revision_disables_editor(self):
         for revision in (None, -1, True, '3'):
             page = content_factory_schedule_ui.render({'revision': revision}, 'token', ready=True)
             self.assertNotIn('<form', page)
+
+    def test_skipped_existing_is_visible(self):
+        page = content_factory_ui.render({'schedule_claim': {'state': 'skipped_existing', 'scheduled_at': '2026-11-29T12:00:00+03:00'}})
+        self.assertIn('На эту дату уже есть запись публикации', page)
 
     def test_claim_status_is_readable_and_ignores_untrusted_values(self):
         page = content_factory_ui.render({'schedule_claim': {
