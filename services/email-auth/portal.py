@@ -743,6 +743,18 @@ class Portal:
         self.mcp_token_hash=mcp_read_token_hash
         self.external_keys=external_key_store if external_key_store is not None else external_keys.KeyStore(vault.path)
         self.oauth=oauth_store if oauth_store is not None else oauth_mcp.OAuthStore(vault.path,signing_secret=login.secret,clock=login.clock)
+    def schedule_runtime_available(self):
+        if self.schedule_enabled: return True
+        import content_factory_live_schedule
+        return content_factory_live_schedule.activation(self.vault) is not None
+    def schedule_edit_available(self, snapshot):
+        if self.schedule_edit_enabled: return True
+        import content_factory_live_schedule
+        marker = content_factory_live_schedule.activation(self.vault)
+        workflow = snapshot.get('workflow') if isinstance(snapshot, dict) else None
+        return (marker is not None and isinstance(marker.get('edit_version'), str)
+                and isinstance(workflow, dict) and workflow.get('status') == 'active'
+                and workflow.get('active_version') == marker['edit_version'])
     def ai_gateway_available(self):
         try:
             return self.ai_gateway is not None and self.ai_gateway.ready() is True
@@ -991,7 +1003,7 @@ class Portal:
             except Exception:
                 return reply({'error':'unavailable'},'503 Service Unavailable',True)
         if path in ('/api/content-factory/schedule','/api/content-factory/schedule/claim','/api/content-factory/schedule/begin','/api/content-factory/schedule/finish'):
-            if not self.schedule_enabled:
+            if not self.schedule_runtime_available():
                 return reply({'error':'unavailable'},'404 Not Found',True)
             expected_method = 'GET' if path.endswith('/schedule') else 'POST'
             if method != expected_method or e.get('QUERY_STRING',''):
@@ -1695,7 +1707,9 @@ class Portal:
             except Exception: return reply('Не удалось сохранить ключ каталога.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path == '/settings/content-factory/schedule':
-            if not self.schedule_edit_enabled: return reply('Настройка расписания недоступна.','503 Service Unavailable')
+            import content_factory
+            if not self.schedule_edit_available(content_factory.snapshot(self.vault)):
+                return reply('Настройка расписания недоступна.','503 Service Unavailable')
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
             if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
             try:
@@ -1711,6 +1725,8 @@ class Portal:
                 return reply('Проверьте расписание и обновите страницу перед повторной попыткой.','400 Bad Request')
             except Exception:
                 return reply('Не удалось сохранить расписание.','503 Service Unavailable')
+            if not self.schedule_edit_available(content_factory.snapshot(self.vault)):
+                return reply('Расписание сохранено, но связь со сценарием не подтверждена. Проверьте настройки перед повторным изменением.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path == '/settings/content-factory/models':
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
@@ -1746,14 +1762,15 @@ class Portal:
                 if parsed != {'tab': ['content-factory']}: raise ValueError()
                 import content_factory, content_factory_ui
                 snapshot = content_factory.snapshot(self.vault)
+                import content_factory_live_schedule
+                snapshot['schedule_restore_blocked'] = content_factory_live_schedule.restore_blocked(self.vault)
                 schedule_ready = False
-                if self.schedule_enabled:
-                    import content_factory_live_schedule
+                if self.schedule_runtime_available():
                     snapshot['schedule'] = content_factory_live_schedule.read(self.vault)
                     claims = content_factory_live_schedule.claim_statuses(self.vault, '17841424373107722', datetime.now(timezone.utc))
                     snapshot['schedule_claim'] = claims['latest']
                     snapshot['schedule_unresolved'] = claims['unresolved']
-                    schedule_ready = self.schedule_edit_enabled and snapshot['schedule'] is not None
+                    schedule_ready = self.schedule_edit_available(snapshot) and snapshot['schedule'] is not None
                 import content_factory_ai
                 snapshot.update(content_factory_ai.snapshot(self.vault))
                 catalog_ready = self.model_catalog_ready()
@@ -2062,12 +2079,6 @@ def create_portal():
     if model_config_flag == '1' and (os.environ.get('CF_MODEL_CONFIG_STAGING_VERIFIED') != '1' or control is None
                                      or control.model_reader_id is None):
         raise ValueError('Model configuration staging and gateway required')
-    schedule_runtime = os.environ.get('CF_SCHEDULE_RUNTIME_ENABLED', '0')
-    schedule_edit = os.environ.get('CF_SCHEDULE_EDIT_ENABLED', '0')
-    if schedule_runtime not in ('0', '1') or schedule_edit not in ('0', '1'):
-        raise ValueError('Invalid schedule flags')
-    if schedule_edit == '1' and schedule_runtime != '1':
-        raise ValueError('Schedule editing requires the schedule runtime')
     cutover_flag=os.environ.get('CF_CUTOVER_ENABLED','0')
     if cutover_flag not in ('0','1'): raise ValueError('Invalid cutover flag')
     cutover=None
@@ -2098,8 +2109,7 @@ def create_portal():
                   finance_gate_dir=os.environ.get('OZON_FINANCE_GATE_DIR'), ai_gateway=control,
                   ai_gateway_inspector=inspector, budget_gateway=budget_control, write_token_setup=write_token_setup,
                   model_config_enabled=model_config_flag == '1', ai_cutover=cutover, ai_cutover_jobs=cutover_jobs,
-                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic,
-                  schedule_enabled=schedule_runtime == '1',schedule_edit_enabled=schedule_edit == '1')
+                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic)
 
 if _worker_cli:
     if sys.argv[2:]:

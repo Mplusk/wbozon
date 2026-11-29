@@ -101,7 +101,9 @@ def main():
     if sys.argv[1:] == ['export-claim']:
         try: export_payload(sys.argv[1].removeprefix('export-')); return 0
         except Exception: return 1
-    if sys.argv[1:] != ['bootstrap'] or fcntl is None or grp is None or os.geteuid() != 0:
+    args = sys.argv[1:]
+    edit = len(args) == 2 and args[0] == 'enable-edit' and re.fullmatch(r'[0-9a-f]{64}', args[1])
+    if (args != ['bootstrap'] and not edit) or fcntl is None or grp is None or os.geteuid() != 0:
         print('invalid_request'); return 2
     try:
         lock = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -117,25 +119,30 @@ def main():
                 with open(setup.KEY_PATH,'rb') as handle: key = handle.read(33)
                 if len(key) != 32 or not os.path.isfile(setup.VAULT_PATH): raise ValueError()
                 vault = Vault(setup.VAULT_PATH,key)
-                fence_key = hmac.new(key,b'content-factory-schedule-fence-v1',hashlib.sha256).digest()
-                setup.prepare_fence_directory()
-                fence = Fence(setup.FENCE_PATH,fence_key)
                 token = content_factory._token(vault)
                 if not token: raise ValueError()
-                def privileged_import(ident, proposal):
-                    os.seteuid(0)
-                    os.setegid(0)
-                    try: return import_once(ident, proposal)
-                    finally:
-                        os.setegid(release_gid)
-                        os.seteuid(identity.pw_uid)
-                outcome = setup.bootstrap(vault,fence,
-                    lambda: content_factory._request('workflows/'+schedule.FACTORY_ID,token), privileged_import)
+                if edit:
+                    workflow = content_factory._request('workflows/'+schedule.FACTORY_ID,token)
+                    schedule.activate_edit_for_reviewed_graph(vault, workflow, args[1])
+                    outcome = 'verified'
+                else:
+                    fence_key = hmac.new(key,b'content-factory-schedule-fence-v1',hashlib.sha256).digest()
+                    setup.prepare_fence_directory()
+                    fence = Fence(setup.FENCE_PATH,fence_key)
+                    def privileged_import(ident, proposal):
+                        os.seteuid(0)
+                        os.setegid(0)
+                        try: return import_once(ident, proposal)
+                        finally:
+                            os.setegid(release_gid)
+                            os.seteuid(identity.pw_uid)
+                    outcome = setup.bootstrap(vault,fence,
+                        lambda: content_factory._request('workflows/'+schedule.FACTORY_ID,token), privileged_import)
             finally:
                 os.seteuid(0)
                 os.setegid(0)
             print(outcome)
-            return 0 if outcome == 'accepted_unconfirmed' else 1
+            return 0 if outcome in ('accepted_unconfirmed', 'verified') else 1
         finally:
             os.close(lock)
     except Exception:

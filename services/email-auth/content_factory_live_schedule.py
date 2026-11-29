@@ -5,17 +5,102 @@ alone does not modify triggers or already queued publications.
 """
 import json
 import hmac
+import hashlib
 import re
 import secrets
 import sqlite3
+import os
+import stat
 from contextlib import closing
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SLOT = 'content_factory_live_schedule'
 CLAIM_TOKEN_SLOT = 'content_factory_schedule_claim_token'
+ACTIVATION_SLOT = 'content_factory_schedule_activation'
 MAX_REVISION = 2**53 - 1
 FACTORY_ID = 'zWAbNcKhgzOX2PZq'
+
+
+def _vault_identity(vault):
+    path = os.path.abspath(vault.path)
+    flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        observed = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.path.samestat(info, observed):
+            raise ValueError('Invalid vault identity')
+        return {'device': info.st_dev, 'inode': info.st_ino}
+    finally:
+        os.close(fd)
+
+
+def _identity_path(vault):
+    return os.path.join(os.path.dirname(os.path.abspath(vault.path)), 'schedule-private', 'vault-identity.json')
+
+
+def _identity_dir(directory):
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or (os.name != 'nt' and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+        raise ValueError('Invalid schedule state directory')
+    if os.name == 'nt': return None
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    if not os.path.samestat(info, os.fstat(fd)):
+        os.close(fd)
+        raise ValueError('Schedule state directory changed')
+    return fd
+
+
+def identity_current(vault):
+    directory_fd = None
+    try:
+        path = _identity_path(vault)
+        directory = os.path.dirname(path)
+        directory_fd = _identity_dir(directory)
+        flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        fd = os.open('vault-identity.json', flags, dir_fd=directory_fd) if directory_fd is not None else os.open(path, flags)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 256
+                    or (os.name != 'nt' and (info.st_uid != os.geteuid() or info.st_mode & 0o077))):
+                return False
+            saved = json.loads(stream.read(257))
+        if directory_fd is not None and not os.path.samestat(os.fstat(directory_fd), os.stat(directory, follow_symlinks=False)):
+            return False
+        return saved == _vault_identity(vault)
+    except (OSError, ValueError, TypeError, UnicodeError):
+        return False
+    finally:
+        if directory_fd is not None: os.close(directory_fd)
+
+
+def initialize_identity(vault):
+    """Create the non-restored identity once; never overwrite a mismatch."""
+    path = _identity_path(vault)
+    directory = os.path.dirname(path)
+    try: os.mkdir(directory, 0o700)
+    except FileExistsError: pass
+    directory_fd = _identity_dir(directory)
+    try:
+        value = _vault_identity(vault)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            fd = os.open('vault-identity.json', flags, 0o600, dir_fd=directory_fd) if directory_fd is not None else os.open(path, flags, 0o600)
+        except FileExistsError:
+            if not identity_current(vault): raise ValueError('Restored vault requires reconciliation')
+            return
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(json.dumps(value, separators=(',', ':')).encode('ascii'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        if directory_fd is not None:
+            if not os.path.samestat(os.fstat(directory_fd), os.stat(directory, follow_symlinks=False)):
+                raise ValueError('Schedule state directory changed')
+            os.fsync(directory_fd)
+    finally:
+        if directory_fd is not None: os.close(directory_fd)
+    if not identity_current(vault): raise ValueError('Vault identity changed')
 
 
 def create_claim_token(vault):
@@ -41,6 +126,115 @@ def authenticate_claim(vault, header):
         return isinstance(token, str) and hmac.compare_digest(token, header[7:])
     except Exception:
         return False
+
+
+def activation(vault):
+    """Return a valid activation marker, or None if disabled or invalid."""
+    try:
+        if not identity_current(vault): return None
+        value = vault.read(ACTIVATION_SLOT)
+        if not isinstance(value, dict) or set(value) != {'runtime', 'edit_version'} or value['runtime'] is not True:
+            return None
+        version = value['edit_version']
+        if version is not None and (not isinstance(version, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', version)):
+            return None
+        credential = vault.read(CLAIM_TOKEN_SLOT)
+        token = credential.get('token') if isinstance(credential, dict) else None
+        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', token) or read(vault) is None:
+            return None
+        return {'runtime': True, 'edit_version': version} if identity_current(vault) else None
+    except Exception:
+        return None
+
+
+def restore_blocked(vault):
+    try:
+        return vault.read(ACTIVATION_SLOT) is not None and not identity_current(vault)
+    except Exception:
+        return True
+
+
+def activate_runtime(vault):
+    """Activate only the protected runtime after schedule and token exist."""
+    if activation(vault) is not None: return
+    if vault.read(ACTIVATION_SLOT) is not None: raise ValueError('Invalid activation marker')
+    value = vault.read(CLAIM_TOKEN_SLOT)
+    if read(vault) is None or not isinstance(value, dict) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', value.get('token', '')):
+        raise ValueError('Schedule bootstrap incomplete')
+    initialize_identity(vault)
+    payload = json.dumps({'runtime': True, 'edit_version': None}, separators=(',', ':')).encode()
+    nonce = secrets.token_bytes(12)
+    blob = nonce + vault.aead.encrypt(nonce, payload, ACTIVATION_SLOT.encode())
+    with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('INSERT OR IGNORE INTO vault VALUES (?,?)', (ACTIVATION_SLOT, blob))
+        db.commit()
+    if activation(vault) is None: raise ValueError('Invalid activation marker')
+
+
+def activate_edit(vault, verified_version):
+    """Record a graph version after the caller verifies it is published."""
+    current = activation(vault)
+    if current is None or not isinstance(verified_version, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', verified_version):
+        raise ValueError('Verified runtime and graph version required')
+    vault.save(ACTIVATION_SLOT, {'runtime': True, 'edit_version': verified_version})
+
+
+def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
+    """Enable editing only when live published graph matches a reviewed hash."""
+    if (not isinstance(workflow, dict) or workflow.get('id') != FACTORY_ID
+            or workflow.get('active') is not True or workflow.get('versionId') != workflow.get('activeVersionId')
+            or not isinstance(workflow.get('nodes'), list) or not isinstance(workflow.get('connections'), dict)
+            or not isinstance(workflow.get('settings'), dict)
+            or not isinstance(reviewed_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', reviewed_sha256)):
+        raise ValueError('Published graph unavailable')
+    graph = {key: workflow[key] for key in ('nodes', 'connections', 'settings')}
+    raw = json.dumps(graph, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+    if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), reviewed_sha256):
+        raise ValueError('Published graph differs from reviewed graph')
+    if (workflow['settings'].get('timezone') != 'Europe/Moscow'
+            or workflow['settings'].get('executionOrder') != 'v1'):
+        raise ValueError('Unexpected workflow settings')
+    nodes = workflow['nodes']
+    def one(name, node_type):
+        matching = [node for node in nodes if isinstance(node, dict) and node.get('name') == name and node.get('type') == node_type]
+        if len(matching) != 1: raise ValueError('Unexpected schedule node')
+        return matching[0]
+    def edge(source, index, target):
+        main = workflow['connections'].get(source, {}).get('main', [])
+        if len(main) <= index or main[index] != [{'node': target, 'type': 'main', 'index': 0}]:
+            raise ValueError('Unexpected schedule connection')
+    cron = [{'field': 'cronExpression', 'expression': '*/5 * * * *'}]
+    for name in ('Генерация — проверка каждые 5 минут', 'Публикация — проверка каждые 5 минут'):
+        node = one(name, 'n8n-nodes-base.scheduleTrigger')
+        if node.get('disabled') is True or node.get('parameters', {}).get('rule', {}).get('interval') != cron:
+            raise ValueError('Unexpected schedule trigger')
+    if one('Генерация — 10:00 МСК', 'n8n-nodes-base.scheduleTrigger').get('disabled') is not True:
+        raise ValueError('Original schedule still enabled')
+    for name, suffix in (('Получить задачу по расписанию', 'claim'),
+                         ('Подтвердить запуск по расписанию', 'begin'),
+                         ('Отметить успешную постановку в очередь', 'finish')):
+        node = one(name, 'n8n-nodes-base.httpRequest')
+        params = node.get('parameters', {})
+        credential = node.get('credentials', {}).get('httpTemplatedCustomAuth', {})
+        if (node.get('disabled') is True or params.get('method') != 'POST'
+                or params.get('url') != 'https://3dprinta.shop/api/content-factory/schedule/' + suffix
+                or credential.get('id') != 'cfSchedClaimV01' or credential.get('name') != 'SIDZEN CF Schedule Claim'):
+            raise ValueError('Unexpected schedule credential or endpoint')
+    edge('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию')
+    edge('Получить задачу по расписанию', 0, 'Наступило время генерации?')
+    edge('Наступило время генерации?', 0, 'Модели из кабинета')
+    edge('Бюджет позволяет?', 0, 'Запуск по расписанию?')
+    edge('Запуск по расписанию?', 0, 'Подтвердить запуск по расписанию')
+    edge('Запуск по расписанию?', 1, 'Зарезервировать расход')
+    edge('Подтвердить запуск по расписанию', 0, 'Запуск получен?')
+    edge('Запуск получен?', 0, 'Зарезервировать расход')
+    edge('Идея в очереди — изображение', 0, 'Завершить запланированный запуск?')
+    edge('Идея в очереди — видео', 0, 'Завершить запланированный запуск?')
+    edge('Завершить запланированный запуск?', 0, 'Отметить успешную постановку в очередь')
+    edge('Публикация — проверка каждые 5 минут', 0, 'Instagram — подготовить')
+    edge('Instagram — подготовить', 0, 'Instagram — проверить и опубликовать')
+    activate_edit(vault, workflow['activeVersionId'])
 
 
 def provision_claim_credential(vault, n8n_api_key, credential_id, idempotency_key):

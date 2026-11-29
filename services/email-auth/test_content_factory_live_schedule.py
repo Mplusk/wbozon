@@ -3,18 +3,20 @@ import os
 import secrets
 import tempfile
 import unittest
+import sys
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from portal import Vault
-from content_factory_live_schedule import begin_claim, claim_due, claim_statuses, compare_and_save, finish_claim, latest_claim, provision_claim_credential, read, create_claim_token, authenticate_claim, initialize_from_published_workflow, CLAIM_TOKEN_SLOT
+from content_factory_live_schedule import activation, activate_runtime, activate_edit_for_reviewed_graph, begin_claim, claim_due, claim_statuses, compare_and_save, finish_claim, latest_claim, provision_claim_credential, read, create_claim_token, authenticate_claim, initialize_from_published_workflow, restore_blocked, CLAIM_TOKEN_SLOT
 
 
 class LiveScheduleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.vault = Vault(os.path.join(self.tmp.name, 'vault.db'), secrets.token_bytes(32))
+        self.key = secrets.token_bytes(32)
+        self.vault = Vault(os.path.join(self.tmp.name, 'vault.db'), self.key)
 
     def tearDown(self):
         gc.collect()
@@ -57,6 +59,94 @@ class LiveScheduleTests(unittest.TestCase):
             self.assertEqual(provision_claim_credential(self.vault, 'api-key', 'Credential123', 'p'*24), 'accepted_unconfirmed')
             self.assertEqual(transport.call_args.args[0], 'schedule')
             self.assertEqual(transport.call_args.args[3], token)
+
+    def test_activation_requires_complete_bootstrap_and_reviewed_graph(self):
+        import hashlib, json
+        self.assertIsNone(activation(self.vault))
+        with self.assertRaises(ValueError): activate_runtime(self.vault)
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        create_claim_token(self.vault)
+        activate_runtime(self.vault)
+        self.assertEqual(activation(self.vault), {'runtime': True, 'edit_version': None})
+        version = '12345678-1234-1234-1234-123456789abc'
+        cron = {'rule': {'interval': [{'field': 'cronExpression', 'expression': '*/5 * * * *'}]}}
+        nodes = [{'name': name, 'type': 'n8n-nodes-base.scheduleTrigger', 'parameters': cron} for name in
+                 ('Генерация — проверка каждые 5 минут', 'Публикация — проверка каждые 5 минут')]
+        nodes.append({'name': 'Генерация — 10:00 МСК', 'type': 'n8n-nodes-base.scheduleTrigger', 'disabled': True})
+        for name, suffix in (('Получить задачу по расписанию', 'claim'),
+                             ('Подтвердить запуск по расписанию', 'begin'),
+                             ('Отметить успешную постановку в очередь', 'finish')):
+            nodes.append({'name': name, 'type': 'n8n-nodes-base.httpRequest',
+                          'parameters': {'method': 'POST', 'url': 'https://3dprinta.shop/api/content-factory/schedule/' + suffix},
+                          'credentials': {'httpTemplatedCustomAuth': {'id':'cfSchedClaimV01', 'name':'SIDZEN CF Schedule Claim'}}})
+        pairs = [('Генерация — проверка каждые 5 минут', 0, 'Получить задачу по расписанию'),
+                 ('Получить задачу по расписанию', 0, 'Наступило время генерации?'),
+                 ('Наступило время генерации?', 0, 'Модели из кабинета'),
+                 ('Бюджет позволяет?', 0, 'Запуск по расписанию?'),
+                 ('Запуск по расписанию?', 0, 'Подтвердить запуск по расписанию'),
+                 ('Запуск по расписанию?', 1, 'Зарезервировать расход'),
+                 ('Подтвердить запуск по расписанию', 0, 'Запуск получен?'),
+                 ('Запуск получен?', 0, 'Зарезервировать расход'),
+                 ('Идея в очереди — изображение', 0, 'Завершить запланированный запуск?'),
+                 ('Идея в очереди — видео', 0, 'Завершить запланированный запуск?'),
+                 ('Завершить запланированный запуск?', 0, 'Отметить успешную постановку в очередь'),
+                 ('Публикация — проверка каждые 5 минут', 0, 'Instagram — подготовить'),
+                 ('Instagram — подготовить', 0, 'Instagram — проверить и опубликовать')]
+        connections = {}
+        for source, index, target in pairs:
+            main = connections.setdefault(source, {'main': []})['main']
+            while len(main) <= index: main.append([])
+            main[index].append({'node': target, 'type': 'main', 'index': 0})
+        graph = {'nodes': nodes, 'connections': connections, 'settings': {'timezone': 'Europe/Moscow', 'executionOrder': 'v1'}}
+        workflow = {'id': 'zWAbNcKhgzOX2PZq', 'active': True, 'versionId': version, 'activeVersionId': version, **graph}
+        digest = hashlib.sha256(json.dumps(graph, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
+        with self.assertRaises(ValueError): activate_edit_for_reviewed_graph(self.vault, workflow, '0'*64)
+        self.assertIsNone(activation(self.vault)['edit_version'])
+        activate_edit_for_reviewed_graph(self.vault, workflow, digest)
+        activate_runtime(self.vault)
+        self.assertEqual(activation(self.vault)['edit_version'], version)
+
+    def test_restored_vault_fails_closed_even_if_marker_was_preserved(self):
+        import sqlite3
+        from contextlib import closing
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        create_claim_token(self.vault)
+        activate_runtime(self.vault)
+        self.assertIsNotNone(activation(self.vault))
+        backup = os.path.join(self.tmp.name, 'restored.sqlite')
+        with closing(sqlite3.connect(self.vault.path)) as source, closing(sqlite3.connect(backup)) as target:
+            source.backup(target)
+        self.assertIsNotNone(activation(self.vault))
+        gc.collect()
+        os.replace(backup, self.vault.path)
+        self.assertTrue(restore_blocked(self.vault))
+        self.assertIsNone(activation(self.vault))
+        with self.assertRaises(ValueError): activate_runtime(self.vault)
+
+    def test_wal_checkpoint_and_process_restart_keep_identity(self):
+        import sqlite3
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        create_claim_token(self.vault)
+        activate_runtime(self.vault)
+        with sqlite3.connect(self.vault.path) as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE synthetic_wal (value INTEGER)')
+            db.execute('INSERT INTO synthetic_wal VALUES (1)')
+            db.commit()
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        reopened = Vault(self.vault.path, self.key)
+        self.assertIsNotNone(activation(reopened))
+        self.assertFalse(restore_blocked(reopened))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux no-follow checks')
+    def test_identity_rejects_symlinked_state_directory(self):
+        compare_and_save(self.vault, 0, '10:00', '12:00')
+        create_claim_token(self.vault)
+        target = os.path.join(self.tmp.name, 'other')
+        os.mkdir(target, 0o700)
+        os.symlink(target, os.path.join(self.tmp.name, 'schedule-private'))
+        with self.assertRaises(ValueError): activate_runtime(self.vault)
+        self.assertIsNone(activation(self.vault))
 
     def test_concurrent_changes_do_not_overwrite_each_other(self):
         def save(time):

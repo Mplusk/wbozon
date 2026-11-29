@@ -184,7 +184,7 @@ def _published_config(workflow):
 def _unavailable():
     return {
         'status': 'not_configured',
-        'workflow': {'status': 'unknown', 'config': _published_config(None)},
+        'workflow': {'status': 'unknown', 'active_version': None, 'config': _published_config(None)},
         'queue': {'status': 'unavailable', 'items': [], 'has_more': False},
         'ideas': {'status': 'unavailable', 'items': [], 'has_more': False},
         'budget': {'status': 'unavailable', 'monthly_budget_usd': None, 'enabled': None},
@@ -198,6 +198,9 @@ def _collect(token):
         obj = _request('workflows/' + WORKFLOW_ID, token)
         if isinstance(obj, dict) and type(obj.get('active')) is bool:
             result['workflow']['status'] = 'active' if obj['active'] else 'inactive'
+            version = obj.get('activeVersionId')
+            if obj['active'] is True and isinstance(version, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', version):
+                result['workflow']['active_version'] = version
             result['workflow']['config'] = _published_config(obj)
             successes += 1
     except Exception:

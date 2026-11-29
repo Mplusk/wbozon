@@ -67,6 +67,48 @@ class SchedulePortalTests(test_portal.Tests):
         with patch.object(schedule, 'finish_claim', return_value={'finished': True}):
             self.assertTrue(request('/api/content-factory/schedule/finish')['body']['finished'])
 
+    def test_vault_activation_and_live_version_drift_fail_closed(self):
+        schedule.compare_and_save(self.vault, 0, '10:00', '12:00')
+        schedule.create_claim_token(self.vault)
+        schedule.activate_runtime(self.vault)
+        self.assertTrue(self.app.schedule_runtime_available())
+        version = '12345678-1234-1234-1234-123456789abc'
+        schedule.activate_edit(self.vault, version)
+        current = {'workflow': {'status':'active', 'active_version':version}}
+        changed = {'workflow': {'status':'active', 'active_version':'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'}}
+        path = '/settings/content-factory/schedule'
+        fields = {'csrf':self.csrf, 'revision':'1', 'generation_time':'09:15', 'publication_time':'12:30'}
+        with patch('content_factory.snapshot', return_value=changed):
+            self.assertTrue(self.request(path, 'POST', fields)['status'].startswith('503'))
+        self.assertEqual(schedule.read(self.vault)['revision'], 1)
+        with patch('content_factory.snapshot', side_effect=[current, changed]):
+            result = self.request(path, 'POST', fields)
+        self.assertTrue(result['status'].startswith('503'))
+        self.assertIn('сохранено', result['body'])
+        self.assertEqual(schedule.read(self.vault)['revision'], 2)
+        with patch('content_factory.snapshot', return_value=changed):
+            self.assertTrue(self.request(path, 'POST', {**fields, 'revision':'2'})['status'].startswith('503'))
+
+    def test_restore_disables_claim_endpoint_with_existing_token(self):
+        import gc, os, sqlite3
+        from contextlib import closing
+        schedule.compare_and_save(self.vault, 0, '10:00', '12:00')
+        schedule.create_claim_token(self.vault)
+        schedule.activate_runtime(self.vault)
+        token = self.vault.read(schedule.CLAIM_TOKEN_SLOT)['token']
+        path = '/api/content-factory/schedule/claim'
+        headers = {'HTTP_AUTHORIZATION':'Bearer ' + token}
+        with patch.object(schedule, 'claim_due', return_value={'claimed':False}):
+            self.assertTrue(self.request(path, 'POST', cookie=False, headers=headers)['status'].startswith('200'))
+        restored = os.path.join(self.tmp.name, 'restored.sqlite')
+        with closing(sqlite3.connect(self.vault.path)) as source, closing(sqlite3.connect(restored)) as target:
+            source.backup(target)
+        gc.collect()
+        os.replace(restored, self.vault.path)
+        with patch.object(schedule, 'claim_due') as claim:
+            self.assertTrue(self.request(path, 'POST', cookie=False, headers=headers)['status'].startswith('404'))
+            claim.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

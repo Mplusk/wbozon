@@ -81,6 +81,10 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                      '</dd><dt>Часовой пояс</dt><dd>' + _text(config.get("timezone")) + '</dd></dl>')
     import content_factory_schedule_ui
     schedule_body += content_factory_schedule_ui.render(schedule, csrf, ready=schedule_ready)
+    if data.get('schedule_restore_blocked') is True:
+        schedule_body += ('<p class="status">Обнаружено восстановление хранилища. '
+                          'Автоматическая генерация остановлена. Перед возобновлением '
+                          'нужно сверить историю запусков n8n и очередь публикаций.</p>')
     claim_states = {
         'claimed': 'ожидает запуска',
         'started': 'генерация выполняется',

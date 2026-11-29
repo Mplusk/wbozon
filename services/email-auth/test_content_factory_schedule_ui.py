@@ -60,6 +60,14 @@ class ScheduleUiTests(unittest.TestCase):
         self.assertIn('28.11.2026 12:00 МСК', page)
         self.assertNotIn('<script>', page)
 
+    def test_restored_vault_shows_reconciliation_notice_only_when_blocked(self):
+        page = content_factory_ui.render({'schedule_restore_blocked': True})
+        self.assertIn('Обнаружено восстановление хранилища', page)
+        self.assertIn('сверить историю запусков n8n и очередь публикаций', page)
+        for value in (False, None, 'true'):
+            page = content_factory_ui.render({'schedule_restore_blocked': value})
+            self.assertNotIn('Обнаружено восстановление хранилища', page)
+
 
 if __name__ == '__main__':
     unittest.main()

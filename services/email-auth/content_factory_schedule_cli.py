@@ -63,6 +63,7 @@ def bootstrap(vault, fence, read_workflow, provision):
             raise ValueError('Initialized schedule differs')
     if vault.read(schedule.CLAIM_TOKEN_SLOT) is None:
         schedule.create_claim_token(vault)
+    schedule.activate_runtime(vault)
     credential = vault.read(schedule.CLAIM_TOKEN_SLOT)
     token = credential.get('token') if isinstance(credential, dict) else None
     if not isinstance(token, str): raise ValueError('Claim credential unavailable')
