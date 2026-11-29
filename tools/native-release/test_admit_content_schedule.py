@@ -67,7 +67,10 @@ class ControllerAdmissionTests(unittest.TestCase):
                 os.utime(path, ns=(old_time, old_time))
                 loaded = importlib.util.spec_from_file_location('synthetic_controller_' + mode.name, path)
                 module = importlib.util.module_from_spec(loaded)
-                loaded.loader.exec_module(module)
+                original_path = list(sys.path)
+                with patch.object(sys, 'path', list(sys.path)):
+                    loaded.loader.exec_module(module)
+                self.assertEqual(sys.path, original_path)
                 self.assertEqual(module.MARKET_REPORT_SUCCESSORS[-1], admission.APPROVED)
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
