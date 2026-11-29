@@ -61,7 +61,6 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
     config = (raw_config if isinstance(raw_config, dict) and
               raw_config.get("status") in ("partial", "verified") else {})
     configured_models = config.get("models") if isinstance(config.get("models"), dict) else {}
-    accounts = data.get("accounts") if isinstance(data.get("accounts"), list) else []
     metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
     state = _status(workflow.get("status", "unknown"))
     connection = {"ok": "доступен (отдельные данные могут быть недоступны)", "not_configured": "не настроено",
@@ -107,15 +106,10 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                 '<li>' + _moscow_datetime(item.get('scheduled_at')) + ' — ' + claim_states[item['state']] + '</li>'
                 for item in rows) + '</ul>')
     result += _card("Расписание", schedule_body)
-    account_rows = ''.join('<li>' + _text(item.get("platform")) + ' · ' + _text(item.get("name")) +
-                           ' — ' + _text(item.get("status"), "статус неизвестен") + '</li>'
-                           for item in accounts[:50] if isinstance(item, dict))
-    accounts_body = (('<ul>' + account_rows + '</ul>') if account_rows else
-                     '<p class="status">Список аккаунтов недоступен.</p>')
-    accounts_body += ('<button type="button" disabled>Добавить аккаунт</button> '
-                      '<button type="button" disabled>Управлять аккаунтами</button>'
-                      '<p>Добавление, выбор и удаление аккаунтов пока не подключены.</p>')
-    result += _card("Социальные сети", accounts_body)
+    import content_factory_accounts_ui
+    accounts_body = content_factory_accounts_ui.render(data.get('instagram_accounts'), csrf,
+                                                       editable=data.get('accounts_editable') is True)
+    result += '<section class="market-card" id="instagram"><h2>Социальные сети</h2>' + accounts_body + '</section>'
     settings = data.get("ai_settings") if isinstance(data.get("ai_settings"), dict) else {}
     uses_selection = config.get('reads_selected_models') is True
     if isinstance(settings.get('image_model'), str) and settings['image_model'].startswith('gpt-image-'):
@@ -289,9 +283,14 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
         queue_body = ('<p class="status">На этой странице записей нет; есть следующие страницы.</p>'
                       if queue.get("has_more") is True else '<p class="status">В очереди нет записей.</p>')
     else:
+        known_accounts = (data.get('instagram_accounts') or {}).get('accounts', [])
+        usernames = {item['instagram_account_id']: '@' + item['username'] for item in known_accounts if item['username']}
+        def destination(row):
+            account_id = row.get('instagram_account_id')
+            return (' · ' + h(usernames.get(account_id, 'ID ' + account_id))) if account_id else ''
         queue_body = '<ul>' + ''.join(
             '<li>' + _text(row.get("media_type")) + ' · ' +
-            _moscow_datetime(row.get("scheduled_at")) + ' · ' + _text(row.get("status")) + '</li>'
+            _moscow_datetime(row.get("scheduled_at")) + destination(row) + ' · ' + _text(row.get("status")) + '</li>'
             for row in queue_rows) + '</ul>'
         queue_body += '<p>Показаны последние записи, не более 50.' + (' Есть и другие записи.' if queue.get("has_more") is True else '') + '</p>'
     result += _card("Очередь публикаций", queue_body)

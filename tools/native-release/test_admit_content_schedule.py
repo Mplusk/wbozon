@@ -4,11 +4,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import admit_content_schedule as admission
+from test_admit_content_accounts import schedule_controller
 
 
 class ControllerAdmissionTests(unittest.TestCase):
     def test_only_uninstalled_successor_is_replaced_and_retry_is_idempotent(self):
-        installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        installed = schedule_controller()
         line = b'    # Distinct source length invalidates timestamp bytecode caches.\n' + ("    '" + admission.APPROVED + "',\n").encode('ascii')
         old_line = ("    '" + admission.REPLACED + "',\n").encode('ascii')
         self.assertEqual(installed.count(line), 1)
@@ -42,7 +43,7 @@ class ControllerAdmissionTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('reviewed_controller_guard', guard_path)
         guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(guard)
-        after = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        after = schedule_controller()
         line = b'    # Distinct source length invalidates timestamp bytecode caches.\n' + ("    '" + admission.APPROVED + "',\n").encode('ascii')
         old_line = ("    '" + admission.REPLACED + "',\n").encode('ascii')
         before = after.replace(line, old_line, 1)

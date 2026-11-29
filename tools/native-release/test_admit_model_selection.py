@@ -1,13 +1,13 @@
 import unittest
-from pathlib import Path
 
 import admit_model_selection as admission
 import admit_content_schedule as schedule_admission
+from test_admit_content_accounts import schedule_controller
 
 
 class ControllerAdmissionTests(unittest.TestCase):
     def test_exact_release_source_and_recovery(self):
-        installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        installed = schedule_controller()
         schedule_line = b'    # Distinct source length invalidates timestamp bytecode caches.\n' + ("    '" + schedule_admission.APPROVED + "',\n").encode('ascii')
         replaced_line = ("    '" + schedule_admission.REPLACED + "',\n").encode('ascii')
         self.assertEqual(installed.count(schedule_line), 1)

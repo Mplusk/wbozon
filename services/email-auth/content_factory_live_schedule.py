@@ -241,8 +241,10 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
     guard = one('Проверить дату в очереди', 'n8n-nodes-base.dataTable')
     params = guard.get('parameters', {})
     day = "DateTime.fromISO($('План публикации').first().json.scheduled_at, {setZone: true}).setZone('Europe/Moscow').startOf('day')"
+    accounts_graph = any(n.get('name') == 'Взять профиль на проверку' for n in nodes)
+    destination = "={{ $('План публикации').first().json.instagram_account_id }}" if accounts_graph else '17841424373107722'
     filters = [
-        {'keyName': 'instagram_account_id', 'condition': 'eq', 'keyValue': '17841424373107722'},
+        {'keyName': 'instagram_account_id', 'condition': 'eq', 'keyValue': destination},
         {'keyName': 'scheduled_at', 'condition': 'gte', 'keyValue': '={{ ' + day + '.toUTC().toISO() }}'},
         {'keyName': 'scheduled_at', 'condition': 'lt', 'keyValue': '={{ ' + day + '.plus({days: 1}).toUTC().toISO() }}'},
     ]
@@ -262,6 +264,11 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
     check_if('Занятая дата по расписанию?', "={{ $('Получить задачу по расписанию').isExecuted }}")
     skip = one('Отметить занятую дату', 'n8n-nodes-base.httpRequest').get('parameters', {})
     body = "={{ JSON.stringify({local_date:$('Получить задачу по расписанию').first().json.local_date,revision:$('Получить задачу по расписанию').first().json.revision}) }}"
+    if accounts_graph:
+        body = body.replace('}) }}', ",instagram_account_id:$('Получить задачу по расписанию').first().json.instagram_account_id}) }}")
+        for name in ('Подтвердить запуск по расписанию', 'Отметить успешную постановку в очередь'):
+            if one(name, 'n8n-nodes-base.httpRequest')['parameters'].get('jsonBody') != body:
+                raise ValueError('Unexpected schedule destination')
     if (skip.get('authentication') != 'genericCredentialType' or skip.get('genericAuthType') != 'httpTemplatedCustomAuth'
             or skip.get('sendBody') is not True or skip.get('contentType') != 'json'
             or skip.get('specifyBody') != 'json' or skip.get('jsonBody') != body
@@ -402,7 +409,7 @@ def initialize_from_published_workflow(vault, workflow):
     return compare_and_save(vault, 0, settings['generation_time'], settings['publication_time'])
 
 
-def claim_due(vault, account_id, now):
+def claim_due(vault, account_id, now, *, registry=False, account_aware=False):
     """Claim one target publication day and return its immutable settings.
 
     An already claimed day is never repeated after a timeout or restart. An
@@ -415,16 +422,25 @@ def claim_due(vault, account_id, now):
     local = now.astimezone(ZoneInfo('Europe/Moscow'))
     with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
         db.execute('BEGIN IMMEDIATE')
+        if registry:
+            import content_factory_accounts as accounts
+            account_id = accounts.selected_account_id(vault, db=db)
+            if not account_aware and account_id != accounts.LEGACY_ACCOUNT_ID:
+                raise ValueError('Workflow cannot route to the selected account')
         db.execute('CREATE TABLE IF NOT EXISTS content_factory_schedule_claims '
                    '(account_id TEXT NOT NULL, local_date TEXT NOT NULL, '
                    'revision INTEGER NOT NULL, scheduled_at TEXT NOT NULL, '
                    'media_type TEXT NOT NULL, claimed_at TEXT NOT NULL, '
                    'state TEXT NOT NULL, state_changed_at TEXT NOT NULL, '
                    'PRIMARY KEY (account_id, local_date))')
-        pending = db.execute('SELECT local_date,revision,scheduled_at,media_type,claimed_at '
-                             'FROM content_factory_schedule_claims '
-                             "WHERE account_id=? AND state='claimed' ORDER BY local_date LIMIT 1", (account_id,)).fetchone()
+        condition, bindings = ("state='claimed'", ()) if registry else ("state='claimed' AND account_id=?", (account_id,))
+        pending = db.execute('SELECT local_date,revision,scheduled_at,media_type,claimed_at,account_id '
+                             'FROM content_factory_schedule_claims WHERE ' + condition +
+                             ' ORDER BY local_date,claimed_at LIMIT 1', bindings).fetchone()
         if pending:
+            account_id = pending[5]
+            if registry and not account_aware and account_id != accounts.LEGACY_ACCOUNT_ID:
+                raise ValueError('Workflow cannot resume the reserved account')
             claimed_at = datetime.fromisoformat(pending[4])
             if now >= datetime.fromisoformat(pending[2]):
                 db.execute("UPDATE content_factory_schedule_claims SET state='missed',state_changed_at=? "
@@ -435,7 +451,8 @@ def claim_due(vault, account_id, now):
             if timedelta(0) <= now.astimezone(timezone.utc) - claimed_at < timedelta(hours=24):
                 db.commit()
                 return {'claimed': True, 'local_date': pending[0], 'revision': pending[1],
-                        'scheduled_at': pending[2], 'media_type': pending[3], 'resumed': True}
+                        'scheduled_at': pending[2], 'media_type': pending[3], 'resumed': True,
+                        'instagram_account_id': account_id}
             raise ValueError('Unresolved schedule claim')
         row = db.execute('SELECT blob FROM vault WHERE provider=?', (SLOT,)).fetchone()
         if not row:
@@ -451,6 +468,9 @@ def claim_due(vault, account_id, now):
             db.commit()
             return {'claimed': False}
         target_date = generation.date() + timedelta(days=1 if (gh, gm) >= (ph, pm) else 0)
+        if registry and db.execute('SELECT 1 FROM content_factory_schedule_claims WHERE local_date=? LIMIT 1',
+                                   (target_date.isoformat(),)).fetchone():
+            return {'claimed': False}
         target = datetime.combine(target_date, time(ph, pm), local.tzinfo)
         target_iso = target.isoformat()
         media_type = 'reel' if target_date.isoweekday() == 1 else 'image'
@@ -465,7 +485,8 @@ def claim_due(vault, account_id, now):
         if not inserted or state == 'missed':
             return {'claimed': False}
         return {'claimed': True, 'local_date': target_date.isoformat(), 'revision': config['revision'],
-                'scheduled_at': target_iso, 'media_type': media_type, 'resumed': False}
+                'scheduled_at': target_iso, 'media_type': media_type, 'resumed': False,
+                'instagram_account_id': account_id}
 
 
 def begin_claim(vault, account_id, local_date, revision, now):

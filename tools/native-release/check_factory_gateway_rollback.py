@@ -35,10 +35,30 @@ def check_model_rollback(python, previous, candidate, env):
         "assert ai.selected_models(v)['models'] == {'text':text,'image':image,'video':None}")
 
 
+def check_accounts_rollback(python, previous, candidate, env):
+    setup = ("import os, portal, content_factory_live_schedule as schedule; "
+             "v=portal.Vault(os.environ['VAULT_PATH'], portal.secret_file('VAULT_KEY_FILE',True)); "
+             "ig='17841400000001001'\n")
+    run(python, previous, env, setup + "schedule.compare_and_save(v, 0, '10:00', '12:00')")
+    run(python, candidate, env, setup +
+        "import content_factory_accounts as accounts\n"
+        "before=accounts.public_state(v); assert before['selected_account_id']==accounts.LEGACY_ACCOUNT_ID\n"
+        "accounts.add(v, ig, before['revision']); nonce=accounts.challenge(v)['nonce']\n"
+        "assert accounts.complete(v, ig, nonce, 'verified', 'offline_fixture')['updated']\n"
+        "accounts.select(v, ig, accounts.public_state(v)['revision'])")
+    run(python, previous, env, setup + "schedule.compare_and_save(v, 1, '10:05', '12:30')")
+    run(python, candidate, env, setup +
+        "import content_factory_accounts as accounts\n"
+        "assert accounts.selected_account_id(v)==ig\n"
+        "assert schedule.read(v)['generation_time']=='10:05'\n"
+        "assert accounts.challenge(v)=={'pending':False}")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--previous', required=True, type=Path)
     parser.add_argument('--model-predecessor', type=Path)
+    parser.add_argument('--accounts-predecessor', type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--python', required=True)
     args=parser.parse_args()
@@ -68,6 +88,9 @@ def main():
         if args.model_predecessor:
             check_model_rollback(args.python, args.model_predecessor, args.candidate, env)
             print('PASS: Gemini and OpenAI selections survive a portal rollback and restart')
+        if args.accounts_predecessor:
+            check_accounts_rollback(args.python, args.accounts_predecessor, args.candidate, env)
+            print('PASS: Instagram destination survives schedule-service rollback and restart')
     print('PASS: gateway unknown state survives previous-service rollback and restart')
 
 

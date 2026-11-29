@@ -1,0 +1,43 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import admit_content_accounts as admission
+
+
+def schedule_controller():
+    """Reconstruct the exact pinned predecessor for the earlier admission tests."""
+    installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+    line = ("    '" + admission.APPROVED + "',\n").encode('ascii')
+    if installed.count(line) != 1:
+        raise AssertionError('Missing reviewed account inventory')
+    predecessor = installed.replace(line, b'', 1)
+    if admission.digest(predecessor) != admission.CONTROLLER_SHA:
+        raise AssertionError('Unexpected schedule controller')
+    return predecessor
+
+
+class AccountsAdmissionTests(unittest.TestCase):
+    def test_only_one_reviewed_inventory_is_added(self):
+        previous = schedule_controller()
+        expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertNotEqual(len(previous), len(expected))
+        self.assertEqual(admission.candidate(previous), expected)
+        self.assertEqual(admission.candidate(expected), expected)
+        for unexpected in (expected + b'\n', previous + b'# changed\n', b''):
+            with self.assertRaises(ValueError):
+                admission.candidate(unexpected)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'native Linux release controller')
+    def test_rollback_and_unrelated_inventories(self):
+        import cd
+        for before, after in ((admission.PREVIOUS, admission.APPROVED),
+                              (admission.APPROVED, admission.PREVIOUS),
+                              (admission.APPROVED, admission.APPROVED)):
+            with patch.object(cd, 'market_inventory', side_effect=[before, after]):
+                self.assertEqual(cd.market_transition('old', 'new'), 'preserve_blocked_finance')
+        for unrelated in ('1' * 64, cd.MARKET_REPORT_SUCCESSORS[-3]):
+            with patch.object(cd, 'market_inventory', side_effect=[admission.APPROVED, unrelated]):
+                with self.assertRaises(cd.ReleaseError):
+                    cd.market_transition('old', 'new')

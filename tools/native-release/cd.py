@@ -83,6 +83,7 @@ MARKET_REPORT_SUCCESSORS = (
     '0d1ba6a8e1ccb8f3e454b05a633d1205a5527db56b068d7c30acb089eb75873a',
     # Distinct source length invalidates timestamp bytecode caches.
     'a91dd64059240bef401aacf743404eb98089525406705ec692feb1b167d7a2b9',
+    '977e8bf6228e36ea3366a813972f25c4f755b1eb68695569f5a1fd2aaa81ea36',
 )
 
 
