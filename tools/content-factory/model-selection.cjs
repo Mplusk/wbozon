@@ -69,8 +69,8 @@ function imageProviderOperations(workflow, text, image) {
   return [
     {type:'addNode',node:selector}, {type:'addNode',node:edit},
     {type:'setNodeSettings',nodeName:openai,settings:{onError:'continueErrorOutput'}},
-    {type:'setNodeParameter',nodeName:convert,path:'dataPropertyName',value:'data'},
-    {type:'setNodeParameter',nodeName:image.name,path:'options',value:{...image.parameters.options,binaryPropertyOutput:'data'}},
+    {type:'setNodeParameter',nodeName:convert,path:'/dataPropertyName',value:'data'},
+    {type:'setNodeParameter',nodeName:image.name,path:'/options',value:{...image.parameters.options,binaryPropertyOutput:'data'}},
     {type:'removeConnection',source:photo,target:image.name}, {type:'addConnection',source:photo,target:route},
     {type:'addConnection',source:route,target:openai}, {type:'addConnection',source:route,sourceIndex:1,target:image.name},
     {type:'addConnection',source:openai,target:convert}, {type:'addConnection',source:openai,sourceIndex:1,target:reject},
@@ -120,12 +120,12 @@ function makeOperations(workflow) {
   }
   ops.push({type:'addConnection',source:sourceName,target:guardName},{type:'addConnection',source:guardName,target:'Товар'});
   for (const [node,kind] of [[text,'text'],[image,'image']]) {
-    ops.push({type:'setNodeParameter',nodeName:node.name,path:'modelId',value:{__rl:true,mode:'id',value:modelExpression(kind)}});
+    ops.push({type:'setNodeParameter',nodeName:node.name,path:'/modelId',value:{__rl:true,mode:'id',value:modelExpression(kind)}});
   }
-  ops.push({type:'setNodeParameter',nodeName:video.name,path:'jsonBody',
+  ops.push({type:'setNodeParameter',nodeName:video.name,path:'/jsonBody',
     value:body.replace(oldVideo,()=>"model: $('"+guardName+"').first().json.models.video")});
   const file = existing('Временная ссылка на видео');
-  ops.push({type:'setNodeParameter',nodeName:file.name,path:'assignments.assignments',value:videoFileAssignments(file)});
+  ops.push({type:'setNodeParameter',nodeName:file.name,path:'/assignments/assignments',value:videoFileAssignments(file)});
   ops.push(...imageProviderOperations(workflow,text,image));
   const additions = {'cf-group-1':[sourceName,guardName], 'cf-group-2':['Изображение через OpenAI?', 'OpenAI — изображение']};
   const groups = workflow.nodeGroups.map(group => additions[group.id] ?

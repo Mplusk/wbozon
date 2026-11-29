@@ -39,10 +39,11 @@ test('Google URI variants yield only a file ID while preserving the video reques
   assert.deepEqual(ops.filter(op => op.type === 'addConnection' && op.source === selector.name).map(op=>[op.sourceIndex || 0,op.target]),
     [[0,edit.name],[1,'Gemini — изображение']]);
   assert.equal(ops.find(op => op.nodeName === 'Привести изображение к JPEG').value,'data');
-  assert.equal(ops.find(op => op.nodeName === 'Gemini — изображение' && op.path === 'options').value.binaryPropertyOutput,'data');
+  assert.equal(ops.find(op => op.nodeName === 'Gemini — изображение' && op.path === '/options').value.binaryPropertyOutput,'data');
+  assert.ok(ops.filter(op=>op.type === 'setNodeParameter').every(op=>op.path.startsWith('/')));
   assert.deepEqual(ops.filter(op => op.source === edit.name).map(op=>op.target),['Привести изображение к JPEG','Изображение отклонено']);
   const assignment = ops.find(op => op.nodeName === 'Временная ссылка на видео');
-  assert.equal(assignment.path, 'assignments.assignments');
+  assert.equal(assignment.path, '/assignments/assignments');
   assert.deepEqual(assignment.value[1], poll);
   const evaluate = (expr, context) => Function(...Object.keys(context), 'return (' + expr.slice(3,-2) + ')')(...Object.values(context));
   const getId = response => evaluate(assignment.value[0].value, {$json:response});
