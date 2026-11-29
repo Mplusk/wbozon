@@ -103,6 +103,16 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertIn('совместимость с конвейером и стоимость не проверены', page)
         self.assertIn('Обновление списка не меняет выбранные модели', page)
 
+    def test_openai_image_selection_is_reported_as_applied_only_with_its_published_branch(self):
+        config = {'status':'partial', 'reads_selected_models':True}
+        data = {'workflow':{'config':config}, 'ai_settings':{'text_model':'gpt-6.2-sol',
+                'image_model':'gpt-image-2.6-sunburst','video_model':''}}
+        self.assertIn('пока не подтверждено', content_factory_ui.render(data, csrf='token'))
+        config['reads_openai_image'] = True
+        page = content_factory_ui.render(data, csrf='token')
+        self.assertIn('<li>Изображения: gpt-image-2.6-sunburst</li>', page)
+        self.assertIn('Каждый новый запуск генерации', page)
+
     def test_catalog_suggestions_avoid_unrelated_modalities(self):
         catalog = {
             'openai': {'status':'ready', 'updated_at':0,
@@ -115,7 +125,7 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertNotIn('<option value="gpt-audio-test"></option>', page)
         self.assertNotIn('<option value="text-embedding-3-small"></option>', page)
         self.assertNotIn('<option value="models/gemini-text"></option>', page)
-        self.assertNotIn('<option value="gpt-image-test"></option>', page)
+        self.assertEqual(page.count('<option value="gpt-image-test"></option>'), 1)
         self.assertNotIn('<option value="sora-test"></option>', page)
         self.assertIn('<option value="models/gemini-image"></option>', page)
         self.assertNotIn('<option value="models/veo-test"></option>', page)

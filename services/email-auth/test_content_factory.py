@@ -48,6 +48,20 @@ class SnapshotTests(unittest.TestCase):
         flow['connections'] = {src:{'main':[[{'node':dst, 'type':'main', 'index':0}]]}
                                for src,dst in [(reader,guard),(guard,'Товар')]}
         self.assertTrue(cf._published_config(flow)['reads_selected_models'])
+        self.assertFalse(cf._published_config(flow)['reads_openai_image'])
+        selection = "={{ $('Проверить выбор моделей').first().json.models.image }}"
+        flow['nodes'] += [
+            {**node('Изображение через OpenAI?', 'n8n-nodes-base.if', {}), 'id':'cf-i-provider-switch'},
+            {**node('OpenAI — изображение', '@n8n/n8n-nodes-langchain.openAi',
+                    {'resource':'image','operation':'edit','modelId':{'value':selection}}), 'id':'cf-i-openai-edit'}]
+        for src, targets in [('Получить фото товара',['Изображение через OpenAI?']),
+                             ('Изображение через OpenAI?', ['OpenAI — изображение','Gemini — изображение']),
+                             ('OpenAI — изображение',['Привести изображение к JPEG','Изображение отклонено']),
+                             ('Gemini — изображение',['Привести изображение к JPEG','Изображение отклонено'])]:
+            flow['connections'][src] = {'main':[[{'node':dst,'type':'main','index':0}] for dst in targets]}
+        self.assertTrue(cf._published_config(flow)['reads_openai_image'])
+        flow['connections']['Изображение через OpenAI?']['main'].reverse()
+        self.assertFalse(cf._published_config(flow)['reads_openai_image'])
         flow['connections'].pop(reader)
         self.assertFalse(cf._published_config(flow)['reads_selected_models'])
 

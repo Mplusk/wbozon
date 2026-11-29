@@ -92,6 +92,8 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
     result += _card("Социальные сети", accounts_body)
     settings = data.get("ai_settings") if isinstance(data.get("ai_settings"), dict) else {}
     uses_selection = config.get('reads_selected_models') is True
+    if isinstance(settings.get('image_model'), str) and settings['image_model'].startswith('gpt-image-'):
+        uses_selection = config.get('reads_openai_image') is True
     labels = {'text':'текст', 'image':'изображения', 'video':'видео'}
     incompatible = [label for field, label in labels.items()
                     if settings.get(field + '_model') and not supported_model(field, settings[field + '_model'])]
@@ -123,11 +125,13 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
             value = settings.get(field) if isinstance(settings.get(field), str) else ''
             required = ' required' if field != 'video_model' else ''
             active_value = configured_models.get(current)
-            ids = []
-            provider_catalog = catalog.get('openai' if current == 'text' else 'gemini')
-            if isinstance(provider_catalog, dict) and isinstance(provider_catalog.get('ids'), list):
-                ids = provider_catalog['ids']
-            candidates = [item for item in [active_value, *ids] if supported_model(current, item)][:1000]
+            candidates = [active_value] if supported_model(current, active_value) else []
+            providers = {'text':('openai',), 'image':('openai', 'gemini'), 'video':('gemini',)}
+            for provider in providers[current]:
+                provider_catalog = catalog.get(provider)
+                if isinstance(provider_catalog, dict) and isinstance(provider_catalog.get('ids'), list):
+                    candidates.extend([item for item in provider_catalog['ids'] if supported_model(current, item)
+                                       and (current != 'image' or item.startswith('gpt-image-') == (provider == 'openai'))][:1000])
             options = ''.join('<option value="' + h(item) + '"></option>' for item in dict.fromkeys(candidates))
             models_body += ('<label for="ai-' + field + '">' + label + '</label>'
                             '<input type="text" id="ai-' + field + '" name="' + field +

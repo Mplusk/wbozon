@@ -39,7 +39,9 @@ def supported_model(field, value):
         return bool(re.fullmatch(r'(?:gpt-[a-z0-9]|o[1-9])[a-z0-9._-]*', value)) and not any(
             word in value for word in ('image', 'audio', 'realtime', 'transcribe', 'tts', 'embedding', 'moderation'))
     if field == 'image':
-        return bool(re.fullmatch(r'models/(?:gemini-[a-z0-9._-]*image[a-z0-9._-]*|nano-banana[a-z0-9._-]*)', value))
+        return bool(re.fullmatch(
+            r'gpt-image-[a-z0-9][a-z0-9._-]*|models/(?:gemini-[a-z0-9._-]*image[a-z0-9._-]*|nano-banana[a-z0-9._-]*)',
+            value))
     if field == 'video':
         return bool(re.fullmatch(r'(?:models/)?gemini-omni-[a-z0-9][a-z0-9._-]*', value))
     return False

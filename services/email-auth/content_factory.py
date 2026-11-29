@@ -121,9 +121,11 @@ def _published_config(workflow):
     reader_node = node('Модели из кабинета', 'n8n-nodes-base.httpRequest')
     reader = reader_node.get('parameters', {})
     validator = node('Проверить выбор моделей', 'n8n-nodes-base.code')
-    def routes_to(source, target):
+    def routes_to(source, target, output=0):
         edge = {'node':target, 'type':'main', 'index':0}
-        return isinstance(connections, dict) and connections.get(source) == {'main':[[edge]]}
+        branch = connections.get(source) if isinstance(connections, dict) else None
+        outputs = branch.get('main') if isinstance(branch, dict) else None
+        return isinstance(outputs, list) and output < len(outputs) and outputs[output] == [edge]
     reads_selection = (reader_node.get('id') == 'cf-model-read-v1' and validator.get('id') == 'cf-model-guard-v1'
                        and isinstance(reader, dict) and reader.get('url') == 'https://3dprinta.shop/api/content-factory/selected-models'
                        and reader.get('method', 'GET') == 'GET'
@@ -162,6 +164,20 @@ def _published_config(workflow):
     body = video.get('jsonBody') if isinstance(video,dict) else None
     config['reads_selected_models'] = bool(reads_selection and isinstance(body,str) and body.startswith('=') and
                                           'Проверить выбор моделей' in body and '.first().json.models.video' in body)
+    switch = node('Изображение через OpenAI?', 'n8n-nodes-base.if')
+    openai_image = node('OpenAI — изображение', '@n8n/n8n-nodes-langchain.openAi')
+    params = openai_image.get('parameters', {})
+    expression = "={{ $('Проверить выбор моделей').first().json.models.image }}"
+    config['reads_openai_image'] = bool(
+        config['reads_selected_models'] and switch.get('id') == 'cf-i-provider-switch'
+        and openai_image.get('id') == 'cf-i-openai-edit' and isinstance(params, dict)
+        and params.get('resource') == 'image' and params.get('operation') == 'edit'
+        and isinstance(params.get('modelId'), dict) and params['modelId'].get('value') == expression
+        and routes_to('Получить фото товара', 'Изображение через OpenAI?')
+        and routes_to('Изображение через OpenAI?', 'OpenAI — изображение', 0)
+        and routes_to('Изображение через OpenAI?', 'Gemini — изображение', 1)
+        and routes_to('OpenAI — изображение', 'Привести изображение к JPEG')
+        and routes_to('Gemini — изображение', 'Привести изображение к JPEG'))
     return config
 
 

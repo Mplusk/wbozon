@@ -1672,7 +1672,7 @@ class Portal:
                 else: raise ValueError()
             except content_factory_ai.UnsupportedSelection as error:
                 messages = {'text':'Для текста выберите текстовую модель OpenAI.',
-                            'image':'Для изображений выберите модель Gemini для редактирования изображений.',
+                            'image':'Для изображений выберите модель GPT Image или Gemini с поддержкой редактирования.',
                             'video':'Для видео выберите Gemini Omni или оставьте поле пустым.'}
                 return reply(messages[error.field], '400 Bad Request')
             except (ValueError,TypeError,UnicodeError):

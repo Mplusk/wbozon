@@ -14,7 +14,7 @@ function resolveSelection(input) {
   const models = {...input.models};
   const formats = {
     text: /^(?:gpt-[a-z0-9]|o[1-9])[a-z0-9._-]*$/,
-    image: /^models\/(?:gemini-[a-z0-9._-]*image[a-z0-9._-]*|nano-banana[a-z0-9._-]*)$/,
+    image: /^(?:gpt-image-[a-z0-9][a-z0-9._-]*|models\/(?:gemini-[a-z0-9._-]*image[a-z0-9._-]*|nano-banana[a-z0-9._-]*))$/,
     video: /^gemini-omni-[a-z0-9][a-z0-9._-]*$/,
   };
   const defaults = {text: 'gpt-5.4-mini', image: 'models/gemini-3.1-flash-image', video: 'gemini-omni-1.2-flash'};
@@ -44,6 +44,51 @@ function readerNodes() {
 
 function modelExpression(kind) {
   return "={{ $('" + guardName + "').first().json.models." + kind + " }}";
+}
+
+function imageProviderOperations(workflow, text, image) {
+  const photo = 'Получить фото товара';
+  const convert = 'Привести изображение к JPEG';
+  const reject = 'Изображение отклонено';
+  const route = 'Изображение через OpenAI?';
+  const openai = 'OpenAI — изображение';
+  const next = name => (workflow.connections[name]?.main || []).map(branch => branch.map(link => link.node).join(',')).join('|');
+  const converter = workflow.nodes.find(node => node.name === convert);
+  if (next(photo) !== image.name || next(image.name) !== convert + '|' + reject ||
+      image.parameters.options?.binaryPropertyOutput !== 'edited' || converter?.parameters.dataPropertyName !== 'edited' ||
+      !text.credentials?.openAiApi || !image.parameters.prompt) throw new Error('Image workflow changed');
+  const selector = {id:'cf-i-provider-switch', name:route, type:'n8n-nodes-base.if', typeVersion:2.2,
+    position:[2896,-320], parameters:{conditions:{options:{caseSensitive:true,leftValue:'',typeValidation:'strict',version:2},
+      conditions:[{leftValue:modelExpression('image'),rightValue:'gpt-image-',operator:{type:'string',operation:'startsWith'}}],
+      combinator:'and'},options:{}}};
+  const edit = {id:'cf-i-openai-edit', name:openai, type:text.type, typeVersion:text.typeVersion,
+    credentials:{openAiApi:text.credentials.openAiApi}, position:[3120,-432],
+    parameters:{resource:'image',operation:'edit',modelId:{__rl:true,mode:'id',value:modelExpression('image')},
+      images:{values:[{binaryPropertyName:'data'}]},prompt:image.parameters.prompt,
+      size:'1024x1536',n:1,responseFormat:'b64_json',options:{}}};
+  return [
+    {type:'addNode',node:selector}, {type:'addNode',node:edit},
+    {type:'setNodeSettings',nodeName:openai,settings:{onError:'continueErrorOutput'}},
+    {type:'setNodeParameter',nodeName:convert,path:'dataPropertyName',value:'data'},
+    {type:'setNodeParameter',nodeName:image.name,path:'options',value:{...image.parameters.options,binaryPropertyOutput:'data'}},
+    {type:'removeConnection',source:photo,target:image.name}, {type:'addConnection',source:photo,target:route},
+    {type:'addConnection',source:route,target:openai}, {type:'addConnection',source:route,sourceIndex:1,target:image.name},
+    {type:'addConnection',source:openai,target:convert}, {type:'addConnection',source:openai,sourceIndex:1,target:reject},
+  ];
+}
+
+function videoFileAssignments(node) {
+  const assignments = node.parameters.assignments?.assignments;
+  if (!Array.isArray(assignments)) throw new Error('Missing generated video file assignments');
+  const ids = assignments.filter(field => field.name === 'video_file_id');
+  // Keep the existing extraction of the result part. Accept the Files API's
+  // resource name as well as its own HTTPS URL, and return only the file ID.
+  const oldPrefix = '^https:\\/\\/generativelanguage\\.googleapis\\.com\\/v1beta\\/files\\/';
+  const newPrefix = '^(?:https:\\/\\/generativelanguage\\.googleapis\\.com\\/v1beta\\/)?files\\/';
+  if (ids.length !== 1 || typeof ids[0].value !== 'string' || ids[0].value.split(oldPrefix).length !== 2) {
+    throw new Error('Generated video ID expression changed');
+  }
+  return assignments.map(field => field === ids[0] ? {...field, value:field.value.replace(oldPrefix, newPrefix)} : field);
 }
 
 function makeOperations(workflow) {
@@ -79,6 +124,13 @@ function makeOperations(workflow) {
   }
   ops.push({type:'setNodeParameter',nodeName:video.name,path:'jsonBody',
     value:body.replace(oldVideo,()=>"model: $('"+guardName+"').first().json.models.video")});
+  const file = existing('Временная ссылка на видео');
+  ops.push({type:'setNodeParameter',nodeName:file.name,path:'assignments.assignments',value:videoFileAssignments(file)});
+  ops.push(...imageProviderOperations(workflow,text,image));
+  const additions = {'cf-group-1':[sourceName,guardName], 'cf-group-2':['Изображение через OpenAI?', 'OpenAI — изображение']};
+  const groups = workflow.nodeGroups.map(group => additions[group.id] ?
+    {...group,nodeNames:[...group.nodeNames,...additions[group.id]]} : group);
+  ops.push({type:'setNodeGroups',nodeGroups:groups});
   return ops;
 }
 

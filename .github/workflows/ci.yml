@@ -31,6 +31,8 @@ jobs:
           done
       - name: Run offline tests
         run: python3 -m unittest -v
+      - name: Check content factory model routing and video files
+        run: node --test tools/content-factory/model-selection.test.cjs
 
   email-auth:
     name: Email auth tests and isolated smoke
@@ -415,6 +417,9 @@ jobs:
           factory_catalog="$RUNNER_TEMP/marketplace-model-catalog/service"
           mkdir -p "$factory_catalog"
           git -c core.autocrlf=false archive 08728cc4112170217b6720259fb6fe3835093116:services/email-auth | tar -x -C "$factory_catalog"
+          factory_selection="$RUNNER_TEMP/marketplace-model-selection/service"
+          mkdir -p "$factory_selection"
+          git -c core.autocrlf=false archive 2b7735a77adf7a6b7c199b09c465156062ffe41e:services/email-auth | tar -x -C "$factory_selection"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -454,9 +459,10 @@ jobs:
             --successor d7e98448687ba10865f5d73ed9821e401a1d8fa6 "$content_factory_latest" \
             --successor 24b35fb10ced2b9b9d68462894dccd662628c749 "$content_factory_current" \
             --successor 08728cc4112170217b6720259fb6fe3835093116 "$factory_catalog" \
+            --successor 2b7735a77adf7a6b7c199b09c465156062ffe41e "$factory_selection" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
-            --previous "$content_factory_deployed" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
+            --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$active" "$scoped"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$scoped" "$packaged" --catalog
           sudo python3 -B -u -I tools/native-release/host_acceptance.py --market-reports --interrupted-finance \
@@ -573,7 +579,9 @@ jobs:
           check_pair "$content_factory_latest" "$content_factory_current"
           factory_catalog="$RUNNER_TEMP/marketplace-model-catalog/service"
           check_pair "$content_factory_current" "$factory_catalog"
-          check_pair "$factory_catalog" "$packaged"
+          factory_selection="$RUNNER_TEMP/marketplace-model-selection/service"
+          check_pair "$factory_catalog" "$factory_selection"
+          check_pair "$factory_selection" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

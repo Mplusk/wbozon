@@ -16,9 +16,29 @@ def run(python, service, env, body):
                    check=True, timeout=30)
 
 
+def check_model_rollback(python, previous, candidate, env):
+    # Use the real vault in both service generations. A site rollback must
+    # preserve a newly supported ID even when the previous reader rejects it.
+    setup = ("import content_factory_ai as ai, os, portal; "
+             "v=portal.Vault(os.environ['VAULT_PATH'], portal.secret_file('VAULT_KEY_FILE',True)); "
+             "text='gpt-6.2-sol'; gemini='models/gemini-3.1-flash-image'; "
+             "image='gpt-image-2.6-sunburst'\n")
+    run(python, previous, env, setup + "ai.save_models(v, text, gemini, '')")
+    run(python, candidate, env, setup +
+        "assert ai.selected_models(v)['models'] == {'text':text,'image':gemini,'video':None}\n"
+        "ai.save_models(v, text, image, '')")
+    run(python, previous, env, setup +
+        "assert ai.snapshot(v)['ai_settings']['image_model'] == image\n"
+        "try:\n    ai.selected_models(v)\nexcept ValueError:\n    pass\n"
+        "else:\n    raise AssertionError('Earlier reader unexpectedly supports OpenAI image selection')")
+    run(python, candidate, env, setup +
+        "assert ai.selected_models(v)['models'] == {'text':text,'image':image,'video':None}")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--previous', required=True, type=Path)
+    parser.add_argument('--model-predecessor', type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--python', required=True)
     args=parser.parse_args()
@@ -45,6 +65,9 @@ def main():
             "import portal,sqlite3; p=portal.create_portal(); f=p.budget_gateway.fence; "
             "assert not f.is_ready(); db=sqlite3.connect(f.path); "
             "assert db.execute(\"SELECT count(*) FROM fence_proposal WHERE state='unknown'\").fetchone()[0]==1; db.close()")
+        if args.model_predecessor:
+            check_model_rollback(args.python, args.model_predecessor, args.candidate, env)
+            print('PASS: Gemini and OpenAI selections survive a portal rollback and restart')
     print('PASS: gateway unknown state survives previous-service rollback and restart')
 
 

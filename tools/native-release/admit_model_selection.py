@@ -7,12 +7,12 @@ import stat
 import sys
 import types
 
-BASE = '08728cc4112170217b6720259fb6fe3835093116'
-PREVIOUS = '936b9dbf08faf800f787d35217b67368c16a0fd74ac0eefb3268752c6d3954fe'
-APPROVED = 'bf80c887e1f3a6a6df1e41a2dcd8d9170c8f658f28c5d1a4157abf3be61a2988'
-CONTROLLER_SHA = 'eb64ea300f030dad4f1daefb4fe88c4ef51bb14eef19914926ee2153d728c18b'
+BASE = '2b7735a77adf7a6b7c199b09c465156062ffe41e'
+PREVIOUS = 'bf80c887e1f3a6a6df1e41a2dcd8d9170c8f658f28c5d1a4157abf3be61a2988'
+APPROVED = '0d1ba6a8e1ccb8f3e454b05a633d1205a5527db56b068d7c30acb089eb75873a'
+CONTROLLER_SHA = '4a65f4f5fdbbc588ae2d6f99b3039990b11a9b7c9b89d7549f802ed3a8fa931b'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-model-selection-v1')
+STAGE = Path('/var/lib/3dprinta-model-selection-v2')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',

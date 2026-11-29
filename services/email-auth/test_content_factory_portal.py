@@ -455,9 +455,14 @@ class ContentFactoryPortalTests(test_portal.Tests):
             self.assertEqual(loaded['models'], {'text':'o4-mini','image':'models/gemini-image','video':'gemini-omni-1.2-flash'})
             self.assertNotEqual(loaded['revision'], json.loads(initial['body'])['revision'])
             self.assertEqual(result['body'], self.request(SELECTION_PATH, cookie=False, headers=headers)['body'])
-            for field, bad in [('text_model','models/gemini-text'), ('image_model','gpt-image-1'), ('video_model','sora-2')]:
+            for field, bad in [('text_model','models/gemini-text'), ('image_model','gpt-6.2-sol'), ('video_model','sora-2')]:
                 self.assertTrue(self.request('/settings/content-factory/models', 'POST', {**data,field:bad})['status'].startswith('400'))
             self.assertEqual(result['body'], self.request(SELECTION_PATH, cookie=False, headers=headers)['body'])
+            openai = {**data, 'text_model':'gpt-6.2-sol','image_model':'gpt-image-2.6-sunburst','video_model':''}
+            self.assertTrue(self.request('/settings/content-factory/models', 'POST', openai)['status'].startswith('303'))
+            returned = json.loads(self.request(SELECTION_PATH, cookie=False, headers=headers)['body'])
+            self.assertEqual(returned['models'], {'text':'gpt-6.2-sol','image':'gpt-image-2.6-sunburst','video':None})
+            self.assertNotEqual(returned['revision'], loaded['revision'])
             self.vault.save('content_factory_ai_models', {**data, 'text_model':'models/gemini-text'})
             invalid = self.request(SELECTION_PATH, headers=headers)
             self.assertTrue(invalid['status'].startswith('422'))
