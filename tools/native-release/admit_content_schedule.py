@@ -58,7 +58,8 @@ def candidate(current):
     old_line = ("    '" + REPLACED + "',\n").encode('ascii')
     new_line = ("    '" + APPROVED + "',\n").encode('ascii')
     anchor = previous_line + old_line + b')\n'
-    successor = previous_line + new_line + b')\n'
+    comment = b'    # Distinct source length invalidates timestamp bytecode caches.\n'
+    successor = previous_line + comment + new_line + b')\n'
     if current.count(successor) == 1:
         base = current.replace(successor, anchor, 1)
     else:
