@@ -9,10 +9,11 @@ import types
 
 BASE = 'c637f383db59de3339dd60ce48b79f314f184844'
 PREVIOUS = 'a91dd64059240bef401aacf743404eb98089525406705ec692feb1b167d7a2b9'
-APPROVED = '977e8bf6228e36ea3366a813972f25c4f755b1eb68695569f5a1fd2aaa81ea36'
-CONTROLLER_SHA = 'f41d753b3053990e707ad4ab51fa3446f9ca8804aa66f2c71cde65713e112959'
+REPLACED = '977e8bf6228e36ea3366a813972f25c4f755b1eb68695569f5a1fd2aaa81ea36'
+APPROVED = '3f956e0e1d67f3db3c2464d353e892b6b6dea6b4840434d26878fe4807a1b999'
+CONTROLLER_SHA = 'f22ab48918cc16cfbca69c725df2885258cf4eca3dd453dbb8b12f0e46b251dc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-content-accounts-v1')
+STAGE = Path('/var/lib/3dprinta-content-accounts-v2')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -50,13 +51,14 @@ def load_guard(name):
 
 
 def candidate(current):
-    """The only allowed difference is adding a single literal to the end of the tuple."""
-    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED == PREVIOUS:
+    """Replace only the uninstalled successor and invalidate timestamp bytecode."""
+    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED in (PREVIOUS, REPLACED):
         raise ValueError('Reviewed inventory required')
     previous_line = ("    '" + PREVIOUS + "',\n").encode('ascii')
+    old_line = ("    '" + REPLACED + "',\n").encode('ascii')
     addition = ("    '" + APPROVED + "',\n").encode('ascii')
-    anchor = previous_line + b')\n'
-    successor = previous_line + addition + b')\n'
+    anchor = previous_line + old_line + b')\n'
+    successor = previous_line + b'    # The first accounts package was rejected before deployment.\n' + addition + b')\n'
     if current.count(successor) == 1:
         base = current.replace(successor, anchor, 1)
     else:

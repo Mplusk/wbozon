@@ -58,6 +58,8 @@
 !content_factory_ui.py
 !content_factory_live_schedule.py
 !content_factory_schedule_ui.py
+!content_factory_accounts.py
+!content_factory_accounts_ui.py
 !content_factory_schedule_cli.py
 !content_factory_schedule_pipe_cli.py
 !content_factory_ai.py
