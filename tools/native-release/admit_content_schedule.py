@@ -9,7 +9,7 @@ import types
 
 BASE = 'd88ce21e7c0715f007efaecad18444983eea389a'
 PREVIOUS = '0d1ba6a8e1ccb8f3e454b05a633d1205a5527db56b068d7c30acb089eb75873a'
-APPROVED = '5184439b30dc9161d53657c2f012d9e02abcf5ed32b991cf3379c6e0617a4142'
+APPROVED = '58c8006ba0fb3758c8e42a0f5ec5a8cab470a68d03c85251e9b68a3f01cb772d'
 CONTROLLER_SHA = '0d2d17ad68a394c6ef8b712f15c35bc09c0aca7f467a99a8aac7a3d0de864822'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-content-schedule-v1')
