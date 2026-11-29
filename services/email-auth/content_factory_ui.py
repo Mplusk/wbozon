@@ -3,7 +3,8 @@
 from html import escape
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-import re
+
+from content_factory_ai import supported_model
 
 
 def h(value):
@@ -45,18 +46,6 @@ def _catalog_datetime(value):
         return 'Недоступно'
 
 
-def _likely_model_for_field(model, field):
-    # Provider list APIs do not consistently describe output modalities. This
-    # is a suggestion filter, not a compatibility or pricing check.
-    name = model.lower().rsplit('/', 1)[-1]
-    if field == 'text':
-        return bool(re.match(r'^(?:gpt-|o\d|gemini-)', name)) and not any(
-            part in name for part in ('image', 'audio', 'realtime', 'transcribe', 'tts', 'embedding', 'moderation', 'search'))
-    if field == 'image':
-        return 'image' in name or name.startswith(('imagen-', 'dall-e-'))
-    if field == 'video':
-        return name.startswith(('veo-', 'sora-'))
-    return False
 def _card(title, body):
     return '<section class="market-card"><h2>' + h(title) + '</h2>' + body + '</section>'
 
@@ -101,16 +90,27 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                       '<button type="button" disabled>Управлять аккаунтами</button>'
                       '<p>Добавление, выбор и удаление аккаунтов пока не подключены.</p>')
     result += _card("Социальные сети", accounts_body)
+    settings = data.get("ai_settings") if isinstance(data.get("ai_settings"), dict) else {}
+    uses_selection = config.get('reads_selected_models') is True
+    labels = {'text':'текст', 'image':'изображения', 'video':'видео'}
+    incompatible = [label for field, label in labels.items()
+                    if settings.get(field + '_model') and not supported_model(field, settings[field + '_model'])]
+    if uses_selection:
+        configured_models = {field: settings.get(field + '_model') or 'По умолчанию в сценарии'
+                             for field in ('text', 'image', 'video')}
     model_rows = (''.join('<li>' + h(label) + ': ' + _text(configured_models.get(key)) + '</li>'
                           for key, label in (("text", "Текст"), ("image", "Изображения"), ("video", "Видео")))
                   if any(isinstance(configured_models.get(key), str) and configured_models[key].strip()
                          for key in ("text", "image", "video")) else "")
     models_body = (('<ul>' + model_rows + '</ul>') if model_rows else
                    '<p class="status">Сведения о моделях недоступны.</p>')
-    models_body += ('<p>Выше показаны модели действующего сценария n8n. '
-                    'Настройки ниже сохраняются в кабинете как черновик: '
-                    'конвейер пока не использует их.</p>')
-    settings = data.get("ai_settings") if isinstance(data.get("ai_settings"), dict) else {}
+    if incompatible:
+        models_body += ('<p>Требуется заменить сохранённую модель для поля «' + '», «'.join(incompatible) +
+                        '». Нажмите «Выбрать модели» и сохраните совместимый вариант.</p>')
+    elif uses_selection:
+        models_body += '<p>Каждый новый запуск генерации получает сохранённые здесь модели. Уже начатая генерация использует прежний выбор.</p>'
+    else:
+        models_body += '<p>Показаны модели опубликованного сценария n8n. Подключение сохранённого выбора к генерации пока не подтверждено.</p>'
     catalog = data.get("model_catalog") if isinstance(data.get("model_catalog"), dict) else {}
     if isinstance(csrf, str) and csrf:
         token = h(csrf)
@@ -124,15 +124,10 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
             required = ' required' if field != 'video_model' else ''
             active_value = configured_models.get(current)
             ids = []
-            for provider in ('openai', 'gemini'):
-                provider_catalog = catalog.get(provider) if isinstance(catalog.get(provider), dict) else {}
-                if isinstance(provider_catalog.get('ids'), list):
-                    ids.extend(provider_catalog['ids'][:1000])
-            candidates = ([active_value] if isinstance(active_value, str) and active_value.strip() else [])
-            candidates += [item for item in ids[:2000] if isinstance(item, str)
-                           and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,79}', item)
-                           and _likely_model_for_field(item,current)
-                           and not any(part.lower().startswith(('sk-', 'aiza')) for part in item.split('/'))]
+            provider_catalog = catalog.get('openai' if current == 'text' else 'gemini')
+            if isinstance(provider_catalog, dict) and isinstance(provider_catalog.get('ids'), list):
+                ids = provider_catalog['ids']
+            candidates = [item for item in [active_value, *ids] if supported_model(current, item)][:1000]
             options = ''.join('<option value="' + h(item) + '"></option>' for item in dict.fromkeys(candidates))
             models_body += ('<label for="ai-' + field + '">' + label + '</label>'
                             '<input type="text" id="ai-' + field + '" name="' + field +
@@ -140,11 +135,11 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
                             'placeholder="ID модели" list="ai-options-' + field + '"' + required + '>'
                             '<datalist id="ai-options-' + field + '">' + options + '</datalist>')
         models_body += ('<p>Выберите текущую модель из подсказки или введите идентификатор из кабинета поставщика. '
-                        'Поле видео можно оставить пустым.</p>'
+                        'Для видео используется Gemini Omni. Пустое поле сохраняет модель видео по умолчанию.</p>'
                         + ('<p>Подсказки предварительно отобраны по названию из списка поставщика; '
                            'совместимость с конвейером и стоимость не проверены. '
                            'Обновление списка не меняет выбранные модели.</p>' if catalog else '') +
-                        '<button type="submit">Сохранить черновик моделей</button></form></details>')
+                        '<button type="submit">Сохранить модели</button></form></details>')
         if catalog:
             for provider, label in (('openai', 'OpenAI'), ('gemini', 'Gemini')):
                 item = catalog.get(provider)

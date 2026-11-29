@@ -17,11 +17,16 @@ _HASH = re.compile(rb'[a-f0-9]{64}\Z')
 
 
 def _read_digest():
-    for path in _PARENTS:
+    return read_service_digest(_HASH_PATH, _PARENTS)
+
+
+def read_service_digest(filename, parents):
+    """Read an independently provisioned digest from fixed root-owned paths."""
+    for path in parents:
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError('Invalid credential directory')
-    fd = os.open(_HASH_PATH, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    fd = os.open(filename, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1

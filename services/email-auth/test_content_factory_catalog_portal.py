@@ -135,7 +135,7 @@ class CatalogProductionWsgiTest(unittest.TestCase):
         from datetime import datetime, timezone
         import content_factory_catalog_run as schedule
         model_form = {'csrf':self.csrf, 'text_model':'gpt-previous-model',
-                      'image_model':'models/gemini-previous', 'video_model':''}
+                      'image_model':'models/gemini-previous-image', 'video_model':''}
         self.assertTrue(self.request('/settings/content-factory/models', 'POST', model_form)['status'].startswith('303'))
         key = 'synthetic-provider-secret'
         saved = self.request('/settings/content-factory/catalog/key', 'POST',

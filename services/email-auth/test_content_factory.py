@@ -35,6 +35,22 @@ def workflow():
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_selection_reader_is_reported_only_in_connected_published_graph(self):
+        flow = workflow()
+        reader, guard = 'Модели из кабинета', 'Проверить выбор моделей'
+        flow['nodes'].extend([
+            {**node(reader, 'n8n-nodes-base.httpRequest', {'url':'https://3dprinta.shop/api/content-factory/selected-models'}), 'id':'cf-model-read-v1'},
+            {**node(guard, 'n8n-nodes-base.code', {}), 'id':'cf-model-guard-v1'},
+            node('Gemini Omni — видео', 'n8n-nodes-base.httpRequest',
+                 {'jsonBody': "={{ {model: $('Проверить выбор моделей').first().json.models.video} }}"})])
+        for index, field in [(2, 'text'),(3, 'image')]:
+            flow['nodes'][index]['parameters']['modelId']['value'] = "={{ $('Проверить выбор моделей').first().json.models." + field + " }}"
+        flow['connections'] = {src:{'main':[[{'node':dst, 'type':'main', 'index':0}]]}
+                               for src,dst in [(reader,guard),(guard,'Товар')]}
+        self.assertTrue(cf._published_config(flow)['reads_selected_models'])
+        flow['connections'].pop(reader)
+        self.assertFalse(cf._published_config(flow)['reads_selected_models'])
+
     def test_no_key_is_explicitly_not_configured(self):
         with patch.dict(os.environ, {'N8N_API_KEY': 'unrelated-environment-token-123'}, clear=True), patch.object(cf, '_request') as send:
             self.assertEqual(cf.snapshot()['status'], 'not_configured')

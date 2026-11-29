@@ -1,0 +1,111 @@
+"""Admit one reviewed portal inventory, using the installed catalog transaction guards."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import types
+
+BASE = '08728cc4112170217b6720259fb6fe3835093116'
+PREVIOUS = '936b9dbf08faf800f787d35217b67368c16a0fd74ac0eefb3268752c6d3954fe'
+APPROVED = 'bf80c887e1f3a6a6df1e41a2dcd8d9170c8f658f28c5d1a4157abf3be61a2988'
+CONTROLLER_SHA = 'eb64ea300f030dad4f1daefb4fe88c4ef51bb14eef19914926ee2153d728c18b'
+BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
+STAGE = Path('/var/lib/3dprinta-model-selection-v1')
+GUARDS = {
+    'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
+    'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
+    'controller_source_gate.py': '8f9b7917b7e266ba263d10db1b35ac9f3fa811592e90a1a1bc4f24ecf6c37d6b',
+}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def private_directory(folder):
+    for parent in (*reversed(folder.parents), folder):
+        st = parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise ValueError('Untrusted bundle path')
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        raise ValueError('Private bundle required')
+
+
+def load_guard(name):
+    path = BUNDLE / name
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o022
+                or st.st_nlink != 1 or st.st_size > 1024 * 1024):
+            raise ValueError('Untrusted guard')
+        data = f.read(1024 * 1024 + 1)
+        if digest(data) != GUARDS[name]:
+            raise ValueError('Unexpected guard version')
+    module = types.ModuleType(name[:-3])
+    module.__file__ = str(path)
+    exec(compile(data, str(path), 'exec'), module.__dict__)
+    return module
+
+
+def candidate(current):
+    """The only allowed difference is adding a single literal to the end of the tuple."""
+    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED == PREVIOUS:
+        raise ValueError('Reviewed inventory required')
+    previous_line = ("    '" + PREVIOUS + "',\n").encode('ascii')
+    addition = ("    '" + APPROVED + "',\n").encode('ascii')
+    anchor = previous_line + b')\n'
+    successor = previous_line + addition + b')\n'
+    if current.count(successor) == 1:
+        base = current.replace(successor, anchor, 1)
+    else:
+        base = current
+    if digest(base) != CONTROLLER_SHA or base.count(anchor) != 1:
+        raise ValueError('Unknown installed controller')
+    return base.replace(anchor, successor, 1)
+
+
+def main():
+    import fcntl
+    if (sys.platform != 'linux' or os.geteuid() != 0 or not sys.flags.isolated or
+            not sys.dont_write_bytecode or sys.argv[1:] not in (['check'], ['apply']) or
+            Path(__file__) != STAGE / 'admit_model_selection.py'):
+        raise ValueError('Run the verified staged helper with isolated system Python')
+    private_directory(STAGE)
+    private_directory(BUNDLE)
+    guards = load_guard('controller_upgrade.py')
+    source = load_guard('controller_source_gate.py')
+    release = load_guard('release_gate.py')
+    for path in (guards.INSTALLED, guards.STATE, guards.PORTAL):
+        guards.directories(path, 0)
+    fd = os.open(guards.STATE / 'deploy.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        release.check_lock(fd, guards.STATE / 'deploy.lock')
+        controller = guards.INSTALLED / 'cd.py'
+        current = guards.read(controller, 0, {0o644})
+        new = candidate(current)
+        guards.verify_cache(guards.INSTALLED, 'cd.py', 0)
+        pins = {**source.PINS, 'cd.py': digest(current)}
+        sources = source.read_sources(guards.INSTALLED, pins, owner=0)
+        order = ('github_artifact', 'native_release', 'finance_guard', 'build_release', 'release_host', 'cd')
+        modules = source.load_verified(sources, order, guards.INSTALLED)
+        cd = modules['cd']
+        host = modules['release_host'].Host(cd.CONFIG)
+        txn = cd.Transaction(host)
+        release.verify(host, txn, cd.market_inventory, lock_fd=fd, expected_commit=BASE, expected_inventory=PREVIOUS)
+        if sys.argv[1] == 'apply':
+            if current != new:
+                guards._replace(guards.INSTALLED, 'cd.py', CONTROLLER_SHA, new, 0)
+            # On retry this also completes a directory fsync interrupted after rename.
+            guards._sync(guards.INSTALLED)
+            if guards.read(controller, 0, {0o644}) != new:
+                raise ValueError('Controller readback differs')
+        print('Verified model selection controller', sys.argv[1], digest(new))
+    finally:
+        os.close(fd)
+
+
+if __name__ == '__main__':
+    main()

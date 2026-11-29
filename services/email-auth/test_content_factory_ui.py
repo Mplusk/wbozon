@@ -78,7 +78,7 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertIn('<option value="gpt-current"></option>', page)
         self.assertIn('value="&lt;bad&gt;"', page)
         self.assertIn('Настройка ключей через этот кабинет пока не подключена', page)
-        self.assertIn('конвейер пока не использует', page)
+        self.assertIn('Требуется заменить сохранённую модель для поля «изображения»', page)
         self.assertNotIn('never-print-this', page)
         self.assertEqual(page.count('name="csrf" value="safe-token"'), 2)
 
@@ -108,25 +108,26 @@ class ContentFactoryUiTests(unittest.TestCase):
             'openai': {'status':'ready', 'updated_at':0,
                        'ids':['gpt-5', 'gpt-image-test', 'sora-test', 'gpt-audio-test', 'text-embedding-3-small']},
             'gemini': {'status':'ready', 'updated_at':0,
-                       'ids':['models/gemini-text', 'models/gemini-image', 'models/veo-test']},
+                       'ids':['models/gemini-text', 'models/gemini-image', 'models/veo-test', 'models/gemini-omni-test']},
         }
         page = content_factory_ui.render({'model_catalog':catalog}, csrf='token')
         self.assertIn('<option value="gpt-5"></option>', page)
         self.assertNotIn('<option value="gpt-audio-test"></option>', page)
         self.assertNotIn('<option value="text-embedding-3-small"></option>', page)
-        self.assertIn('<option value="models/gemini-text"></option>', page)
-        self.assertIn('<option value="gpt-image-test"></option>', page)
-        self.assertIn('<option value="sora-test"></option>', page)
+        self.assertNotIn('<option value="models/gemini-text"></option>', page)
+        self.assertNotIn('<option value="gpt-image-test"></option>', page)
+        self.assertNotIn('<option value="sora-test"></option>', page)
         self.assertIn('<option value="models/gemini-image"></option>', page)
-        self.assertIn('<option value="models/veo-test"></option>', page)
+        self.assertNotIn('<option value="models/veo-test"></option>', page)
+        self.assertIn('<option value="models/gemini-omni-test"></option>', page)
         self.assertIn('предварительно отобраны по названию', page)
 
     def test_large_openai_catalog_does_not_hide_gemini(self):
         catalog = {'openai': {'status':'ready', 'updated_at':0,
                               'ids':['gpt-model-' + str(n) for n in range(1000)]},
-                   'gemini': {'status':'ready', 'updated_at':0, 'ids':['models/gemini-text']}}
+                   'gemini': {'status':'ready', 'updated_at':0, 'ids':['models/gemini-image']}}
         page = content_factory_ui.render({'model_catalog':catalog}, csrf='token')
-        self.assertIn('<option value="models/gemini-text"></option>', page)
+        self.assertIn('<option value="models/gemini-image"></option>', page)
 
     def test_only_verified_or_partial_published_config_is_rendered(self):
         config = {"status": "partial", "generation_time": "10:00", "timezone": "Europe/Moscow",

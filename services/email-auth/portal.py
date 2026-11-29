@@ -967,13 +967,27 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/mcp','/api/read','/healthz'):
+        if path not in OAUTH_PATHS and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
             body=(json.dumps(text) if json_response else text).encode()
             start(code,[('Content-Type','application/json' if json_response else 'text/html; charset=utf-8'),('Content-Length',str(len(body))),('Cache-Control','no-store'),('Referrer-Policy','no-referrer' if json_response else 'strict-origin'),('X-Content-Type-Options','nosniff'),('Content-Security-Policy',csp)]+list(extra_headers)); return [body]
         if e.get('HTTP_HOST')!=urlsplit(self.login.origin).netloc: return reply('Invalid host','400 Bad Request')
+        if path == '/api/content-factory/selected-models':
+            import content_factory_ai
+            if method != 'GET' or e.get('QUERY_STRING','') or e.get('CONTENT_LENGTH','') not in ('','0'):
+                return reply({'error':'invalid_request'},'400 Bad Request',True)
+            if not content_factory_ai.authenticate_reader(e.get('HTTP_AUTHORIZATION','')):
+                return reply({'error':'unauthorized'},'401 Unauthorized',True)
+            try:
+                if not self.login.permit('content-factory-selected-models',60,60):
+                    return reply({'error':'rate_limited'},'429 Too Many Requests',True)
+                return reply(content_factory_ai.selected_models(self.vault),json_response=True)
+            except content_factory_ai.UnsupportedSelection as error:
+                return reply({'error':'unsupported_selection', 'field':error.field},'422 Unprocessable Entity',True)
+            except Exception:
+                return reply({'error':'unavailable'},'503 Service Unavailable',True)
         if path == '/api/content-factory/model-config':
             if not self.model_config_enabled: return reply({'error':'unavailable'},'404 Not Found',True)
             if method != 'GET' or e.get('QUERY_STRING',''): return reply({'error':'invalid_request'},'400 Bad Request',True)
@@ -1656,6 +1670,11 @@ class Portal:
                 if set(form) == {'csrf','text_model','image_model','video_model'}:
                     content_factory_ai.save_models(self.vault, form['text_model'], form['image_model'], form['video_model'])
                 else: raise ValueError()
+            except content_factory_ai.UnsupportedSelection as error:
+                messages = {'text':'Для текста выберите текстовую модель OpenAI.',
+                            'image':'Для изображений выберите модель Gemini для редактирования изображений.',
+                            'video':'Для видео выберите Gemini Omni или оставьте поле пустым.'}
+                return reply(messages[error.field], '400 Bad Request')
             except (ValueError,TypeError,UnicodeError):
                 return reply('Проверьте настройки ИИ.', '400 Bad Request')
             except (sqlite3.Error,OSError):

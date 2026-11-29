@@ -417,7 +417,7 @@ class ContentFactoryPortalTests(test_portal.Tests):
         self.assertTrue(result['status'].startswith('403'))
         self.assertNotIn('n8n', self.vault.present())
 
-    def test_ai_models_are_saved_only_as_local_draft(self):
+    def test_ai_model_selection_is_saved_by_owner_without_external_writes(self):
         path = '/settings/content-factory/models'
         fields = {'csrf': self.csrf, 'text_model': 'gpt-5.4-mini',
                   'image_model': 'models/gemini-3.1-flash-image', 'video_model': ''}
@@ -431,6 +431,37 @@ class ContentFactoryPortalTests(test_portal.Tests):
         self.assertTrue(self.request(path, 'POST', {**fields, 'text_model': 'o4-mini'})['status'].startswith('303'))
         self.now += 301
         self.assertTrue(self.request(path, 'POST', fields)['status'].startswith('403'))
+
+    def test_selected_models_endpoint_uses_only_separate_reader_and_saved_choice(self):
+        import hashlib, json, secrets
+        from content_factory_ai import SELECTION_PATH
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode('ascii')).hexdigest().encode('ascii')
+        headers = {'HTTP_AUTHORIZATION': 'Bearer ' + token}
+        with patch('content_factory_catalog_endpoint.read_service_digest', return_value=digest):
+            self.assertTrue(self.request(SELECTION_PATH, cookie=True)['status'].startswith('401'))
+            self.assertTrue(self.request(SELECTION_PATH, auth=self.token)['status'].startswith('401'))
+            self.assertTrue(self.request(SELECTION_PATH, headers={**headers,'QUERY_STRING':'unexpected=1'})['status'].startswith('400'))
+            self.assertTrue(self.request(SELECTION_PATH, 'POST', headers=headers)['status'].startswith('400'))
+            initial = self.request(SELECTION_PATH, cookie=False, headers=headers)
+            self.assertEqual(json.loads(initial['body'])['models'], {'text':None,'image':None,'video':None})
+            data = {'csrf':self.csrf, 'text_model':'o4-mini', 'image_model':'models/gemini-image',
+                    'video_model':'models/gemini-omni-1.2-flash'}
+            self.assertTrue(self.request('/settings/content-factory/models', 'POST', data)['status'].startswith('303'))
+            result = self.request(SELECTION_PATH, cookie=False, headers=headers)
+            self.assertEqual(result['status'], '200 OK')
+            self.assertEqual(result['headers']['Cache-Control'], 'no-store')
+            loaded = json.loads(result['body'])
+            self.assertEqual(loaded['models'], {'text':'o4-mini','image':'models/gemini-image','video':'gemini-omni-1.2-flash'})
+            self.assertNotEqual(loaded['revision'], json.loads(initial['body'])['revision'])
+            self.assertEqual(result['body'], self.request(SELECTION_PATH, cookie=False, headers=headers)['body'])
+            for field, bad in [('text_model','models/gemini-text'), ('image_model','gpt-image-1'), ('video_model','sora-2')]:
+                self.assertTrue(self.request('/settings/content-factory/models', 'POST', {**data,field:bad})['status'].startswith('400'))
+            self.assertEqual(result['body'], self.request(SELECTION_PATH, cookie=False, headers=headers)['body'])
+            self.vault.save('content_factory_ai_models', {**data, 'text_model':'models/gemini-text'})
+            invalid = self.request(SELECTION_PATH, headers=headers)
+            self.assertTrue(invalid['status'].startswith('422'))
+            self.assertEqual(json.loads(invalid['body']), {'error':'unsupported_selection','field':'text'})
 
     def test_model_identifier_rejects_key_like_values_and_legacy_values_do_not_render(self):
         path = '/settings/content-factory/models'

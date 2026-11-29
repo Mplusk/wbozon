@@ -101,8 +101,10 @@ def _published_config(workflow):
     published = workflow.get('activeVersion')
     if isinstance(published, dict) and published.get('versionId') == active:
         nodes = published.get('nodes')
+        connections = published.get('connections')
     elif active == draft:
         nodes = workflow.get('nodes')
+        connections = workflow.get('connections')
     else:
         return config
     settings = workflow.get('settings')
@@ -115,6 +117,18 @@ def _published_config(workflow):
     def node(name, node_type):
         matches = [n for n in nodes if isinstance(n, dict) and n.get('name') == name and n.get('type') == node_type]
         return matches[0] if len(matches) == 1 and matches[0].get('disabled') is not True else {}
+
+    reader_node = node('Модели из кабинета', 'n8n-nodes-base.httpRequest')
+    reader = reader_node.get('parameters', {})
+    validator = node('Проверить выбор моделей', 'n8n-nodes-base.code')
+    def routes_to(source, target):
+        edge = {'node':target, 'type':'main', 'index':0}
+        return isinstance(connections, dict) and connections.get(source) == {'main':[[edge]]}
+    reads_selection = (reader_node.get('id') == 'cf-model-read-v1' and validator.get('id') == 'cf-model-guard-v1'
+                       and isinstance(reader, dict) and reader.get('url') == 'https://3dprinta.shop/api/content-factory/selected-models'
+                       and reader.get('method', 'GET') == 'GET'
+                       and routes_to('Модели из кабинета', 'Проверить выбор моделей')
+                       and routes_to('Проверить выбор моделей', 'Товар'))
 
     schedule = node('Генерация — 10:00 МСК', 'n8n-nodes-base.scheduleTrigger')
     params = schedule.get('parameters', {})
@@ -141,6 +155,13 @@ def _published_config(workflow):
         value = model.get('value') if isinstance(model, dict) and model.get('mode') == 'id' else None
         if isinstance(value, str) and re.fullmatch(pattern, value):
             config['models'][slot] = value
+        if not (isinstance(value, str) and value.startswith('=') and
+                'Проверить выбор моделей' in value and '.first().json.models.' + slot in value):
+            reads_selection = False
+    video = node('Gemini Omni — видео', 'n8n-nodes-base.httpRequest').get('parameters', {})
+    body = video.get('jsonBody') if isinstance(video,dict) else None
+    config['reads_selected_models'] = bool(reads_selection and isinstance(body,str) and body.startswith('=') and
+                                          'Проверить выбор моделей' in body and '.first().json.models.video' in body)
     return config
 
 
