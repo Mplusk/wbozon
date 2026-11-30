@@ -14,10 +14,14 @@ CONTROLLER_SHA = '5d245ddd89d0550bd890b8cc5864bcb1ad681ca4e79372fdb6fb290bbad16b
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-profile-schedules-v1')
 PRODUCT_STAGE = Path('/var/lib/3dprinta-product-weekdays-v1')
+ANALYTICS_STAGE = Path('/var/lib/3dprinta-instagram-analytics-v1')
 PROFILES = (BASE, PREVIOUS, APPROVED, CONTROLLER_SHA)
 PRODUCTS = ('3298500aafaf2e2e45ac999bebc3bda9fa8b8765', APPROVED,
             '8e6df7e5a33264c717cb272f0fed5150c3aa9c4d3e9bb74ba2e00e7db659d935',
             'c16a3bf07f3511cbc4ac09bf2dbcbfc6720afc85a7c3486bd71265fe16483bf0')
+ANALYTICS = ('f32bff13a1ab06e8e153b2034f5e587ae7f9ca0e', PRODUCTS[2],
+             'c025c868f6d068f39f324f0ad688ef7e6ccaa1303ce0b7ad9e5272ef23321a1e',
+             '4d1941e1ab4ce7b8ef83f682d048dd2b154c31971ef003ea5dec4290271f3a07')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -57,7 +61,7 @@ def load_guard(name):
 def candidate(current, policy=PROFILES):
     """The only allowed difference is adding a single literal to the end of the tuple."""
     _, previous, approved, controller_sha = policy
-    if policy not in (PROFILES, PRODUCTS) or not re.fullmatch(r'[0-9a-f]{64}', approved) or approved == previous:
+    if policy not in (PROFILES, PRODUCTS, ANALYTICS) or not re.fullmatch(r'[0-9a-f]{64}', approved) or approved == previous:
         raise ValueError('Reviewed inventory required')
     previous_line = ("    '" + previous + "',\n").encode('ascii')
     addition = ("    '" + approved + "',\n").encode('ascii')
@@ -77,9 +81,9 @@ def main():
     stage = Path(__file__).parent
     if (sys.platform != 'linux' or os.geteuid() != 0 or not sys.flags.isolated or
             not sys.dont_write_bytecode or sys.argv[1:] not in (['check'], ['apply']) or
-            stage not in (STAGE, PRODUCT_STAGE) or Path(__file__).name != 'admit_profile_schedules.py'):
+            stage not in (STAGE, PRODUCT_STAGE, ANALYTICS_STAGE) or Path(__file__).name != 'admit_profile_schedules.py'):
         raise ValueError('Run the verified staged helper with isolated system Python')
-    policy = PRODUCTS if stage == PRODUCT_STAGE else PROFILES
+    policy = ANALYTICS if stage == ANALYTICS_STAGE else PRODUCTS if stage == PRODUCT_STAGE else PROFILES
     base, previous, _, controller_sha = policy
     private_directory(stage)
     private_directory(BUNDLE)

@@ -61,7 +61,6 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
     config = (raw_config if isinstance(raw_config, dict) and
               raw_config.get("status") in ("partial", "verified") else {})
     configured_models = config.get("models") if isinstance(config.get("models"), dict) else {}
-    metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
     state = _status(workflow.get("status", "unknown"))
     connection = {"ok": "доступен (отдельные данные могут быть недоступны)", "not_configured": "не настроено",
                   "unavailable": "нет связи"}.get(data.get("status"), "неизвестно")
@@ -279,15 +278,8 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
     if budget_vault_feature is True and isinstance(csrf,str) and csrf:
         import content_factory_budget_vault_ui
         result += content_factory_budget_vault_ui.render(csrf,budget_vault_enabled)
-    metric_labels = (("views", "Просмотры"), ("reach", "Охват"),
-                     ("clicks", "Переходы"), ("orders", "Заказы"))
-    metric_body = '<dl>'
-    for key, label in metric_labels:
-        value = metrics.get(key)
-        shown = str(value) if type(value) is int and value >= 0 else 'Недоступно'
-        metric_body += '<dt>' + h(label) + '</dt><dd>' + shown + '</dd>'
-    metric_body += ('</dl><p>Метрики появятся после подключения их источников. '
-                    'Переходы и заказы требуют отдельной настройки аналитики.</p>')
+    import content_factory_analytics_ui
+    metric_body = content_factory_analytics_ui.render(data.get('analytics'), data.get('analytics_account', 'all'))
     result += _card("Результаты публикаций", metric_body)
     def rows_for(block):
         rows = block.get("items") if block.get("status") == "available" else None

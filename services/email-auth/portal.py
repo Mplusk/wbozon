@@ -55,6 +55,7 @@ CF_ACCOUNT_FORMS = {
     '/settings/content-factory/accounts/' + action: action for action in ('add', 'select', 'remove')
 }
 CF_ACCOUNT_WORKER = {'/api/content-factory/accounts/pending', '/api/content-factory/accounts/result'}
+CF_ANALYTICS_ACCOUNTS = '/api/content-factory/analytics/accounts'
 CF_SCHEDULE_API = {'/api/content-factory/schedule' + suffix for suffix in
                    ('', '/claim', '/begin', '/finish', '/skip', '/budget-lock', '/budget-release')}
 CF_SCHEDULES_FORM = '/settings/content-factory/schedules'
@@ -997,13 +998,27 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
+        if path != CF_ANALYTICS_ACCOUNTS and path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
             body=(json.dumps(text) if json_response else text).encode()
             start(code,[('Content-Type','application/json' if json_response else 'text/html; charset=utf-8'),('Content-Length',str(len(body))),('Cache-Control','no-store'),('Referrer-Policy','no-referrer' if json_response else 'strict-origin'),('X-Content-Type-Options','nosniff'),('Content-Security-Policy',csp)]+list(extra_headers)); return [body]
         if e.get('HTTP_HOST')!=urlsplit(self.login.origin).netloc: return reply('Invalid host','400 Bad Request')
+        if path == CF_ANALYTICS_ACCOUNTS:
+            import content_factory_accounts as accounts, content_factory_live_schedule as schedule
+            if method != 'GET' or e.get('QUERY_STRING', '') or e.get('CONTENT_LENGTH', '') not in ('', '0'):
+                return reply({'error':'invalid_request'}, '400 Bad Request', True)
+            if not schedule.authenticate_claim(self.vault, e.get('HTTP_AUTHORIZATION', '')):
+                return reply({'error':'unauthorized'}, '401 Unauthorized', True)
+            try:
+                if not self.login.permit('cf-analytics-accounts', 30, 60):
+                    return reply({'error':'rate_limited'}, '429 Too Many Requests', True)
+                state = accounts.public_state(self.vault)
+                return reply({'accounts':[{'id':a['instagram_account_id'],'username':a['username']}
+                                          for a in state['accounts'] if a['status'] == 'verified']}, json_response=True)
+            except Exception:
+                return reply({'error':'unavailable'}, '503 Service Unavailable', True)
         if path in CF_ACCOUNT_WORKER:
             import content_factory_accounts as accounts, content_factory_live_schedule as schedule
             if method != 'POST' or e.get('QUERY_STRING'):
@@ -1905,7 +1920,12 @@ class Portal:
             if method != 'GET': return reply('Method not allowed','405 Method Not Allowed')
             try:
                 parsed = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=4, keep_blank_values=True)
-                if parsed != {'tab': ['content-factory']}: raise ValueError()
+                if (set(parsed) - {'tab','instagram_account'} or parsed.get('tab') != ['content-factory']
+                        or len(parsed.get('instagram_account', ['all'])) != 1):
+                    raise ValueError()
+                analytics_account = parsed.get('instagram_account', ['all'])[0]
+                if analytics_account != 'all' and not re.fullmatch(r'[1-9][0-9]{0,31}', analytics_account):
+                    raise ValueError()
                 import content_factory, content_factory_ui
                 snapshot = content_factory.snapshot(self.vault)
                 import content_factory_live_schedule, content_factory_accounts as accounts
@@ -1924,6 +1944,19 @@ class Portal:
                         snapshot['instagram_accounts'] = accounts.public_state(self.vault)
                 except Exception:
                     snapshot['instagram_accounts'] = None
+                known_accounts = (snapshot['instagram_accounts'] or {}).get('accounts', [])
+                if analytics_account != 'all' and not any(a['instagram_account_id'] == analytics_account for a in known_accounts):
+                    raise ValueError()
+                snapshot['analytics_account'] = analytics_account
+                import content_factory_analytics
+                analytics = content_factory_analytics.snapshot(self.vault)
+                publications = analytics['publications']
+                snapshot['analytics'] = {
+                    'accounts':[{'id':a['instagram_account_id'], 'username':a['username']}
+                                for a in known_accounts if a['status'] == 'verified'],
+                    'publications_status':publications['status'],
+                    'publications':publications['items'], 'has_more':publications['has_more'],
+                    'insights':analytics['insights']}
                 snapshot['schedule_restore_blocked'] = content_factory_live_schedule.restore_blocked(self.vault)
                 schedule_ready = False
                 if self.schedule_runtime_available():

@@ -432,6 +432,9 @@ jobs:
           factory_profiles="$RUNNER_TEMP/factory-profile-schedules/service"
           mkdir -p "$factory_profiles"
           git -c core.autocrlf=false archive 3298500aafaf2e2e45ac999bebc3bda9fa8b8765:services/email-auth | tar -x -C "$factory_profiles"
+          factory_products="$RUNNER_TEMP/factory-product-calendar/service"
+          mkdir -p "$factory_products"
+          git -c core.autocrlf=false archive f32bff13a1ab06e8e153b2034f5e587ae7f9ca0e:services/email-auth | tar -x -C "$factory_products"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -476,6 +479,7 @@ jobs:
             --successor c637f383db59de3339dd60ce48b79f314f184844 "$factory_schedule" \
             --successor 3a22320172841996842ff0877e0dadc5bc3b9dc8 "$factory_accounts" \
             --successor 3298500aafaf2e2e45ac999bebc3bda9fa8b8765 "$factory_profiles" \
+            --successor f32bff13a1ab06e8e153b2034f5e587ae7f9ca0e "$factory_products" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -607,7 +611,9 @@ jobs:
           check_pair "$factory_schedule" "$factory_accounts"
           factory_profiles="$RUNNER_TEMP/factory-profile-schedules/service"
           check_pair "$factory_accounts" "$factory_profiles"
-          check_pair "$factory_profiles" "$packaged"
+          factory_products="$RUNNER_TEMP/factory-product-calendar/service"
+          check_pair "$factory_profiles" "$factory_products"
+          check_pair "$factory_products" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

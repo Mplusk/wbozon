@@ -68,6 +68,15 @@ CSS += """
 .cf-schedules .cf-days legend{padding:0;font-size:13px}
 .cf-formats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
 .cf-schedules select{box-sizing:border-box;max-width:100%;width:100%}
+.cf-analytics-filter{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:16px 0}
+.cf-analytics-filter label{flex:1;min-width:min(220px,100%);margin:0}
+.cf-analytics-filter select{display:block;width:100%;min-height:42px;margin-top:5px;padding:8px;border:1px solid #bdcec0;border-radius:7px;background:#fff;color:var(--ink);font:inherit}
+.cf-analytics-chart{margin:24px 0}.cf-analytics-chart h3{font-size:15px;margin:0 0 8px}
+.cf-analytics-scroll{overflow-x:auto}.cf-analytics-chart svg{display:block;min-width:480px;width:100%;height:auto}
+.cf-analytics-chart svg rect{fill:#23744f}.cf-analytics-chart svg text{font-size:10px;fill:#465b4e}
+.cf-analytics-chart table{border-collapse:collapse;margin-top:8px}
+.cf-analytics-chart th,.cf-analytics-chart td{padding:4px 18px 4px 0;text-align:left}
+@media(max-width:650px){.cf-analytics-filter button{width:100%}}
 """
 STYLE_HASH=base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
 SCRIPT = '''

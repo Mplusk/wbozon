@@ -55,6 +55,8 @@
 !oauth_mcp.py
 !ui.py
 !content_factory.py
+!content_factory_analytics.py
+!content_factory_analytics_ui.py
 !content_factory_ui.py
 !content_factory_live_schedule.py
 !content_factory_schedule_ui.py
