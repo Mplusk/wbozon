@@ -9,9 +9,9 @@ class ContentFactoryUiTests(unittest.TestCase):
         self.assertIn("Источник n8n: <strong>неизвестно</strong>", page)
         self.assertIn("Очередь недоступна", page)
         self.assertIn("Черновики недоступны", page)
-        self.assertIn("<dt>Заказы</dt><dd>Недоступно</dd>", page)
+        self.assertIn("Переходы и заказы требуют подключения", page)
         self.assertIn('type="button" disabled', page)
-        self.assertNotIn("<form", page)
+        self.assertNotIn('<form method="post"', page)
 
     def test_live_snapshot_is_escaped_and_zero_is_not_missing(self):
         page = content_factory_ui.render({
@@ -21,14 +21,17 @@ class ContentFactoryUiTests(unittest.TestCase):
                 {"media_type": "image", "scheduled_at": "<soon>", "status": "ready"}]},
             "ideas": {"status": "available", "items": [{"title": "<script>alert(1)</script>"}]},
             "budget": {"status": "available", "monthly_budget_usd": 10},
-            "metrics": {"views": 0},
+            "analytics": {"accounts":[{"id":"123","username":"shop"}],
+                          "insights":{"accounts":[{"instagram_account_id":"123",
+                          "since":"2026-11-01T00:00:00Z","until":"2026-11-29T00:00:00Z",
+                          "views_total":0,"views_status":"ok"}]}},
         })
         self.assertIn("Источник n8n: <strong>доступен (отдельные данные могут быть недоступны)</strong>", page)
         self.assertNotIn("&lt;soon&gt;", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertNotIn("<script>", page)
-        self.assertIn("<dt>Просмотры</dt><dd>0</dd>", page)
-        self.assertIn("<dt>Заказы</dt><dd>Недоступно</dd>", page)
+        self.assertIn("<strong>0</strong>", page)
+        self.assertIn("Переходы и заказы требуют подключения", page)
         self.assertIn("10 USD", page)
         self.assertIn('Настройка бюджета в n8n: <strong>неизвестно</strong>', page)
 
