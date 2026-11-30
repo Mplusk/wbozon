@@ -14,13 +14,13 @@ CONTROLLER_SHA = '5d245ddd89d0550bd890b8cc5864bcb1ad681ca4e79372fdb6fb290bbad16b
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-profile-schedules-v1')
 PRODUCT_STAGE = Path('/var/lib/3dprinta-product-weekdays-v1')
-ANALYTICS_STAGE = Path('/var/lib/3dprinta-instagram-analytics-v2')
+ANALYTICS_STAGE = Path('/var/lib/3dprinta-instagram-analytics-v3')
 PROFILES = (BASE, PREVIOUS, APPROVED, CONTROLLER_SHA)
 PRODUCTS = ('3298500aafaf2e2e45ac999bebc3bda9fa8b8765', APPROVED,
             '8e6df7e5a33264c717cb272f0fed5150c3aa9c4d3e9bb74ba2e00e7db659d935',
             'c16a3bf07f3511cbc4ac09bf2dbcbfc6720afc85a7c3486bd71265fe16483bf0')
 ANALYTICS = ('f32bff13a1ab06e8e153b2034f5e587ae7f9ca0e', PRODUCTS[2],
-             '65367a01bc94dd509f755464075909a135dd9fa46b350b9592f6d763a358a8e4',
+             '50f59bfdc8cd7d2d6b2dff0a69be417a28212fdc2733a6a8ff7d8fc157400dfc',
              '4d1941e1ab4ce7b8ef83f682d048dd2b154c31971ef003ea5dec4290271f3a07')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',

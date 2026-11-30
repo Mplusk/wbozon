@@ -1,6 +1,11 @@
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 import content_factory_analytics as analytics
@@ -49,3 +54,22 @@ class AnalyticsTests(unittest.TestCase):
         with patch.object(analytics,'_page',return_value={'data':[],'nextCursor':'same'}):
             with self.assertRaises(ValueError):
                 analytics._all('dummy',analytics.QUEUE)
+
+    def test_isolated_worker_does_not_write_bytecode(self):
+        # The release checker hashes the packaged tree after the service tests.
+        # Isolated mode ignores PYTHONDONTWRITEBYTECODE, so exercise the actual
+        # subprocess invocation with invalid input to stop before network access.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copy(Path(analytics.__file__), root / 'content_factory_analytics.py')
+            shutil.copy(Path(analytics.content_factory.__file__), root / 'content_factory.py')
+            original_run = subprocess.run
+            def run_worker(args, **kwargs):
+                kwargs['input'] = b'x'
+                return original_run(args, **kwargs)
+            with patch.object(analytics, '__file__', str(root / 'content_factory_analytics.py')), \
+                    patch.object(analytics.content_factory, '_token', return_value='x'*16), \
+                    patch.object(analytics.subprocess, 'run', side_effect=run_worker), \
+                    patch.dict(os.environ, {'PYTHONDONTWRITEBYTECODE':'1'}):
+                self.assertEqual(analytics.snapshot(object())['insights']['status'], 'unavailable')
+            self.assertFalse((root / '__pycache__').exists())

@@ -145,7 +145,7 @@ def snapshot(vault):
         token = content_factory._token(vault)
         if not token:
             return unavailable
-        process = subprocess.run([sys.executable, '-I', os.path.abspath(__file__), '--worker'],
+        process = subprocess.run([sys.executable, '-B', '-I', os.path.abspath(__file__), '--worker'],
                                  input=token.encode('ascii'), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  timeout=TIMEOUT, check=False, env={'PATH':os.defpath})
         if process.returncode or len(process.stdout) > MAX_BYTES:
