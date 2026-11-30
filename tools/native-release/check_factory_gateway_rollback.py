@@ -97,12 +97,59 @@ def check_profile_rollback(python, previous, candidate, env):
     run(python, previous, env, setup + "assert schedule.latest_claim(v,ig,now)['state']=='missed'")
 
 
+def check_product_rollback(python, previous, candidate, env):
+    env = {**env, 'VAULT_PATH':str(Path(env['VAULT_PATH']).with_name('product-schedules.db'))}
+    setup = ("import os, portal, content_factory_accounts as accounts, content_factory_live_schedule as schedule\n"
+             "from datetime import datetime,timedelta\n"
+             "v=portal.Vault(os.environ['VAULT_PATH'],portal.secret_file('VAULT_KEY_FILE',True))\n"
+             "old=accounts.LEGACY_ACCOUNT_ID; other='17849900000000002'\n"
+             "now=datetime.fromisoformat('2026-11-30T10:00:00+03:00')\n")
+    run(python, previous, env, setup +
+        "schedule.compare_and_save(v,0,'10:00','12:00')\n"
+        "accounts.add(v,other,0); nonce=accounts.challenge(v)['nonce']\n"
+        "assert accounts.complete(v,other,nonce,'verified','fixture_shop')['updated']\n"
+        "state=accounts.schedule_state(v)\n"
+        "keys=('instagram_account_id','enabled','generation_time','publication_time','days')\n"
+        "rows=[{k:r[k] for k in keys} for r in state['accounts']]\n"
+        "accounts.save_schedules(v,state['revision'],state['schedule_revision'],rows)\n"
+        "assert schedule.claim_due_multi(v,now)['media_type']=='reel'")
+    run(python, candidate, env, setup +
+        "state=accounts.schedule_state(v,products=True)\n"
+        "keys=('instagram_account_id','enabled','generation_time','publication_time','product_key','photo_days','reel_days')\n"
+        "rows=[{k:r[k] for k in keys} for r in state['accounts']]\n"
+        "rows[1].update(product_key='fixture:second',photo_days=[1],reel_days=[],enabled=True)\n"
+        "accounts.save_product_schedules(v,state['revision'],state['schedule_revision'],rows,{'fixture:second'},rights_confirmed=True)\n"
+        "new=schedule.claim_due_multi(v,now,products=True)\n"
+        "assert (new['product_key'],new['media_type'],new['instagram_account_id'])==('fixture:second','image',other)")
+    run(python, previous, env, setup +
+        "import sqlite3\n"
+        "with sqlite3.connect(v.path) as db:\n"
+        "    def snap(): return tuple(db.execute('SELECT * FROM '+name+' ORDER BY rowid').fetchall() "
+        "for name in ('vault','content_factory_schedule_claims','cf_schedule_dispatch','cf_schedule_products','cf_product_rights_audit'))\n"
+        "    before=snap()\n"
+        "    for old_client in (lambda:schedule.claim_due_multi(v,now+timedelta(minutes=5)),"
+        "lambda:accounts.save_schedules(v,2,3,[])):\n"
+        "        try: old_client()\n"
+        "        except ValueError: pass\n"
+        "        else: raise AssertionError('Previous client must refuse product schedules')\n"
+        "    assert snap()==before")
+    run(python, candidate, env, setup +
+        "jobs={}\n"
+        "for i in (1,2):\n"
+        "    t=now+timedelta(minutes=i); job=schedule.claim_due_multi(v,t,products=True)\n"
+        "    jobs[job['instagram_account_id']]=job['product_key'],job['media_type']\n"
+        "    assert schedule.skip_claim(v,job['instagram_account_id'],job['local_date'],job['revision'],t)['skipped']\n"
+        "assert jobs=={old:('ozon:300023','reel'),other:('fixture:second','image')}\n"
+        "assert not schedule.claim_due_multi(v,now+timedelta(minutes=3),products=True)['claimed']")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--previous', required=True, type=Path)
     parser.add_argument('--model-predecessor', type=Path)
     parser.add_argument('--accounts-predecessor', type=Path)
     parser.add_argument('--profile-predecessor', type=Path)
+    parser.add_argument('--product-predecessor', type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--python', required=True)
     args=parser.parse_args()
@@ -138,6 +185,9 @@ def main():
         if args.profile_predecessor:
             check_profile_rollback(args.python, args.profile_predecessor, args.candidate, env)
             print('PASS: per-profile schedules, outstanding jobs and budget ownership survive rollback and restart')
+        if args.product_predecessor:
+            check_product_rollback(args.python, args.product_predecessor, args.candidate, env)
+            print('PASS: previous scheduler preserves product rules and pending jobs without generating the wrong product')
     print('PASS: gateway unknown state survives previous-service rollback and restart')
 
 

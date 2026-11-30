@@ -6,8 +6,17 @@ from unittest.mock import patch
 import admit_profile_schedules as admission
 
 
-def accounts_controller():
+def profiles_controller():
     installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+    addition = ("    '" + admission.PRODUCTS[2] + "',\n").encode('ascii')
+    previous = installed.replace(addition, b'', 1)
+    if installed.count(addition) != 1 or admission.digest(previous) != admission.PRODUCTS[3]:
+        raise AssertionError('Unexpected profile schedules controller')
+    return previous
+
+
+def accounts_controller():
+    installed = profiles_controller()
     addition = ("    '" + admission.APPROVED + "',\n").encode('ascii')
     if installed.count(addition) != 1:
         raise AssertionError('Expected reviewed profile schedules inventory')
@@ -20,12 +29,19 @@ def accounts_controller():
 class AdmissionTests(unittest.TestCase):
     def test_admit_adjacent_successor(self):
         old = accounts_controller()
-        new = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        new = profiles_controller()
         self.assertEqual(admission.candidate(old), new)
         self.assertEqual(admission.candidate(new), new)
         self.assertNotEqual(len(old), len(new))
         with self.assertRaises(ValueError):
             admission.candidate(old + b'\n')
+
+    def test_product_successor(self):
+        new = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(admission.candidate(profiles_controller(), admission.PRODUCTS), new)
+        self.assertEqual(admission.candidate(new, admission.PRODUCTS), new)
+        with self.assertRaises(ValueError):
+            admission.candidate(accounts_controller(), admission.PRODUCTS)
 
     @unittest.skipUnless(sys.platform == 'linux', 'native release controller')
     def test_rollback(self):
@@ -33,6 +49,9 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(admission.PREVIOUS,admission.APPROVED), (admission.APPROVED,admission.PREVIOUS)]:
             with patch.object(cd, 'market_inventory', side_effect=[src,dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
-        with patch.object(cd, 'market_inventory', side_effect=[cd.MARKET_REPORT_SUCCESSORS[-3], admission.APPROVED]):
+        with patch.object(cd, 'market_inventory', side_effect=[cd.MARKET_REPORT_SUCCESSORS[-4], admission.APPROVED]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
+        for src, dst in [(admission.APPROVED, admission.PRODUCTS[2]), (admission.PRODUCTS[2], admission.APPROVED)]:
+            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
+                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')

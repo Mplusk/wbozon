@@ -768,6 +768,9 @@ class Portal:
     def profile_schedules_available(self, snapshot):
         config = snapshot.get('workflow', {}).get('config', {})
         return config.get('per_profile_schedules') is True and self.accounts_edit_available(snapshot)
+    def product_schedules_available(self, snapshot):
+        return (snapshot.get('workflow', {}).get('config', {}).get('product_schedules') is True
+                and self.profile_schedules_available(snapshot))
     def ai_gateway_available(self):
         try:
             return self.ai_gateway is not None and self.ai_gateway.ready() is True
@@ -1038,14 +1041,18 @@ class Portal:
             try:
                 if not self.login.permit('content-factory-selected-models',60,60):
                     return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                selected = accounts.selected_account_id(self.vault)
                 protocol = e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS')
-                if (schedule.restore_blocked(self.vault) or (protocol != '2' and accounts.schedules_configured(self.vault))
+                manual = accounts.manual_product(self.vault, datetime.now(timezone.utc)) if protocol == '3' else None
+                selected = manual['instagram_account_id'] if manual else accounts.selected_account_id(self.vault)
+                if (schedule.restore_blocked(self.vault) or (protocol != '3' and accounts.products_configured(self.vault))
+                        or (protocol not in ('2','3') and accounts.schedules_configured(self.vault))
                         or (selected != accounts.LEGACY_ACCOUNT_ID and
-                            (protocol not in ('1', '2') or not self.schedule_runtime_available()))):
+                            (protocol not in ('1', '2','3') or not self.schedule_runtime_available()))):
                     return reply({'error':'account_routing_unavailable'}, '409 Conflict', True)
                 result = content_factory_ai.selected_models(self.vault)
-                if protocol in ('1', '2'):
+                if manual:
+                    result.update(manual)
+                elif protocol in ('1', '2'):
                     result['instagram_account_id'] = selected
                 return reply(result,json_response=True)
             except content_factory_ai.UnsupportedSelection as error:
@@ -1077,11 +1084,11 @@ class Portal:
                     raw = e['wsgi.input'].read(length)
                     if len(raw) != length: raise ValueError()
                     values = json.loads(raw.decode('utf-8'))
-                    if path.endswith(('/budget-lock', '/budget-release')) or (path.endswith('/begin') and protocol == '2'):
+                    if path.endswith(('/budget-lock', '/budget-release')) or (path.endswith('/begin') and protocol in ('2','3')):
                         required = {'instagram_account_id','local_date','revision','execution_id'}
                         release = path.endswith('/budget-release')
                         if release: required.add('outcome')
-                        if protocol != '2' or not isinstance(values, dict) or set(values) != required:
+                        if protocol not in ('2','3') or not isinstance(values, dict) or set(values) != required:
                             return reply({'error':'invalid_request'},'400 Bad Request',True)
                         operation = (content_factory_live_schedule.release_budget if release else
                                      content_factory_live_schedule.begin_budget if path.endswith('/begin') else content_factory_live_schedule.acquire_budget)
@@ -1096,6 +1103,10 @@ class Portal:
                                  content_factory_live_schedule.skip_claim if path.endswith('/skip') else
                                  content_factory_live_schedule.finish_claim)
                     result = operation(self.vault, account_id, values['local_date'], values['revision'], datetime.now(timezone.utc))
+                elif path.endswith('/claim') and protocol == '3':
+                    result = content_factory_live_schedule.claim_due_multi(self.vault, datetime.now(timezone.utc), products=True)
+                elif path.endswith('/claim') and accounts.products_configured(self.vault):
+                    return reply({'error':'product_routing_unavailable'}, '409 Conflict', True)
                 elif path.endswith('/claim') and protocol == '2':
                     result = content_factory_live_schedule.claim_due_multi(self.vault, datetime.now(timezone.utc))
                 elif path.endswith('/claim'):
@@ -1780,21 +1791,33 @@ class Portal:
             if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
             if e.get('HTTP_ORIGIN') != self.login.origin or e.get('QUERY_STRING'): return reply('Forbidden','403 Forbidden')
             try:
-                form = parse_qs(body('application/x-www-form-urlencoded', maximum=96*1024), max_num_fields=1103,
+                form = parse_qs(body('application/x-www-form-urlencoded', maximum=96*1024), max_num_fields=1105,
                                 keep_blank_values=True, strict_parsing=True)
                 token = form.get('csrf', [])
                 if len(token) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{32}', token[0]) or not hmac.compare_digest(token[0], session[1]):
                     return reply('Forbidden','403 Forbidden')
-                revision, schedule_revision, rows = editor.schedule_fields(form)
+                products = 'editor_version' in form
+                revision, schedule_revision, rows = editor.schedule_fields(form, products=products)
                 if not self.login.permit('cf-profile-schedules-owner', 30, 300):
                     return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
-                if not self.profile_schedules_available(content_factory.snapshot(self.vault)):
+                snapshot = content_factory.snapshot(self.vault)
+                if not self.profile_schedules_available(snapshot):
                     return reply('Не удалось подтвердить версию конвейера. Обновите страницу.', '503 Service Unavailable')
-                accounts.save_schedules(self.vault, revision, schedule_revision, rows)
+                if products != self.product_schedules_available(snapshot):
+                    return reply('Форма расписаний изменилась. Обновите страницу.', '409 Conflict')
+                if products:
+                    catalog = snapshot.get('products', {})
+                    if catalog.get('status') != 'available':
+                        return reply('Не удалось загрузить каталог товаров. Обновите страницу.', '503 Service Unavailable')
+                    accounts.save_product_schedules(self.vault, revision, schedule_revision, rows,
+                                                    {p['key'] for p in catalog['items']},
+                                                    rights_confirmed=form.get('rights_confirmed') == ['1'])
+                else:
+                    accounts.save_schedules(self.vault, revision, schedule_revision, rows)
             except accounts.AccountConflict:
                 return reply('Аккаунты или расписания изменились. Обновите страницу перед сохранением.', '409 Conflict')
             except (ValueError, TypeError, UnicodeError):
-                return reply('Для каждого профиля укажите оба времени и хотя бы один день публикации.', '400 Bad Request')
+                return reply('Проверьте время и дни публикации. При смене товара выберите доступную карточку и подтвердите права.', '400 Bad Request')
             except Exception:
                 return reply('Не удалось сохранить расписания Instagram.', '503 Service Unavailable')
             start('303 See Other',[('Location','/settings?tab=content-factory#schedules'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
@@ -1812,7 +1835,8 @@ class Portal:
                     return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
                 snapshot = content_factory.snapshot(self.vault)
                 multi = self.profile_schedules_available(snapshot)
-                if not self.accounts_edit_available(snapshot) or (not multi and accounts.schedules_configured(self.vault)):
+                if (not self.accounts_edit_available(snapshot) or (not multi and accounts.schedules_configured(self.vault))
+                        or (not self.product_schedules_available(snapshot) and accounts.products_configured(self.vault))):
                     return reply('Сейчас не удалось подтвердить подключение конвейера. Обновите страницу.', '503 Service Unavailable')
                 selector = accounts.select_manual if multi else accounts.select
                 action = {'add':accounts.add, 'select':selector, 'remove':accounts.remove}[CF_ACCOUNT_FORMS[path]]
@@ -1889,7 +1913,11 @@ class Portal:
                     snapshot['accounts_editable'] = self.accounts_edit_available(snapshot)
                     snapshot['schedules_editable'] = self.profile_schedules_available(snapshot)
                     if snapshot['schedules_editable'] or accounts.schedules_configured(self.vault):
-                        snapshot['profile_schedules'] = accounts.schedule_state(self.vault)
+                        product_graph = self.product_schedules_available(snapshot)
+                        snapshot['show_product_schedules'] = product_graph or accounts.products_configured(self.vault)
+                        if snapshot['show_product_schedules']:
+                            snapshot['schedules_editable'] = product_graph
+                        snapshot['profile_schedules'] = accounts.schedule_state(self.vault, products=snapshot['show_product_schedules'])
                         snapshot['instagram_accounts'] = snapshot['profile_schedules']
                         snapshot['accounts_editable'] = snapshot['schedules_editable']
                     else:

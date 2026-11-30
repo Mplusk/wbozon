@@ -66,6 +66,8 @@ CSS += """
 .cf-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px}
 .cf-schedules .cf-days{padding:0;border:0;margin:12px 0 0}
 .cf-schedules .cf-days legend{padding:0;font-size:13px}
+.cf-formats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
+.cf-schedules select{box-sizing:border-box;max-width:100%;width:100%}
 """
 STYLE_HASH=base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
 SCRIPT = '''

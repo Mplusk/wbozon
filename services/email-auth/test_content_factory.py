@@ -158,6 +158,20 @@ class SnapshotTests(unittest.TestCase):
             cf._request('https://bad.example/', 'synthetic-api-token-123456')
         self.assertIsNone(cf._NoRedirect().redirect_request(None, None, 302, None, None, 'https://bad.example/'))
 
+    def test_product_catalog_projects_unique_available_cards_across_pages(self):
+        card = dict(product_key='ozon:1', product_name='Товар', verified_facts='Цвет оранжевый',
+                    reference_image_url='https://cdn.ozone.ru/test.jpg', status='pilot')
+        first = [card, dict(card, product_key='duplicate'), dict(card, product_key='missing', verified_facts=' '),
+                 dict(card, product_key='host', reference_image_url='https://ozone.ru.invalid.test/img'),
+                 dict(card, product_key='redirect', reference_image_url='https://ozone.ru@invalid.test/img')]
+        second = [dict(card, product_key='duplicate',status='disabled'), dict(card, product_key='wb:2',status='active')]
+        with patch.object(cf, '_request', side_effect=[{'data':first,'nextCursor':'a+/='}, {'data':second}]) as read:
+            self.assertEqual(cf._product_catalog('token'), [{'key':'ozon:1','name':'Товар'}, {'key':'wb:2','name':'Товар'}])
+            self.assertEqual(read.call_args.args[0], cf.PRODUCTS_PATH+'&cursor=a%2B%2F%3D')
+        with patch.object(cf, '_request', return_value={'data':first,'nextCursor':'loop'}):
+            with self.assertRaises(ValueError):
+                cf._product_catalog('token')
+
     def test_vault_error_is_not_misreported_as_missing_key(self):
         class BrokenVault:
             def read(self, _):

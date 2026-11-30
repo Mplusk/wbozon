@@ -86,6 +86,7 @@ MARKET_REPORT_SUCCESSORS = (
     # The first accounts package was rejected before deployment.
     '3f956e0e1d67f3db3c2464d353e892b6b6dea6b4840434d26878fe4807a1b999',
     'b337a36aa093f59832564bb33244dbf935b2a10c371594dcde464409fdebeb49',
+    '8e6df7e5a33264c717cb272f0fed5150c3aa9c4d3e9bb74ba2e00e7db659d935',
 )
 
 

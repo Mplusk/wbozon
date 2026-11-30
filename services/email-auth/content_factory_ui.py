@@ -81,7 +81,9 @@ def render(snapshot=None, csrf=None, *, ai_gateway_ready=False, budget_gateway_r
     import content_factory_schedule_ui
     profiles = data.get('profile_schedules')
     if profiles:
-        schedule_body = content_factory_schedule_ui.render_profiles(profiles, csrf, editable=data.get('schedules_editable') is True)
+        catalog = data.get('products', {}) if data.get('show_product_schedules') else None
+        schedule_body = content_factory_schedule_ui.render_profiles(profiles, csrf, editable=data.get('schedules_editable') is True,
+                                                                   catalog=catalog)
     else:
         schedule_body += content_factory_schedule_ui.render(schedule, csrf, ready=schedule_ready)
     if data.get('schedule_restore_blocked') is True:

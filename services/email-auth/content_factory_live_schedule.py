@@ -221,6 +221,42 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
         if len(main) <= index or main[index] != [{'node': target, 'type': 'main', 'index': 0}]:
             raise ValueError('Unexpected schedule connection')
     multi = any(n.get('name') == 'Получить блокировку бюджета' for n in nodes)
+    product_graph = any(n.get('name') == 'Проверить карточку товара' for n in nodes)
+    protocol = '3' if product_graph else '2'
+    if product_graph:
+        if not multi:
+            raise ValueError('Account scheduler required for product selection')
+        claim = "$('Получить задачу по расписанию')"
+        manual = "$('Модели из кабинета').first().json"
+        selected = f'({claim}.isExecuted ? {claim}.first().json : {manual})'
+        key = '={{ ' + selected + '.product_key }}'
+        table = one('Товар', 'n8n-nodes-base.dataTable')
+        query = table.get('parameters', {})
+        if (table.get('alwaysOutputData') is not True or table.get('disabled') or query.get('operation') != 'get'
+                or query.get('dataTableId', {}).get('value') != 'zqJFSqVbdYPdfVLO'
+                or query.get('returnAll') is not False or query.get('limit') != 2
+                or query.get('filters', {}).get('conditions') != [{'keyName':'product_key','condition':'eq','keyValue':key}]):
+            raise ValueError('Unexpected product lookup')
+        check = one('Проверить карточку товара', 'n8n-nodes-base.code')
+        script = check['parameters'].get('jsCode', '')
+        if check.get('disabled') or hashlib.sha256(script.encode()).hexdigest() != 'ca28b69cf9daf9bd0d7952cec5cd4cb45ecfc1c9474f0cfaad485997b73362e0':
+            raise ValueError('Unexpected product eligibility check')
+        edge('Проверить выбор моделей', 0, 'Товар')
+        edge('Товар', 0, 'Проверить карточку товара')
+        edge('Проверить карточку товара', 0, 'План публикации')
+        plan = one('План публикации', 'n8n-nodes-base.set')['parameters']['assignments']['assignments']
+        for field in ('scheduled_at','media_type'):
+            expected = '={{ (' + claim + '.isExecuted ? ' + claim + '.first().json : ' + manual + '.manual_plan).' + field + ' }}'
+            if [a.get('value') for a in plan if a.get('name') == field] != [expected]:
+                raise ValueError('Unexpected profile calendar binding')
+        rejection = one('Видео отклонено', 'n8n-nodes-base.dataTable')
+        if (rejection.get('disabled') or workflow['connections'].get('Видео отклонено', {}).get('main') not in (None, [], [[]])
+                or rejection['parameters']['columns']['value'].get('status') != 'needs_attention'):
+            raise ValueError('Rejected video must stop before queueing')
+        for name in ('Модели из кабинета','Получить задачу по расписанию'):
+            p = one(name, 'n8n-nodes-base.httpRequest')['parameters']
+            if p.get('sendHeaders') is not True or p.get('headerParameters', {}).get('parameters') != [{'name':'X-Content-Factory-Accounts','value':'3'}]:
+                raise ValueError('Unexpected product protocol')
     gen = 'Генерация — проверка каждую минуту' if multi else 'Генерация — проверка каждые 5 минут'
     pub = 'Публикация — проверка каждую минуту' if multi else 'Публикация — проверка каждые 5 минут'
     cron = [{'field': 'cronExpression', 'expression': '* * * * *' if multi else '*/5 * * * *'}]
@@ -297,7 +333,7 @@ def activate_edit_for_reviewed_graph(vault, workflow, reviewed_sha256):
                     or params.get('url') != 'https://3dprinta.shop/api/content-factory/schedule/' + suffix
                     or params.get('jsonBody') != '={{ JSON.stringify({' + binding + outcome + '}) }}'
                     or params.get('sendHeaders') is not True
-                    or params.get('headerParameters', {}).get('parameters') != [{'name':'X-Content-Factory-Accounts','value':'2'}]
+                    or params.get('headerParameters', {}).get('parameters') != [{'name':'X-Content-Factory-Accounts','value':protocol}]
                     or node.get('credentials', {}).get('httpTemplatedCustomAuth', {}).get('id') != 'cfSchedClaimV01'):
                 raise ValueError('Unexpected budget reservation guard')
         check_if('Блокировка бюджета получена?', '={{ $json.granted === true }}')
@@ -551,7 +587,7 @@ def _instant(now):
     return now.astimezone(timezone.utc)
 
 
-def claim_due_multi(vault, now):
+def claim_due_multi(vault, now, *, products=False):
     """Reserve every due account, then return one immutable job per worker.
 
     A new reservation may start up to a day after its intended publication
@@ -565,7 +601,11 @@ def claim_due_multi(vault, now):
     with closing(sqlite3.connect(vault.path, timeout=5, isolation_level=None)) as db:
         db.execute('BEGIN IMMEDIATE')
         _multi_tables(db)
-        settings = accounts.schedule_state(vault, db=db)
+        settings = accounts.schedule_state(vault, db=db, products=products)
+        if products:
+            db.execute('CREATE TABLE IF NOT EXISTS cf_schedule_products '
+                       '(account_id TEXT NOT NULL, local_date TEXT NOT NULL, product_key TEXT NOT NULL, '
+                       'PRIMARY KEY(account_id,local_date))')
         timestamp = utc.isoformat()
         minute = local.strftime('%H:%M')
         for profile in settings['accounts']:
@@ -576,7 +616,8 @@ def claim_due_multi(vault, now):
                 continue
             target = datetime.combine(target_day, time.fromisoformat(profile['publication_time']), local.tzinfo)
             key = (profile['instagram_account_id'], target_day.isoformat())
-            media = 'reel' if target_day.isoweekday() == 1 else 'image'
+            reel_days = profile['reel_days'] if products else (1,)
+            media = 'reel' if target_day.isoweekday() in reel_days else 'image'
             inserted = db.execute('INSERT OR IGNORE INTO content_factory_schedule_claims '
                                   '(account_id,local_date,revision,scheduled_at,media_type,claimed_at,state,state_changed_at) '
                                   "VALUES (?,?,?,?,?,?,'claimed',?)", (*key,settings['schedule_revision'],
@@ -584,6 +625,9 @@ def claim_due_multi(vault, now):
             if inserted:
                 db.execute('INSERT INTO cf_schedule_dispatch(account_id,local_date,expires) VALUES (?,?,?)',
                            (*key,int(target.timestamp()) + 86400))
+                if products:
+                    db.execute('INSERT INTO cf_schedule_products(account_id,local_date,product_key) VALUES (?,?,?)',
+                               (*key,profile['product_key']))
         # Materialize deadline metadata for outstanding legacy claims on first use.
         # SQLite converts their existing ISO timestamps including UTC offsets.
         db.execute('INSERT OR IGNORE INTO cf_schedule_dispatch(account_id,local_date,expires) '
@@ -597,11 +641,20 @@ def claim_due_multi(vault, now):
         if job is not None:
             db.execute('UPDATE cf_schedule_dispatch SET offered=? WHERE account_id=? AND local_date=?',
                        (stamp,job[0],job[1]))
+            if products:
+                reserved = db.execute('SELECT product_key FROM cf_schedule_products WHERE account_id=? AND local_date=?',
+                                      job[:2]).fetchone()
+                product_key = reserved[0] if reserved is not None else accounts.LEGACY_PRODUCT_KEY
+                if not accounts.valid_product_key(product_key):
+                    raise ValueError('Invalid reserved product')
         db.commit()
     if job is None:
         return {'claimed': False}
-    return {'claimed': True, 'instagram_account_id': job[0], 'local_date': job[1], 'revision': job[2],
-            'scheduled_at': job[3], 'media_type': job[4], 'resumed': job[5] is not None}
+    result = {'claimed': True, 'instagram_account_id': job[0], 'local_date': job[1], 'revision': job[2],
+              'scheduled_at': job[3], 'media_type': job[4], 'resumed': job[5] is not None}
+    if products:
+        result['product_key'] = product_key
+    return result
 
 
 def _budget_inputs(execution_id, account_id, local_date, revision, now):

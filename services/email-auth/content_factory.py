@@ -13,12 +13,19 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections import Counter
+from urllib.parse import quote
 
 BASE = 'https://n8n.gamelife.shop/api/v1/'
 WORKFLOW_ID = 'zWAbNcKhgzOX2PZq'
 QUEUE_ID = 'IeU0DQdy1Qq33yxz'
 IDEAS_ID = 'fWb8j5VxtlQaEsjP'
 BUDGET_ID = 'kUd3G9ZAaqVWWcdI'
+PRODUCTS_ID = 'zqJFSqVbdYPdfVLO'
+PRODUCTS_PATH = 'data-tables/' + PRODUCTS_ID + '/rows?limit=100'
+_PRODUCT_PHOTO = re.compile(
+    r'https://(?:[a-zA-Z0-9-]+\.)*(?:ozone\.ru|ozon\.ru|wbbasket\.ru|wbstatic\.net|wb\.ru|sidzen\.shop)/[^\s\\\x00-\x1f\x7f]+',
+    re.ASCII | re.IGNORECASE)
 MAX_BYTES = 262144  # projected worker output
 MAX_HTTP_BYTES = 2 * 1024 * 1024  # unprojected API responses
 TIMEOUT = 3
@@ -37,7 +44,7 @@ def _request(path, token):
         'data-tables/' + QUEUE_ID + '/rows?limit=50&sortBy=createdAt%3Adesc',
         'data-tables/' + IDEAS_ID + '/rows?limit=50&sortBy=createdAt%3Adesc',
         'data-tables/' + BUDGET_ID + '/rows?limit=50',
-    ):
+    ) and path != PRODUCTS_PATH and not re.fullmatch(re.escape(PRODUCTS_PATH) + r'&cursor=(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2}){1,1536}', path):
         raise ValueError('Unsupported resource')
     req = urllib.request.Request(BASE + path, headers={
         'X-N8N-API-KEY': token, 'Accept': 'application/json'}, method='GET')
@@ -85,6 +92,39 @@ def _redact(value, token):
     if isinstance(value, dict):
         return {key: _redact(item, token) for key, item in value.items()}
     return value
+
+
+def _product_catalog(token):
+    """Return only uniquely identifiable, usable cards from the workflow's table."""
+    rows = []
+    cursors = set()
+    path = PRODUCTS_PATH
+    while True:
+        page = _request(path, token)
+        batch = page.get('data')
+        if not isinstance(batch, list) or len(batch) > 100 or any(not isinstance(row, dict) for row in batch):
+            raise ValueError('Unexpected product rows')
+        rows.extend(batch)
+        cursor = page.get('nextCursor')
+        if cursor is None:
+            break
+        if (not isinstance(cursor, str) or not re.fullmatch(r'[!-~]{1,512}', cursor)
+                or cursor in cursors or len(cursors) >= 19):
+            raise ValueError('Incomplete product catalog')
+        cursors.add(cursor)
+        path = PRODUCTS_PATH + '&cursor=' + quote(cursor, safe='')
+    counts = Counter(r['product_key'] for r in rows if isinstance(r.get('product_key'), str))
+    items = []
+    for row in rows:
+        key, name, facts, photo = (row.get(k) for k in ('product_key','product_name','verified_facts','reference_image_url'))
+        if (isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9:_-]{1,100}', key) and counts[key] == 1
+                and row.get('status') in ('pilot','active')
+                and isinstance(name, str) and name.strip() and len(name) <= 200
+                and isinstance(facts, str) and facts.strip() and len(facts) <= 8000
+                and isinstance(photo, str) and len(photo) <= 2048 and photo.startswith('https://')
+                and _PRODUCT_PHOTO.fullmatch(photo) and '\ufeff' not in photo and not any(c.isspace() for c in photo)):
+            items.append({'key':key, 'name':name.strip()})
+    return sorted(items, key=lambda item: (item['name'].casefold(), item['key']))
 
 
 def _published_config(workflow):
@@ -188,7 +228,7 @@ def _published_config(workflow):
     def protocol(version):
         return all(accounts_header(name, version) for name in ('Модели из кабинета', 'Получить задачу по расписанию'))
     config['routes_instagram_accounts'] = bool(
-        (protocol('1') or protocol('2'))
+        (protocol('1') or protocol('2') or protocol('3'))
         and all(node(name, 'n8n-nodes-base.dataTable').get('parameters', {}).get('columns', {}).get('value', {}).get('instagram_account_id') == destination
                 for name in ('В очередь — изображение', 'В очередь — видео'))
         and all(routes_to(source, target) for source, target in zip(worker_path, worker_path[1:]))
@@ -198,14 +238,23 @@ def _published_config(workflow):
             [{'field':'cronExpression','expression':'2-59/5 * * * *'}])
     minute = [{'field':'cronExpression', 'expression':'* * * * *'}]
     config['per_profile_schedules'] = bool(
-        config['routes_instagram_accounts'] and protocol('2')
+        config['routes_instagram_accounts'] and (protocol('2') or protocol('3'))
         and all(node(name,'n8n-nodes-base.scheduleTrigger').get('parameters', {}).get('rule', {}).get('interval') == minute
                 for name in ('Генерация — проверка каждую минуту', 'Публикация — проверка каждую минуту'))
-        and all(accounts_header(name, '2') for name in ('Получить блокировку бюджета','Подтвердить запуск по расписанию',
+        and all(accounts_header(name, '3' if protocol('3') else '2') for name in ('Получить блокировку бюджета','Подтвердить запуск по расписанию',
                                                          'Подтвердить резерв бюджета','Снять блокировку бюджета'))
         and routes_to('Зарезервировать расход', 'Подтвердить резерв бюджета'))
     if config['per_profile_schedules']:
         config['poll_cron'] = '* * * * *'
+    product_node = node('Товар', 'n8n-nodes-base.dataTable')
+    lookup = product_node.get('parameters', {})
+    config['product_schedules'] = bool(
+        config['per_profile_schedules'] and protocol('3') and
+        lookup.get('dataTableId', {}).get('value') == PRODUCTS_ID and lookup.get('limit') == 2
+        and product_node.get('alwaysOutputData') is True and
+        routes_to('Товар', 'Проверить карточку товара') and
+        node('Проверить карточку товара', 'n8n-nodes-base.code') and
+        routes_to('Проверить карточку товара', 'План публикации'))
     return config
 
 
@@ -215,6 +264,7 @@ def _unavailable():
         'workflow': {'status': 'unknown', 'active_version': None, 'config': _published_config(None)},
         'queue': {'status': 'unavailable', 'items': [], 'has_more': False},
         'ideas': {'status': 'unavailable', 'items': [], 'has_more': False},
+        'products': {'status': 'unavailable', 'items': []},
         'budget': {'status': 'unavailable', 'monthly_budget_usd': None, 'enabled': None},
         'metrics': {'status': 'unavailable'},
     }
@@ -266,6 +316,11 @@ def _collect(token):
             successes += 1
     except Exception:
         pass
+    if result['workflow']['config'].get('product_schedules'):
+        try:
+            result['products'] = {'status':'available', 'items':_product_catalog(token)}
+        except Exception:
+            pass
     if successes:
         result['status'] = 'ok'
     return _redact(result, token)

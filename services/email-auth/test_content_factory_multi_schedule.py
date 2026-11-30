@@ -1,9 +1,11 @@
 import gc
 import os
 import secrets
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 
 import content_factory_accounts as accounts
@@ -165,3 +167,105 @@ class MultiScheduleTests(unittest.TestCase):
         self.assertEqual(new['instagram_account_id'],self.B)
         self.assertFalse(self.tick(now+timedelta(hours=26))['claimed'])
         self.assertFalse(schedule.begin_claim(self.vault,*self.binding(old),now+timedelta(hours=3))['begun'])
+
+    def products(self):
+        state = accounts.schedule_state(self.vault, products=True)
+        keys = ('instagram_account_id','enabled','generation_time','publication_time','product_key','photo_days','reel_days')
+        return state, [{key:row[key] for key in keys} for row in state['accounts']]
+
+    def save_products(self, state, rows, *, confirmed=False):
+        return accounts.save_product_schedules(self.vault, state['revision'], state['schedule_revision'], rows,
+                                               {accounts.LEGACY_PRODUCT_KEY,'test:item-a','test:item-b'}, rights_confirmed=confirmed)
+
+    def product_tick(self, stamp):
+        return schedule.claim_due_multi(self.vault, stamp, products=True)
+
+    def test_product_migration_legacy_pending_claim_and_incompatible_client(self):
+        rows = self.rows()
+        rows[0].update(days=[1,4])
+        self.save(rows)
+        old = self.tick(self.monday)
+        state, rules = self.products()
+        self.assertEqual((rules[0]['product_key'],rules[0]['reel_days'],rules[0]['photo_days']),
+                         (accounts.LEGACY_PRODUCT_KEY,[1],[4]))
+        self.assertFalse(accounts.products_configured(self.vault))
+        rules[0].update(product_key='test:item-a',photo_days=[1],reel_days=[4])
+        self.save_products(state,rules,confirmed=True)
+        self.assertTrue(accounts.products_configured(self.vault))
+        with self.assertRaises(accounts.AccountConflict):
+            self.tick(self.monday)
+        with self.assertRaises(accounts.AccountConflict):
+            accounts.save_schedules(self.vault,state['revision'],state['schedule_revision'],rows)
+        resumed = self.product_tick(self.monday + timedelta(minutes=1))
+        self.assertEqual((resumed['product_key'], resumed['media_type'], resumed['revision']),
+                         (accounts.LEGACY_PRODUCT_KEY,old['media_type'],old['revision']))
+
+    def test_products_and_formats_reserved_per_account_before_edits_and_restart(self):
+        stamp = self.monday - timedelta(minutes=601)  # Sunday 23:59 in Moscow
+        state, rows = self.products()
+        for row in rows: row.update(generation_time='23:59',publication_time='00:07',enabled=True)
+        rows[0].update(product_key='test:item-a',photo_days=[1],reel_days=[4])
+        rows[1].update(product_key='test:item-b',photo_days=[4],reel_days=[1])
+        self.save_products(state,rows,confirmed=True)
+        first = self.product_tick(stamp)
+        state, rows = self.products()
+        for row in rows: row.update(product_key=accounts.LEGACY_PRODUCT_KEY,enabled=False,photo_days=[],reel_days=[])
+        self.save_products(state,rows)
+        accounts.remove(self.vault,self.B,state['revision'])
+        second = self.product_tick(stamp + timedelta(minutes=1))
+        self.assertEqual({job['instagram_account_id']:(job['product_key'],job['media_type'],job['scheduled_at'])
+                          for job in (first,second)},
+                         {self.A:('test:item-a','image','2026-11-30T00:07:00+03:00'),
+                          self.B:('test:item-b','reel','2026-11-30T00:07:00+03:00')})
+        self.assertEqual(first['revision'],second['revision'])
+        self.assertTrue(schedule.skip_claim(self.vault,*self.binding(first),stamp)['skipped'])
+        self.assertTrue(schedule.skip_claim(self.vault,*self.binding(second),stamp)['skipped'])
+        self.assertFalse(self.product_tick(stamp+timedelta(days=7))['claimed'])
+
+    def test_product_manual_preview_uses_future_publication_weekday_and_paused_profile(self):
+        state, rows = self.products()
+        rows[1].update(product_key='test:item-b',publication_time='10:00',photo_days=[3],reel_days=[1])
+        self.save_products(state,rows,confirmed=True)
+        accounts.select_manual(self.vault,self.B,state['revision'])
+        before = accounts.manual_product(self.vault,self.monday - timedelta(seconds=1))
+        self.assertEqual(before, {'instagram_account_id':self.B,'product_key':'test:item-b',
+                                  'manual_plan':{'scheduled_at':'2026-11-30T10:00:00+03:00','media_type':'reel'}})
+        later = accounts.manual_product(self.vault,self.monday)
+        self.assertEqual(later['manual_plan'],{'scheduled_at':'2026-12-02T10:00:00+03:00','media_type':'image'})
+        state, rows = self.products()
+        rows[1].update(photo_days=[],reel_days=[])
+        self.save_products(state,rows)
+        self.assertIsNone(accounts.manual_product(self.vault,self.monday)['manual_plan'])
+
+    def test_product_changes_require_approved_catalog_rights_and_valid_week(self):
+        state, rows = self.products()
+        for change in (dict(photo_days=[1],reel_days=[1]),dict(reel_days=[True]),dict(photo_days=[0]),
+                       dict(photo_days='2'),dict(product_key={'bad':True}),dict(product_key='test:unknown'),
+                       dict(enabled=True,photo_days=[],reel_days=[])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.save_products(state,[dict(rows[0],**change),rows[1]],confirmed=True)
+        for row in rows: row['product_key'] = 'test:item-b'
+        with self.assertRaises(ValueError):
+            self.save_products(state,rows)
+        self.assertFalse(accounts.products_configured(self.vault))
+        self.save_products(state,rows,confirmed=True)
+        with self.assertRaises(accounts.AccountConflict):
+            self.save_products(state,rows,confirmed=True)
+        current, rules = self.products()
+        rules[0].update(photo_days=[2,3])
+        self.save_products(current,rules)
+        with closing(sqlite3.connect(self.vault.path)) as db:
+            self.assertEqual(dict(db.execute('SELECT account_id,product_key FROM cf_product_rights_audit')),
+                             {self.A:'test:item-b',self.B:'test:item-b'})
+
+    def test_retired_product_can_be_paused_and_cannot_be_reenabled(self):
+        state, rows = self.products()
+        rows[0]['product_key'] = 'test:item-a'
+        self.save_products(state,rows,confirmed=True)
+        state, rows = self.products()
+        rows[0]['enabled'] = False
+        retired = accounts.save_product_schedules(self.vault,state['revision'],state['schedule_revision'],rows,())
+        self.assertFalse(retired['accounts'][0]['enabled'])
+        rows[0]['enabled'] = True
+        with self.assertRaises(ValueError):
+            accounts.save_product_schedules(self.vault,retired['revision'],retired['schedule_revision'],rows,())

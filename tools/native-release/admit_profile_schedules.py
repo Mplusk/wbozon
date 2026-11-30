@@ -13,6 +13,11 @@ APPROVED = 'b337a36aa093f59832564bb33244dbf935b2a10c371594dcde464409fdebeb49'
 CONTROLLER_SHA = '5d245ddd89d0550bd890b8cc5864bcb1ad681ca4e79372fdb6fb290bbad16b49'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-profile-schedules-v1')
+PRODUCT_STAGE = Path('/var/lib/3dprinta-product-weekdays-v1')
+PROFILES = (BASE, PREVIOUS, APPROVED, CONTROLLER_SHA)
+PRODUCTS = ('3298500aafaf2e2e45ac999bebc3bda9fa8b8765', APPROVED,
+            '8e6df7e5a33264c717cb272f0fed5150c3aa9c4d3e9bb74ba2e00e7db659d935',
+            'c16a3bf07f3511cbc4ac09bf2dbcbfc6720afc85a7c3486bd71265fe16483bf0')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -49,30 +54,34 @@ def load_guard(name):
     return module
 
 
-def candidate(current):
+def candidate(current, policy=PROFILES):
     """The only allowed difference is adding a single literal to the end of the tuple."""
-    if not re.fullmatch(r'[0-9a-f]{64}', APPROVED) or APPROVED == PREVIOUS:
+    _, previous, approved, controller_sha = policy
+    if policy not in (PROFILES, PRODUCTS) or not re.fullmatch(r'[0-9a-f]{64}', approved) or approved == previous:
         raise ValueError('Reviewed inventory required')
-    previous_line = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    addition = ("    '" + APPROVED + "',\n").encode('ascii')
+    previous_line = ("    '" + previous + "',\n").encode('ascii')
+    addition = ("    '" + approved + "',\n").encode('ascii')
     anchor = previous_line + b')\n'
     successor = previous_line + addition + b')\n'
     if current.count(successor) == 1:
         base = current.replace(successor, anchor, 1)
     else:
         base = current
-    if digest(base) != CONTROLLER_SHA or base.count(anchor) != 1:
+    if digest(base) != controller_sha or base.count(anchor) != 1:
         raise ValueError('Unknown installed controller')
     return base.replace(anchor, successor, 1)
 
 
 def main():
     import fcntl
+    stage = Path(__file__).parent
     if (sys.platform != 'linux' or os.geteuid() != 0 or not sys.flags.isolated or
             not sys.dont_write_bytecode or sys.argv[1:] not in (['check'], ['apply']) or
-            Path(__file__) != STAGE / 'admit_profile_schedules.py'):
+            stage not in (STAGE, PRODUCT_STAGE) or Path(__file__).name != 'admit_profile_schedules.py'):
         raise ValueError('Run the verified staged helper with isolated system Python')
-    private_directory(STAGE)
+    policy = PRODUCTS if stage == PRODUCT_STAGE else PROFILES
+    base, previous, _, controller_sha = policy
+    private_directory(stage)
     private_directory(BUNDLE)
     guards = load_guard('controller_upgrade.py')
     source = load_guard('controller_source_gate.py')
@@ -85,7 +94,7 @@ def main():
         release.check_lock(fd, guards.STATE / 'deploy.lock')
         controller = guards.INSTALLED / 'cd.py'
         current = guards.read(controller, 0, {0o644})
-        new = candidate(current)
+        new = candidate(current, policy)
         guards.verify_cache(guards.INSTALLED, 'cd.py', 0)
         pins = {**source.PINS, 'cd.py': digest(current)}
         sources = source.read_sources(guards.INSTALLED, pins, owner=0)
@@ -94,10 +103,10 @@ def main():
         cd = modules['cd']
         host = modules['release_host'].Host(cd.CONFIG)
         txn = cd.Transaction(host)
-        release.verify(host, txn, cd.market_inventory, lock_fd=fd, expected_commit=BASE, expected_inventory=PREVIOUS)
+        release.verify(host, txn, cd.market_inventory, lock_fd=fd, expected_commit=base, expected_inventory=previous)
         if sys.argv[1] == 'apply':
             if current != new:
-                guards._replace(guards.INSTALLED, 'cd.py', CONTROLLER_SHA, new, 0)
+                guards._replace(guards.INSTALLED, 'cd.py', controller_sha, new, 0)
             # On retry this also completes a directory fsync interrupted after rename.
             guards._sync(guards.INSTALLED)
             if guards.read(controller, 0, {0o644}) != new:
