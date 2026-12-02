@@ -88,6 +88,8 @@ MARKET_REPORT_SUCCESSORS = (
     'b337a36aa093f59832564bb33244dbf935b2a10c371594dcde464409fdebeb49',
     '8e6df7e5a33264c717cb272f0fed5150c3aa9c4d3e9bb74ba2e00e7db659d935',
     '50f59bfdc8cd7d2d6b2dff0a69be417a28212fdc2733a6a8ff7d8fc157400dfc',
+    # Ozon numbered realization reports, marking and catalog updates.
+    '4ce5784c5784539ae7a792cd195026c9b0ff9bf6811362ecaa8bd2bf2fe0b339',
 )
 
 
