@@ -224,8 +224,10 @@ def _numbered_reports(args, data, creds):
             'create_report': 'ozon_post_v1_report_finance_realization_number_posting_create',
             'check_report': 'ozon_get_report_details',
             'confirmation_required': True,
+            'required_key_access': 'catalog_operations',
             'instructions': ('Чтобы сформировать позаказный XLSX по номеру, используйте '
-                'market_api_propose и подтвердите действие в кабинете. Затем проверьте '
+                'MCP-ключ «Полный каталог Ozon и WB · чтение и запросы на изменение»: '
+                'вызовите market_api_propose и подтвердите действие в кабинете. Затем проверьте '
                 'результат через market_api_status и готовность через market_api_read '
                 'с operation_id=ozon_get_report_details. '
                 'Номера отчётов сами по себе не содержат показателей артикула.')},

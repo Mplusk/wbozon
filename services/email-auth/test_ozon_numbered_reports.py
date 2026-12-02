@@ -39,6 +39,7 @@ class NumberedReportTests(unittest.TestCase):
         self.assertEqual(result['status'], 'report_generation_required')
         self.assertEqual([r['number'] for r in result['reports']], ['REPORT-1', 'REPORT-2'])
         self.assertTrue(result['next_steps']['confirmation_required'])
+        self.assertEqual(result['next_steps']['required_key_access'], 'catalog_operations')
         self.assertIsNone(result['observed_delivery_units'])
         self.assertFalse(result['complete'])
         self.assertNotIn('ignore', json.dumps(result))
