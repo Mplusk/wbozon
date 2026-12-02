@@ -9,6 +9,18 @@ class OzonBridgeTests(unittest.TestCase):
     def setUp(self):
         self.creds = {'client_id': 'id-secret', 'api_key': 'api-secret'}
 
+    def test_total_items_works_without_legacy_total_and_missing_cursor_is_not_complete(self):
+        for operation in ('ozon_products', 'ozon_prices'):
+            data = {'items': [{'product_id': 1}], 'total_items': 2}
+            envelope = {'result': data} if operation == 'ozon_products' else data
+            with self.subTest(operation=operation):
+                result = ozon.project_response(operation, {'limit': 1}, envelope, self.creds)
+                self.assertEqual(result['total_items'], 2)
+                self.assertFalse(result['complete'])
+                self.assertIsNone(result['next_cursor'])
+                data['total_items'] = 1
+                self.assertTrue(ozon.project_response(operation, {'limit': 1}, envelope, self.creds)['complete'])
+
     def test_product_pagination_is_sent_to_fixed_read_endpoint(self):
         req = ozon.build_request('ozon_products', {'limit': 17, 'last_id': 'next-page'}, self.creds)
         self.assertEqual(req.full_url, 'https://api-seller.ozon.ru/v3/product/list')

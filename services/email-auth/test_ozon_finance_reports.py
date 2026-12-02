@@ -159,7 +159,8 @@ class OzonFinanceReportTests(unittest.TestCase):
                 {**DAY_ARGS,'posting_number':CREDS['api_key']},daily_payload(),CREDS)
 
     def test_monthly_report_uses_month_and_keeps_return_sign(self):
-        req=ozon_mcp.build_request('ozon_realization_article_month',MONTH_ARGS,CREDS)
+        with patch.object(ozon_realization,'uses_numbered_reports',return_value=False):
+            req=ozon_mcp.build_request('ozon_realization_article_month',MONTH_ARGS,CREDS)
         self.assertEqual(req.full_url,'https://api-seller.ozon.ru/v1/finance/realization/posting')
         self.assertEqual(json.loads(req.data),{'year':2026,'month':10})
         result=ozon_mcp.project_response('ozon_realization_article_month',

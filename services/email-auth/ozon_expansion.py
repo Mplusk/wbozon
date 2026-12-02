@@ -291,6 +291,8 @@ def _stocks(name, args, request):
             raise ValueError("Invalid Ozon total_items")
         if not args.get("cursor") and total == len(cards):
             cursor,done=None,True
+        elif not args.get("cursor") and total is not None and total > len(cards) and not cursor:
+            done=False
         return result(data, cursor, complete=done, quantity_unit="pcs", total_items=total)
     if "date_from" in args:
         return request.stock_history(args)

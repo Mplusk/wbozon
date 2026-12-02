@@ -229,7 +229,7 @@ def _provider_read(operation, args, creds, *, request_timeout=15, absolute_deadl
             raw=resp.read(512001)
             if len(raw)>512000: raise finance_gate.ProviderResponseTooLarge('Provider response too large')
             data=decode_provider_payload(raw,preserve_decimal=operation in ('ozon_orders_analytics','ozon_realization_article_month',ozon_mcp.ozon_fbo.BUNDLE),
-                                         reject_duplicates=operation in ('ozon_products','ozon_posting_status','ozon_posting_candidates','ozon_realization_article_month','ozon_accrual_day','ozon_return_events',ozon_mcp.ozon_unallocated.OPERATION) or operation in ozon_mcp.ozon_details.OPERATIONS or operation in ozon_mcp.ozon_fbo.ENDPOINTS)
+                                         reject_duplicates=operation in ('ozon_products','ozon_product_marking','ozon_posting_status','ozon_posting_candidates','ozon_realization_article_month','ozon_accrual_day','ozon_return_events',ozon_mcp.ozon_unallocated.OPERATION) or operation in ozon_mcp.ozon_details.OPERATIONS or operation in ozon_mcp.ozon_fbo.ENDPOINTS)
         except (finance_gate.ProviderResponseTooLarge, urllib.error.HTTPError): raise
         except TimeoutError: raise finance_gate.ProviderBodyTimeout('Provider response timed out') from None
         except urllib.error.URLError as exc:
@@ -239,7 +239,7 @@ def _provider_read(operation, args, creds, *, request_timeout=15, absolute_deadl
             message='Duplicate provider JSON key' if str(exc)=='Duplicate provider JSON key' else 'Invalid provider response'
             raise finance_gate.ProviderResponseInvalid(message) from None
         except Exception: raise finance_gate.ProviderResponseInvalid('Invalid provider response') from None
-    try: result=ozon_mcp.project_response(operation,args,data,creds)
+    try: result=ozon_mcp.project_response(operation,args,data,creds,source_endpoint=req.full_url)
     except Exception: raise finance_gate.ProviderResponseInvalid('Invalid provider response') from None
     if operation == ozon_mcp.ozon_unallocated.OPERATION and args.get('include_types', True):
         deadline = started + PROVIDER_DEADLINE_SECONDS - 2 if absolute_deadline is None else absolute_deadline
@@ -368,7 +368,7 @@ PROVIDER_STARTUP_SECONDS = 30
 FAST_READ_TOTAL_SECONDS = 24  # Reserve time for the enclosing 30-second HTTP worker.
 REPORT_WORKERS = (frozenset(market_specs.TOOLS) - finance_gate.FINANCE_OPERATIONS - {'mcp_health'}) | {'archive_market_day'}
 PREPARED_OPERATIONS = REPORT_WORKERS | frozenset(('market_api_read','market_api_propose','ozon_products',
-    'ozon_prices','wb_products','wb_prices','wb_commissions','wb_box_tariffs'))
+    'ozon_prices','ozon_product_marking','wb_products','wb_prices','wb_commissions','wb_box_tariffs'))
 PROVIDER_WORKER = os.path.realpath(__file__)
 
 def _prepare_provider_worker(operation):

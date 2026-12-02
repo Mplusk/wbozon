@@ -97,5 +97,11 @@
     "url": "https://docs.ozon.com/api/seller/swagger.json",
     "sha256": "bb508ef79f58500849958f66a37e350c8e94ab0734dd5d8e8e19ed54f4aee2d9",
     "checked_on": "2026-11-19"
+  },
+  "ozon-seller-ru-20261202": {
+    "filename": "ozon-seller-ru-20261202.json",
+    "url": "https://docs.ozon.com/api/seller/swagger.json",
+    "sha256": "f86c312e80c4ff285aacc079538b7ca0c9d72174533968a1355c4295c5943050",
+    "checked_on": "2026-12-02"
   }
 }

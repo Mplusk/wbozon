@@ -425,6 +425,11 @@ def accounting(args, wires, mapping, wb_finance, ozon_finance):
                 "status",
                 "matched_rows",
                 "financial_completeness",
+                "reason",
+                "reports",
+                "report_count",
+                "next_steps",
+                "legacy_source_warning",
                 "http_status",
                 "retry_after_seconds",
             )

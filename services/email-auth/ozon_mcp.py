@@ -18,11 +18,12 @@ import ozon_return_events
 import ozon_fbo
 import ozon_supply_allocation
 import ozon_unallocated
+import ozon_marking
 
 OPERATIONS = frozenset({'ozon_products', 'ozon_prices', 'ozon_orders_analytics', 'ozon_posting_status', 'ozon_posting_candidates',
                         ozon_article_summary.OPERATION, ozon_realization.OPERATION,
                         ozon_accrual_day.OPERATION, ozon_return_events.OPERATION, ozon_unallocated.OPERATION,
-                        ozon_supply_allocation.OPERATION, *ozon_fbo.ENDPOINTS}) | ozon_details.OPERATIONS
+                        ozon_supply_allocation.OPERATION, ozon_marking.OPERATION, *ozon_fbo.ENDPOINTS}) | ozon_details.OPERATIONS
 PRICE_FIELDS = ('auto_action_enabled', 'currency_code', 'marketing_seller_price',
                 'min_price', 'net_price', 'old_price', 'price', 'retail_price',
                 'vat')
@@ -142,6 +143,8 @@ def _page_identity(items):
 def validate_args(operation, args):
     """Reject unexpected keys and types. One request reads at most 100 rows."""
     if operation not in OPERATIONS or not isinstance(args, dict): raise ValueError('Invalid Ozon operation')
+    if operation == ozon_marking.OPERATION:
+        return ozon_marking.validate_args(args)
     if operation in ('ozon_article_summary','ozon_posting_accruals') and 'discover_postings' in args:
         import posting_discovery
         return posting_discovery.validate(operation,args)
@@ -192,6 +195,8 @@ def validate_args(operation, args):
 def build_request(operation, args, creds):
     """Construct a request to a fixed Ozon endpoint with credentials in headers."""
     validate_args(operation, args)
+    if operation == ozon_marking.OPERATION:
+        return ozon_marking.build_request(args, creds)
     if operation in ozon_fbo.ENDPOINTS:
         return ozon_fbo.build_request(operation, args, creds)
     if operation == ozon_unallocated.OPERATION:
@@ -227,10 +232,12 @@ def build_request(operation, args, creds):
                  'Content-Type': 'application/json'}, method='POST')
 
 
-def project_response(operation, args, data, creds):
+def project_response(operation, args, data, creds, *, source_endpoint=None):
     """Return allowlisted fields and an intact next-page cursor without secrets."""
     validate_args(operation, args)
     if not isinstance(data, dict): raise ValueError('Invalid provider response')
+    if operation == ozon_marking.OPERATION:
+        return ozon_marking.project_response(args, data, creds)
     if operation in ozon_fbo.ENDPOINTS:
         return ozon_fbo.project_response(operation, args, data)
     if operation == ozon_unallocated.OPERATION:
@@ -238,7 +245,7 @@ def project_response(operation, args, data, creds):
     if operation in (ozon_article_summary.OPERATION, ozon_supply_allocation.OPERATION):
         raise ValueError('Composite operation has no single response')
     if operation == ozon_realization.OPERATION:
-        return ozon_realization.project_response(args, data, creds)
+        return ozon_realization.project_response(args, data, creds, source_endpoint=source_endpoint)
     if operation == ozon_accrual_day.OPERATION:
         return ozon_accrual_day.project_response(args, data, creds)
     if operation == ozon_return_events.OPERATION:
@@ -300,7 +307,7 @@ def project_response(operation, args, data, creds):
                     if isinstance(declared, dict) else clean(declared))
         out.append(item)
     cursor_key = 'last_id' if operation == 'ozon_products' else 'cursor'
-    missing_cursor = operation == 'ozon_products' and cursor_key not in parent
+    missing_cursor = cursor_key not in parent
     cursor = None if missing_cursor else parent.get(cursor_key, '')
     if not missing_cursor and not _string(cursor, 512): raise ValueError('Invalid provider cursor')
     # Never turn a redacted cursor into a false end-of-pagination signal.
@@ -311,6 +318,9 @@ def project_response(operation, args, data, creds):
     if total is not None and (type(total) is not int or total < 0):
         raise ValueError('Invalid Ozon total_items')
     exhausted = (not args.get(cursor_key) and total == len(rows)) or (not missing_cursor and not cursor)
+    if not args.get(cursor_key) and total is not None and total > len(rows) and not cursor:
+        # A missing or empty cursor cannot explain a larger documented total.
+        exhausted = False
     result.update(total_items=total, complete=exhausted, next_cursor=None if exhausted else cursor)
     if operation == 'ozon_products':
         result['pagination_state'] = ('cursor_missing' if missing_cursor else

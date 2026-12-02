@@ -16,6 +16,10 @@ import ozon_details
 
 OPERATION = 'ozon_realization_article_month'
 ENDPOINT = 'https://api-seller.ozon.ru/v1/finance/realization/posting'
+NUMBER_LIST_ENDPOINT = 'https://api-seller.ozon.ru/v1/report/finance/realization/list'
+LEGACY_SHUTDOWN = date(2027, 1, 17)
+LEGACY_WARNING = ('Старый метод Ozon не возвращает отчёты, сформированные после 1 ноября 2026 года, '
+                  'и будет отключён 17 января 2027 года. Полнота за прошлые месяцы не подтверждена.')
 COMMISSION_FIELDS = ('price_per_instance', 'amount', 'compensation', 'commission', 'bonus',
                      'standard_fee', 'total', 'stars', 'bank_coinvestment', 'pick_up_point_coinvestment')
 
@@ -160,12 +164,73 @@ def validate_args(args):
         raise ValueError('Invalid report view')
 
 
+def uses_numbered_reports(args, today=None):
+    """New reports are not exposed by the legacy endpoint after 1 Nov 2026."""
+    validate_args(args)
+    return (args['year'], args['month']) >= (2026, 11) or (today or date.today()) >= LEGACY_SHUTDOWN
+
+
 def build_request(args, creds):
     validate_args(args)
-    body = {'year': args['year'], 'month': args['month']}
-    return urllib.request.Request(ENDPOINT, data=json.dumps(body).encode('utf-8'), method='POST',
+    if uses_numbered_reports(args):
+        start = date(args['year'], args['month'], 1)
+        end = date(args['year'], args['month'], calendar.monthrange(args['year'], args['month'])[1])
+        endpoint = NUMBER_LIST_ENDPOINT
+        body = {'from': start.isoformat(), 'to': end.isoformat()}
+    else:
+        endpoint = ENDPOINT
+        body = {'year': args['year'], 'month': args['month']}
+    return urllib.request.Request(endpoint, data=json.dumps(body).encode('utf-8'), method='POST',
         headers={'Client-Id': creds['client_id'], 'Api-Key': creds['api_key'],
                  'Content-Type': 'application/json'})
+
+
+def _numbered_reports(args, data, creds):
+    """List report numbers only; creating an XLSX requires owner approval."""
+    rows = data.get('reports', [])
+    if rows is None:
+        rows = []
+    ozon_details._items(rows, 1000)
+    secret = creds.get('api_key') if isinstance(creds.get('api_key'), str) else None
+    reports, seen, issues = [], set(), set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('Invalid realization report entry')
+        number = row.get('number')
+        number = None if number in (None, '') else ozon_details._text(number, 256, secret=secret)
+        if number is None:
+            issues.add('report_number_missing')
+        elif number in seen:
+            issues.add('duplicate_report_number')
+        else:
+            seen.add(number)
+        period = {}
+        for field in ('from', 'to'):
+            value = row.get(field)
+            period[field] = None if value in (None, '') else ozon_details._text(value, 64, secret=secret)
+            if period[field] is None:
+                issues.add('report_period_missing')
+        reports.append({'number': number, **period})
+    return {
+        'status': 'report_generation_required' if seen else 'no_numbered_reports_returned',
+        'reason': 'ozon_numbered_report_workflow',
+        'source': 'Ozon Seller API /v1/report/finance/realization/list',
+        'offer_id': args.get('offer_id'), 'year': args['year'], 'month': args['month'],
+        'period_basis': 'realization_report_month', 'order_date_filter_used': False,
+        'reports': reports, 'report_count': len(reports), 'issues': sorted(issues),
+        'observed_delivery_units': None, 'observed_return_units_signed': None,
+        'matched_rows': None, 'financial_completeness': 'not_verified', 'complete': False,
+        'next_steps': {
+            'create_report': 'ozon_post_v1_report_finance_realization_number_posting_create',
+            'check_report': 'ozon_get_report_details',
+            'confirmation_required': True,
+            'instructions': ('Чтобы сформировать позаказный XLSX по номеру, используйте '
+                'market_api_propose и подтвердите действие в кабинете. Затем проверьте '
+                'результат через market_api_status и готовность через market_api_read '
+                'с operation_id=ozon_get_report_details. '
+                'Номера отчётов сами по себе не содержат показателей артикула.')},
+        'read_only': True, 'untrusted_data': True,
+    }
 
 
 def _decimal(value):
@@ -213,9 +278,20 @@ def _realization_summary(rows, currency):
     return result
 
 
-def project_response(args, data, creds):
+def project_response(args, data, creds, *, source_endpoint=None):
     validate_args(args)
     args=dict(args)
+    if source_endpoint not in (None, ENDPOINT, NUMBER_LIST_ENDPOINT):
+        raise ValueError('Invalid realization source')
+    numbered = (source_endpoint == NUMBER_LIST_ENDPOINT or
+                source_endpoint is None and isinstance(data, dict) and
+                ('reports' in data or (args['year'], args['month']) >= (2026, 11)))
+    if numbered:
+        if not isinstance(data, dict):
+            raise ValueError('Invalid realization report list')
+        if 'reports' not in data and ('header' in data or 'rows' in data):
+            raise ValueError('Unexpected legacy realization response')
+        return _numbered_reports(args, data, creds)
     if not isinstance(data, dict) or not isinstance(data.get('header'), dict):
         raise ValueError('Invalid realization report')
     source_rows=data.get('rows')
@@ -244,7 +320,7 @@ def project_response(args, data, creds):
     identity_page=_monthly_identity_page(rows,secret,args)
     identity=scan_identity_pages([identity_page],IdentityScope.MONTHLY_RESPONSE,secret=secret)
     if identity['conflict_count'] or identity['missing_count']:
-        return {'status':'blocked',
+        return {'status':'blocked', 'legacy_source_warning': LEGACY_WARNING,
             'reason':'sku_offer_id_conflict' if identity['conflict_count'] else 'identity_incomplete',
             'source':'Ozon Seller API /v1/finance/realization/posting',
             'offer_id':args.get('offer_id'),'year':args['year'],'month':args['month'],
@@ -292,7 +368,8 @@ def project_response(args, data, creds):
         groups={}
         for row in selected:
             groups.setdefault(row['offer_id'],[]).append(row)
-        return {'items':[dict(article=offer,offer_id=offer,skus=sorted({r['sku'] for r in group},key=int),
+        return {'legacy_source_warning': LEGACY_WARNING,
+                'items':[dict(article=offer,offer_id=offer,skus=sorted({r['sku'] for r in group},key=int),
                               matched_rows=len(group),currency=currency,**_realization_summary(group,currency))
                          for offer,group in sorted(groups.items())],
                 'selected_rows':selected if args.get('view')=='details' else None,
@@ -303,6 +380,7 @@ def project_response(args, data, creds):
     delivered = _reported_quantity(delivery_rows)
     returned = _reported_quantity(return_rows)
     result = {'status':'partial','source': 'Ozon Seller API /v1/finance/realization/posting',
+            'legacy_source_warning': LEGACY_WARNING,
             'offer_id': args['offer_id'], 'year': args['year'], 'month': args['month'],
             'period_basis': 'realization_report_month', 'order_date_filter_used': False,
             'report_start_date': report_start, 'report_end_date': report_stop, 'currency': currency,

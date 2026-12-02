@@ -118,8 +118,25 @@ class CatalogTests(unittest.TestCase):
               'fingerprint':actions.fingerprint(args['operation_id'],args['input'])}
         return key,token,args,pid,form
 
+    def test_new_ozon_marking_routes_preserve_write_approval_boundary(self):
+        for operation, body in (
+            ('ozon_product_marking_info', {'limit': 1, 'skus': ['42']}),
+            ('ozon_product_mismatches', {'skus': ['42']}),
+        ):
+            catalog.validate('market_api_read', {'operation_id': operation, 'input': {'body': body}})
+            self.assertEqual(catalog.find_route(operation)['category'], 'read')
+        for operation in ('ozon_product_marking_gtin_add', 'ozon_product_marking_gtin_delete'):
+            args = {'operation_id': operation, 'input': {'body': {'sku_gtin_pairs': [
+                {'sku': 42, 'gtin': '04601234567890'}]}}, 'request_id': 'synthetic-request-1234'}
+            catalog.validate('market_api_propose', args)
+            with self.assertRaises(ValueError):
+                catalog.validate('market_api_read', {k:v for k,v in args.items() if k != 'request_id'})
+            self.assertEqual(catalog.find_route(operation)['effect'], 'business_mutation')
+        cutoff = catalog.find_route('ozon_set_shipping_date')
+        self.assertEqual((cutoff['lifecycle'], cutoff['sunset_date']), ('deprecated', '2026-12-20'))
+
     def test_catalogue_and_strict_authorization(self):
-        self.assertEqual(len(catalog.routes()),809)
+        self.assertEqual(len(catalog.routes()),813)
         identifiers=list(catalog.routes())
         for operation in (identifiers[0],identifiers[len(identifiers)//2],identifiers[-1]):
             self.assertEqual(catalog.find_route(operation),catalog.routes()[operation])

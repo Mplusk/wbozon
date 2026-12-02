@@ -130,7 +130,10 @@ def regulated_ozon(name,args,wire):
         with market_cooldown.worker(wire.gate_dir,wire.creds):
             return portal._provider_read(name,args,wire.creds,absolute_deadline=wire.deadline)
     portal.finance_request_preflight(name,args,wire.creds)
-    with wire.progress("composite-finance-v2",[name,args]) as (cached,save):
+    # Numbered realization reports replace the legacy endpoint. Do not reuse
+    # prior cached results that may omit reports formed after 1 November 2026.
+    namespace = "composite-realization-numbered-v1" if name == "ozon_realization_article_month" else "composite-finance-v2"
+    with wire.progress(namespace,[name,args]) as (cached,save):
         checked = cached.get("verified_snapshot_at") if cached else None
         if cached and (checked is None or time.time() < checked + 3600):
             return cached

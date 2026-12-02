@@ -7,6 +7,7 @@
 !yandex_backup_admin.py
 !yandex_restore_admin.py
 !ozon_mcp.py
+!ozon_marking.py
 !ozon_details.py
 !ozon_article_summary.py
 !ozon_realization.py

@@ -120,6 +120,15 @@ class OzonExpansionContracts(unittest.TestCase):
         self.assertEqual(out['items'][0]['present'], 4)
         self.assertIsNone(out['items'][0].get('reserved'))
 
+    def test_stocks_total_items_without_cursor_does_not_claim_all_rows(self):
+        path = '/v4/product/info/stocks'
+        data = {'items': [{'offer_id': ARTICLE, 'product_id': 701,
+                           'stocks': [{'sku': 101, 'type': 'fbo', 'present': 4}]}],
+                'total_items': 2}
+        out, _ = self.read('ozon_stocks', {'article': ARTICLE}, {path: data})
+        self.assertEqual(out['total_items'], 2)
+        self.assertFalse(out['complete'])
+
     def test_stocks_repeated_cursor_does_not_report_completion(self):
         path = '/v4/product/info/stocks'
         provider = SellerFixture({path: {'items': [], 'cursor': 'repeat', 'total_items': 1}})

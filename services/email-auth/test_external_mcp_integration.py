@@ -144,7 +144,7 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         result=self.mcp(message,token)
         self.assertEqual(result['headers'].get('Cache-Control'),'no-store')
         names={tool['name'] for tool in json.loads(result['body'])['result']['tools']}
-        self.assertEqual(names, {'ozon_products','ozon_product_info','ozon_accrual_types','ozon_accrual_day','ozon_article_summary','ozon_realization_article_month','ozon_return_events',
+        self.assertEqual(names, {'ozon_products','ozon_product_info','ozon_product_marking','ozon_accrual_types','ozon_accrual_day','ozon_article_summary','ozon_realization_article_month','ozon_return_events',
                                  'ozon_unallocated_accruals','ozon_fbo_supply_orders','ozon_fbo_supply_details','ozon_fbo_supply_items','ozon_fbo_volume_allocation',
                                  'ozon_posting_accruals','ozon_prices','ozon_orders_analytics',
                                  'ozon_posting_status','ozon_posting_candidates','wb_products','wb_prices','wb_commissions',

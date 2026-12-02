@@ -5,7 +5,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && \
     groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home app
 COPY app.py portal.py smoke.py candidate.py ozon_mcp.py ozon_details.py ozon_article_summary.py ozon_realization.py ozon_accrual_day.py ozon_return_events.py ozon_posting_status.py finance_gate.py market_cooldown.py wb_mcp.py external_keys.py external_mcp.py oauth_mcp.py gunicorn.conf.py ui.py ./
-COPY ozon_unallocated.py ozon_fbo.py ozon_supply_allocation.py ./
+COPY ozon_unallocated.py ozon_fbo.py ozon_supply_allocation.py ozon_marking.py ./
 COPY avito_mcp.py avito_views.py avito_contracts.json ./
 COPY market_catalog.py market_actions.py market_https.py market_routes.jsonl ozon_review_reply.py ./
 COPY market_specs.py market_transport.py expansion_gateway.py ozon_expansion.py ozon_performance.py wb_expansion.py supply_plan.py seller_reports.py ./

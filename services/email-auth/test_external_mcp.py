@@ -39,7 +39,7 @@ class ExternalMCPTests(unittest.TestCase):
     def test_read_only_tool_list_and_matching_validation(self):
         out=self.request(self.rpc('tools/list'),headers={'HTTP_MCP_PROTOCOL_VERSION':'2025-11-25'})
         tools=out['body']['result']['tools']
-        self.assertEqual({t['name'] for t in tools}, {'ozon_products','ozon_product_info','ozon_accrual_types','ozon_accrual_day','ozon_posting_accruals','ozon_article_summary','ozon_realization_article_month','ozon_return_events','ozon_prices','ozon_orders_analytics','ozon_posting_status','ozon_posting_candidates','wb_products','wb_prices','wb_commissions','wb_box_tariffs','wb_sales_summary',
+        self.assertEqual({t['name'] for t in tools}, {'ozon_products','ozon_product_info','ozon_product_marking','ozon_accrual_types','ozon_accrual_day','ozon_posting_accruals','ozon_article_summary','ozon_realization_article_month','ozon_return_events','ozon_prices','ozon_orders_analytics','ozon_posting_status','ozon_posting_candidates','wb_products','wb_prices','wb_commissions','wb_box_tariffs','wb_sales_summary',
             'ozon_unallocated_accruals','ozon_fbo_supply_orders','ozon_fbo_supply_details','ozon_fbo_supply_items','ozon_fbo_volume_allocation'}
             | (set(mcp.market_specs.TOOLS) - mcp.market_specs.seller_reports.GROUPS.keys()))
         self.assertTrue(all(t['annotations']['readOnlyHint'] and not t['annotations']['destructiveHint'] for t in tools))
@@ -54,6 +54,12 @@ class ExternalMCPTests(unittest.TestCase):
         self.assertEqual(out['body']['id'],'client-id')
         self.assertEqual(self.calls,[('key-id','wb_prices',params['arguments'])])
         self.assertTrue(json.loads(out['body']['result']['content'][0]['text'])['read_only'])
+
+    def test_new_marking_tool_is_read_only_and_dispatches_skus(self):
+        params={'name':'ozon_product_marking','arguments':{'skus':['9007199254740993'],'limit':1}}
+        out=self.request(self.rpc('tools/call',params))
+        self.assertNotIn('error',out['body'])
+        self.assertEqual(self.calls,[('key-id','ozon_product_marking',params['arguments'])])
 
     def test_oversized_tool_result_is_explicit_and_not_silently_truncated(self):
         params={'name':'ozon_posting_accruals','arguments':{'posting_numbers':['A'],'view':'details'}}
