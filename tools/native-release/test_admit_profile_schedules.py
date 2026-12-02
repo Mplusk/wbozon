@@ -6,8 +6,22 @@ from unittest.mock import patch
 import admit_profile_schedules as admission
 
 
+OZON_INVENTORY = '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2'
+OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
+                 + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
+ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
+
+
+def analytics_controller():
+    current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+    previous = current.replace(OZON_ADDITION, b'', 1)
+    if current.count(OZON_ADDITION) != 1 or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA:
+        raise AssertionError('Unexpected Ozon controller')
+    return previous
+
+
 def products_controller():
-    installed = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+    installed = analytics_controller()
     addition = ("    '" + admission.ANALYTICS[2] + "',\n").encode('ascii')
     previous = installed.replace(addition, b'', 1)
     if installed.count(addition) != 1 or admission.digest(previous) != admission.ANALYTICS[3]:
@@ -53,7 +67,7 @@ class AdmissionTests(unittest.TestCase):
             admission.candidate(accounts_controller(), admission.PRODUCTS)
 
     def test_analytics_successor(self):
-        new = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        new = analytics_controller()
         self.assertEqual(admission.candidate(products_controller(), admission.ANALYTICS), new)
         self.assertEqual(admission.candidate(new, admission.ANALYTICS), new)
         with self.assertRaises(ValueError):
@@ -65,7 +79,8 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(admission.PREVIOUS,admission.APPROVED), (admission.APPROVED,admission.PREVIOUS)]:
             with patch.object(cd, 'market_inventory', side_effect=[src,dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
-        with patch.object(cd, 'market_inventory', side_effect=[cd.MARKET_REPORT_SUCCESSORS[-5], admission.APPROVED]):
+        unrelated_predecessor = cd.MARKET_REPORT_SUCCESSORS[cd.MARKET_REPORT_SUCCESSORS.index(admission.PREVIOUS) - 1]
+        with patch.object(cd, 'market_inventory', side_effect=[unrelated_predecessor, admission.APPROVED]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
         for src, dst in [(admission.APPROVED, admission.PRODUCTS[2]), (admission.PRODUCTS[2], admission.APPROVED)]:
@@ -74,3 +89,9 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(admission.PRODUCTS[2], admission.ANALYTICS[2]), (admission.ANALYTICS[2], admission.PRODUCTS[2])]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        for src, dst in [(admission.ANALYTICS[2], OZON_INVENTORY), (OZON_INVENTORY, admission.ANALYTICS[2])]:
+            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
+                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        with patch.object(cd, 'market_inventory', side_effect=[admission.PRODUCTS[2], OZON_INVENTORY]):
+            with self.assertRaises(cd.ReleaseError):
+                cd.market_transition('old','new')
