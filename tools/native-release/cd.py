@@ -28,6 +28,7 @@ SCOPED_KEYS_SCHEMA = '01adb0bd15e847f9d1fadccb4b45169c0271bb00a15f7667d69d796787
 ACTION_SCHEMAS = (
     '990bf1ca3f3cd956f47988c1b16ad9bfe6d60ca16c2fc8fb5eed8f6933bf7ac1',
     '77095318a0bc7ac1136afb4be823e28a6c5b98c0bde07296708183e5cde1f0fd',
+    '51061c0e78da7c5c873dc44267cf13a539d76a90e43b6c89976bf11047953b7d',
 )
 CALCULATOR_SCHEMA = 'c4971f834854e57c45466f15ae4c32a69c7e01de08b2eb16906519d45ce9cdca'
 # The additive draft table is readable by the previous calculator release.
@@ -90,6 +91,8 @@ MARKET_REPORT_SUCCESSORS = (
     '50f59bfdc8cd7d2d6b2dff0a69be417a28212fdc2733a6a8ff7d8fc157400dfc',
     # Ozon numbered realization reports, marking and catalog updates.
     '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2',
+    # Owner-confirmed price and promotion proposals with revalidation.
+    '515136f91793b400242972b561abd3a14506ce866ea6bec2c64832e265a6e4f7',
 )
 
 

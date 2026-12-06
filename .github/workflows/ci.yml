@@ -211,6 +211,14 @@ jobs:
           PY
           )
           PYTHONDONTWRITEBYTECODE=1 "$venv/bin/python" "$bundle/test_native.py"
+      - name: Verify checked price rollback against the previous release
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e 7be6e024ada4bb0d397d06cf2eed3092441fe92b:services/email-auth
+          cd services/email-auth
+          "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -m unittest -v \
+            test_checked_price_gateway.CheckedPriceGatewayTests.test_exact_previous_release_cannot_approve_checked_pending_or_unknown
       - name: Exercise draining and crash recovery on a separate local systemd portal
         shell: bash
         run: |
@@ -438,6 +446,9 @@ jobs:
           factory_analytics="$RUNNER_TEMP/factory-analytics-active/service"
           mkdir -p "$factory_analytics"
           git -c core.autocrlf=false archive 86487874d7f10578b8ec3d63f64bf90395b41136:services/email-auth | tar -x -C "$factory_analytics"
+          ozon_rest="$RUNNER_TEMP/ozon-rest-active/service"
+          mkdir -p "$ozon_rest"
+          git -c core.autocrlf=false archive 7be6e024ada4bb0d397d06cf2eed3092441fe92b:services/email-auth | tar -x -C "$ozon_rest"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -484,6 +495,7 @@ jobs:
             --successor 3298500aafaf2e2e45ac999bebc3bda9fa8b8765 "$factory_profiles" \
             --successor f32bff13a1ab06e8e153b2034f5e587ae7f9ca0e "$factory_products" \
             --successor 86487874d7f10578b8ec3d63f64bf90395b41136 "$factory_analytics" \
+            --successor 7be6e024ada4bb0d397d06cf2eed3092441fe92b "$ozon_rest" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -619,7 +631,9 @@ jobs:
           check_pair "$factory_profiles" "$factory_products"
           factory_analytics="$RUNNER_TEMP/factory-analytics-active/service"
           check_pair "$factory_products" "$factory_analytics"
-          check_pair "$factory_analytics" "$packaged"
+          ozon_rest="$RUNNER_TEMP/ozon-rest-active/service"
+          check_pair "$factory_analytics" "$ozon_rest"
+          check_pair "$ozon_rest" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

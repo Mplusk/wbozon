@@ -7,15 +7,22 @@ import admit_profile_schedules as admission
 
 
 OZON_INVENTORY = '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2'
+CHECKED_PRICE_INVENTORY = '515136f91793b400242972b561abd3a14506ce866ea6bec2c64832e265a6e4f7'
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
+CHECKED_PRICE_SCHEMA = b"    '51061c0e78da7c5c873dc44267cf13a539d76a90e43b6c89976bf11047953b7d',\n"
+CHECKED_PRICE_ADDITION = (b'    # Owner-confirmed price and promotion proposals with revalidation.\n'
+    b"    '515136f91793b400242972b561abd3a14506ce866ea6bec2c64832e265a6e4f7',\n")
 
 
 def analytics_controller():
     current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
-    previous = current.replace(OZON_ADDITION, b'', 1)
-    if current.count(OZON_ADDITION) != 1 or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA:
+    previous = (current.replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
+                .replace(CHECKED_PRICE_ADDITION, b'', 1))
+    if (current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
+            or current.count(CHECKED_PRICE_ADDITION) != 1
+            or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA):
         raise AssertionError('Unexpected Ozon controller')
     return previous
 
@@ -92,6 +99,12 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(admission.ANALYTICS[2], OZON_INVENTORY), (OZON_INVENTORY, admission.ANALYTICS[2])]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        for src, dst in [(OZON_INVENTORY, CHECKED_PRICE_INVENTORY), (CHECKED_PRICE_INVENTORY, OZON_INVENTORY)]:
+            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
+                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        with patch.object(cd, 'market_inventory', side_effect=[admission.ANALYTICS[2], CHECKED_PRICE_INVENTORY]):
+            with self.assertRaises(cd.ReleaseError):
+                cd.market_transition('old','new')
         with patch.object(cd, 'market_inventory', side_effect=[admission.PRODUCTS[2], OZON_INVENTORY]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
