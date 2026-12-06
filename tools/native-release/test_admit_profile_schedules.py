@@ -7,13 +7,13 @@ import admit_profile_schedules as admission
 
 
 OZON_INVENTORY = '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2'
-CHECKED_PRICE_INVENTORY = '7246fd1e661b4edcd8f3187f61fc2cc254b7871c53acf273d4331f12578b6204'
+CHECKED_PRICE_INVENTORY = '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716'
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
 CHECKED_PRICE_SCHEMA = b"    '51061c0e78da7c5c873dc44267cf13a539d76a90e43b6c89976bf11047953b7d',\n"
 CHECKED_PRICE_ADDITION = (b'    # Owner-confirmed price and promotion proposals with revalidation.\n'
-    b"    '7246fd1e661b4edcd8f3187f61fc2cc254b7871c53acf273d4331f12578b6204',\n")
+    b"    '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716',\n")
 
 
 def analytics_controller():
