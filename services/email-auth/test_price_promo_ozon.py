@@ -4,6 +4,30 @@ import price_promo_ozon as preview
 
 
 class OzonPricePromotionPreviewTests(unittest.TestCase):
+    def test_empty_repeated_cursor_only_terminates_with_stable_complete_total(self):
+        rows = [
+            {'products': [{'id': 41}, {'id': 42}], 'last_id': 'next', 'total': 2},
+            {'products': [], 'last_id': 'next', 'total': 2},
+        ]
+        def reader(pages):
+            iterator = iter(pages)
+            return lambda *_: {'http_status': 200, 'data': next(iterator)}
+        found = preview._find_product(reader(rows), 'fixture', 7, 41)
+        self.assertEqual(found['id'], 41)
+        self.assertIsNone(preview._find_product(reader(rows), 'fixture', 7, 99, allow_missing=True))
+        cases = (
+            [rows[0], {'products': [], 'last_id': 'next'}],
+            [rows[0], {'products': [], 'last_id': 'next', 'total': 3}],
+            [{'products': [{'id': 41}], 'last_id': 'next', 'total': 2}, rows[1]],
+            [rows[0], {'products': [{'id': 43}], 'last_id': 'next', 'total': 2}],
+            [{'products': [{'id': 41}, {'id': 41}], 'last_id': 'next', 'total': 2}, rows[1]],
+            [{'products': [{'id': 41}, {'id': None}], 'last_id': 'next', 'total': 2}, rows[1]],
+            [{'products': [{'id': 41}, {'id': 42}], 'last_id': 'next'}, rows[1]],
+        )
+        for pages in cases:
+            with self.subTest(pages=pages), self.assertRaises(ValueError):
+                preview._find_product(reader(pages), 'fixture', 7, 41)
+
     def test_verified_add_reads_price_action_and_candidate(self):
         calls = []
         def read(operation, inputs):

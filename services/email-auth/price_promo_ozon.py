@@ -114,7 +114,8 @@ def _read_data(read, operation, body=None):
 
 
 def _find_product(read, operation, action_id, product_id, *, allow_missing=False):
-    cursor, seen, found = '', set(), []
+    cursor, seen, found, identities = '', set(), [], set()
+    expected_total, reliable_total = None, True
     for _ in range(20):
         body = {'action_id': action_id, 'limit': 100}
         if cursor:
@@ -123,20 +124,38 @@ def _find_product(read, operation, action_id, product_id, *, allow_missing=False
         products = data.get('products')
         if not isinstance(products, list) or any(not isinstance(p, dict) for p in products):
             raise ValueError('Incomplete Ozon promotion page')
-        found.extend(p for p in products if isinstance(p, dict) and str(p.get('id')) == str(product_id))
+        if 'total' not in data:
+            reliable_total = False
+        else:
+            total = data['total']
+            if type(total) is not int or total < 0 or (expected_total is not None and total != expected_total):
+                raise ValueError('Ozon promotion total is invalid or changed')
+            expected_total = total
+        for item in products:
+            identity = _id(item.get('id'))
+            if identity in identities:
+                raise ValueError('Duplicate product in Ozon promotion pages')
+            identities.add(identity)
+            if identity == product_id:
+                found.append(item)
         if len(found) > 1:
             raise ValueError('Ambiguous product in Ozon promotion')
         if 'last_id' not in data or not isinstance(data['last_id'], str):
             raise ValueError('Ozon promotion page does not include a valid cursor')
         cursor = data['last_id']
-        if cursor == '':
+        if len(cursor) > 512:
+            raise ValueError('Invalid Ozon promotion cursor')
+        repeated = cursor != '' and cursor in seen
+        if repeated and (products or not reliable_total or expected_total is None or expected_total != len(identities)):
+            raise ValueError('Invalid Ozon promotion cursor')
+        if cursor == '' or repeated:
+            if reliable_total and expected_total is not None and expected_total != len(identities):
+                raise ValueError('Ozon promotion total does not match observed products')
             if not found and allow_missing:
                 return None
             if len(found) != 1:
                 raise ValueError('Product not found in Ozon promotion data')
             return found[0]
-        if not isinstance(cursor, str) or cursor in seen or len(cursor) > 512:
-            raise ValueError('Invalid Ozon promotion cursor')
         seen.add(cursor)
     raise ValueError('Ozon promotion page limit reached')
 
