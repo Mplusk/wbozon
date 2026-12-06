@@ -485,6 +485,22 @@ def check_history_key_loss(python, service, data, root):
 
 SELLER_GROUPS = frozenset(('ozon_fbo_reports', 'ozon_fbs_reports', 'ozon_price_and_promotion_reports', 'ozon_product_reports', 'ozon_seller_information', 'ozon_settlement_reports', 'wb_csv_reports', 'wb_inventory_reports', 'wb_product_reports', 'wb_promotion_reports', 'wb_seller_information', 'wb_settlement_reports', 'wb_tariff_reports'))
 V3_SELLER_VIEWS = frozenset(('ozon_balance', 'ozon_buyout', 'ozon_card_quality', 'ozon_compensations', 'ozon_competitor_prices', 'ozon_fbs_errors', 'ozon_fbs_orders', 'ozon_fbs_stocks', 'ozon_market', 'ozon_promotions', 'ozon_questions', 'ozon_removals', 'ozon_supply_acts', 'ozon_supply_slots', 'ozon_wrong_volume', 'wb_balance', 'wb_card_issues', 'wb_claims', 'wb_funnel_history', 'wb_promotions', 'wb_questions', 'wb_seller_info', 'wb_stocks_history', 'wb_tariffs'))
+OZON_MARKING_TOOLS = frozenset(('ozon_product_marking',))
+
+
+def check_v2_tool_transition(before_names, after_names):
+    before_names, after_names = set(before_names), set(after_names)
+    removed = before_names - after_names
+    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS) != 58
+            or removed not in (frozenset(), SELLER_GROUPS)):
+        raise AssertionError('previous marketplace tools disappeared')
+    additions = after_names - before_names
+    calculator_added = additions & CALCULATOR_TOOLS
+    if calculator_added and calculator_added != CALCULATOR_TOOLS:
+        raise AssertionError('the calculator releases its four tools together')
+    additions -= CALCULATOR_TOOLS | OZON_MARKING_TOOLS
+    if additions not in (frozenset(), SELLER_GROUPS, V3_SELLER_VIEWS, SELLER_GROUPS | V3_SELLER_VIEWS):
+        raise AssertionError('unexpected or incomplete marketplace tool additions')
 
 
 def check_state(python, old, new, root, *, previous_is_v2=False):
@@ -503,18 +519,7 @@ def check_state(python, old, new, root, *, previous_is_v2=False):
     previous_history_key = history_key.read_bytes() if previous_is_v2 else None
     upgraded = run_state(python, new, data, 'candidate', previous_is_v2=previous_is_v2)
     if previous_is_v2:
-        before_names, after_names = set(first['names']), set(upgraded['names'])
-        removed = before_names - after_names
-        if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS) != 58
-                or removed not in (frozenset(), SELLER_GROUPS)):
-            raise AssertionError('previous marketplace tools disappeared')
-        additions = after_names - before_names
-        calculator_added = additions & CALCULATOR_TOOLS
-        if calculator_added and calculator_added != CALCULATOR_TOOLS:
-            raise AssertionError('the calculator releases its four tools together')
-        additions -= CALCULATOR_TOOLS
-        if additions not in (frozenset(), SELLER_GROUPS, V3_SELLER_VIEWS, SELLER_GROUPS | V3_SELLER_VIEWS):
-            raise AssertionError('unexpected or incomplete marketplace tool additions')
+        check_v2_tool_transition(first['names'], upgraded['names'])
     else:
         if len(first['names']) != 46 or len(upgraded['names']) != 58 or set(upgraded['names']) - set(first['names']) != NEW_TOOLS:
             raise AssertionError('expected 46 existing and 12 additional MCP tools')
