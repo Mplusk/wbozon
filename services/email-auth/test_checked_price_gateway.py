@@ -52,6 +52,24 @@ class CheckedPriceGatewayTests(unittest.TestCase):
               'fingerprint':actions.fingerprint(result['preview']['operation_id'],result['preview']['input'])}
         return key,token,args,result,form
 
+    def test_write_tools_are_not_exposed_to_read_only_keys(self):
+        tokens = {}
+        for access in ('marketplaces', 'catalog_read', 'catalog_operations'):
+            _, tokens[access] = self.app.external_keys.create(
+                'scope-test', secrets.token_urlsafe(16), self.now, access)
+        def names(token):
+            result = json.loads(self.mcp({'jsonrpc':'2.0','id':1,'method':'tools/list'}, token)['body'])
+            return {item['name'] for item in result['result']['tools']}
+        old_read = names(tokens['marketplaces'])
+        catalog_read = names(tokens['catalog_read'])
+        writable = names(tokens['catalog_operations'])
+        self.assertIn('ozon_prices', old_read)
+        self.assertIn('market_api_read', catalog_read)
+        for name in ('market_price_promo_propose', 'market_price_promo_check'):
+            self.assertNotIn(name, old_read)
+            self.assertNotIn(name, catalog_read)
+            self.assertIn(name, writable)
+
     def test_owner_approval_is_single_and_deduplicated(self):
         key,token,args,result,form=self.setup_checked()
         self.assertEqual(self.call(token,'market_price_promo_propose',args)['proposal_id'],result['proposal_id'])
