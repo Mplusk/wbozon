@@ -9,12 +9,14 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import time
 import urllib.error
 from urllib.parse import parse_qs
 
 import finance_gate
 import market_catalog
 import market_health
+import market_transport
 import ozon_review_reply
 from ui import document
 
@@ -30,6 +32,8 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, proposal TEXT, at INTEGER NOT NULL, event TEXT NOT NULL)''',
     '''CREATE TABLE IF NOT EXISTS ozon_review_replies (
         review_digest TEXT PRIMARY KEY, proposal TEXT NOT NULL)''',
+    '''CREATE TABLE IF NOT EXISTS checked_price_proposals (
+        proposal TEXT PRIMARY KEY, details BLOB NOT NULL)''',
 )
 REPLY_RESERVED = "('pending','unknown','accepted','reconciled_applied')"
 STATUS = {'pending':'Ожидает подтверждения','expired':'Срок подтверждения истёк','rejected':'Отклонено владельцем',
@@ -37,6 +41,19 @@ STATUS = {'pending':'Ожидает подтверждения','expired':'Ср�
           'denied':'Площадка отклонила запрос','held':'Отправка остановлена до обращения к площадке',
           'reconciled_applied':'Владелец подтвердил выполнение на площадке',
           'reconciled_absent':'Владелец проверил отсутствие изменения на площадке'}
+
+CHECKED_PRICE_ROUTES = frozenset((
+    ('api-seller.ozon.ru','POST','/v1/product/import/prices'),
+    ('api-seller.ozon.ru','POST','/v1/actions/products/update'),
+    ('api-seller.ozon.ru','POST','/v2/actions/products/deactivate'),
+    ('discounts-prices-api.wildberries.ru','POST','/api/v2/upload/task'),
+    ('dp-calendar-api.wildberries.ru','POST','/api/v1/calendar/promotions/upload'),
+))
+
+
+def checked_price_route(row):
+    return any((row.get('host'),row.get('method'),path) in CHECKED_PRICE_ROUTES
+               for path in (row.get('path'),row.get('official_path')) if path)
 
 
 class ActionError(ValueError):
@@ -146,6 +163,8 @@ class Store:
         db.execute("UPDATE proposals SET status='expired',body=NULL WHERE status='pending' AND expires<=?",(self.now(),))
         db.execute("UPDATE proposals SET body=NULL,result=NULL WHERE created<? AND status NOT IN ('unknown','pending')",
                    (self.now()-30*86400,))
+        db.execute("DELETE FROM checked_price_proposals WHERE proposal IN (SELECT id FROM proposals WHERE status IN ('expired','rejected') OR (created<? AND status NOT IN ('unknown','pending')))",
+                   (self.now()-30*86400,))
 
     def reply_reservation(self,db,review_id,exclude=''):
         row=db.execute(
@@ -169,11 +188,13 @@ class Store:
                                  'input':{'body':dict(args,mark_review_as_processed=False)},
                                  'request_id':secrets.token_urlsafe(20)})
 
-    def propose(self,key,args):
+    def propose(self,key,args,*,checked=None):
         market_catalog.validate('market_api_propose',args)
         if not key.startswith('cp_') or not self.portal.external_keys.active(key):
             raise ActionError('Для регистрации запроса нужен ключ с правом предложений.')
         row=market_catalog.routes()[args['operation_id']]
+        if checked_price_route(row) and checked is None:
+            raise ActionError('Для цен и участия в акции используйте market_price_promo_propose с проверкой площадки.')
         identity=fingerprint(row['operation_id'],args['input'])
         review_id=args['input']['body']['review_id'] if ozon_review_reply.is_reply_route(row) else None
         with self.db() as db:
@@ -183,6 +204,11 @@ class Store:
             if old:
                 if old['fingerprint']!=identity:
                     raise ActionError('Этот request_id уже использован для других параметров.')
+                previous=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(old['id'],)).fetchone()
+                if bool(previous) != bool(checked):
+                    raise ActionError('Этот request_id уже использован для другого вида заявки.')
+                if previous and self.decrypt(old['id'],'checked-price',previous[0])['request'] != checked['request']:
+                    raise ActionError('Этот request_id уже использован с другими условиями.')
                 return self.receipt(old)
             if db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]:
                 raise ActionError('Владелец остановил запись.')
@@ -195,18 +221,97 @@ class Store:
             if db.execute('SELECT COUNT(*) FROM proposals WHERE created>?',(self.now()-3600,)).fetchone()[0]>=30:
                 raise ActionError('Достигнут часовой лимит предложений.')
             slot,account,version=self.account(row)
+            if checked and (slot != checked['slot'] or version != checked['version']):
+                raise ActionError('Ключ площадки изменился во время проверки. Повторите подготовку.')
             market_catalog.build_request(row,args['input'],account)
             retained=db.execute('SELECT coalesce(sum(coalesce(length(body),0)+coalesce(length(result),0)),0) FROM proposals').fetchone()[0]
-            if retained+len(_json(args['input']).encode())>32*1024*1024:
+            retained+=db.execute('SELECT coalesce(sum(length(details)),0) FROM checked_price_proposals').fetchone()[0]
+            checked_size=len(_json(checked['preview']).encode()) if checked else 0
+            if checked_size>65536 or retained+len(_json(args['input']).encode())+checked_size>32*1024*1024:
                 raise ActionError('Хранилище ожидающих операций заполнено.')
             pid=secrets.token_hex(16)
             db.execute('INSERT INTO proposals VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
-                       (pid,key,args['request_id'],row['operation_id'],identity,_contract_version(row),slot,version,
+                       (pid,key,args['request_id'],row['operation_id'],identity,
+                        _version([row,'checked_price_v1']) if checked else _contract_version(row),slot,version,
                         self.now(),self.now()+900,'pending',self.encrypt(pid,'input',args['input'])))
+            if checked:
+                db.execute('INSERT INTO checked_price_proposals VALUES (?,?)',
+                           (pid,self.encrypt(pid,'checked-price',{'request':checked['request'],'preview':checked['preview']})))
             if review_id is not None:
                 db.execute('INSERT OR REPLACE INTO ozon_review_replies VALUES(?,?)',(_version(review_id),pid))
             self.event(db,pid,'proposed')
             return self.receipt(db.execute('SELECT * FROM proposals WHERE id=?',(pid,)).fetchone())
+
+    def checked_read(self,creds):
+        deadline=time.monotonic()+15
+        def read(operation_id,inputs):
+            args={'operation_id':operation_id,'input':inputs}
+            market_catalog.validate('market_api_read',args)
+            for attempt in range(3):
+                if time.monotonic() >= deadline:
+                    raise ActionError('Проверка площадки заняла слишком много времени.')
+                try:
+                    if self.portal.gateway is self.portal.native_provider:
+                        return self.portal.native_provider('market_api_read',args,creds,self.portal.finance_gate_dir,
+                                                           report_deadline=deadline)
+                    return self.portal.gateway('market_api_read',args,creds)
+                except finance_gate.GateError as error:
+                    delay=error.retry_after_seconds if error.reason in ('busy','cooldown') else None
+                    if type(delay) is not int or delay < 0 or attempt==2 or delay+.05>=deadline-time.monotonic():
+                        raise
+                except urllib.error.HTTPError as error:
+                    delay=getattr(error,'retry_after_seconds',None) if error.code==429 else None
+                    if type(delay) is not int or delay < 0 or attempt==2 or delay+.05>=deadline-time.monotonic():
+                        raise
+                    error.close()
+                time.sleep(delay+.05)
+        return read
+
+    def propose_checked(self,key,args):
+        import price_promo_ozon
+        import price_promo_wb
+        if not key.startswith('cp_') or not self.portal.external_keys.active(key):
+            raise ActionError('Для заявки нужен активный ключ с правом предложений.')
+        market=args['market']
+        module=price_promo_ozon if market=='ozon' else price_promo_wb
+        request={'market':market,'action':args['action'],'input':args['input']}
+        with self.db() as db:
+            self.cleanup(db)
+            old=db.execute('SELECT * FROM proposals WHERE key_id=? AND request_id=?',(key,args['request_id'])).fetchone()
+            if old:
+                previous=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(old['id'],)).fetchone()
+                if not previous:
+                    raise ActionError('Этот request_id уже использован для другого вида заявки.')
+                details=self.decrypt(old['id'],'checked-price',previous[0])
+                if details['request']!=request:
+                    raise ActionError('Этот request_id уже использован с другими условиями.')
+                receipt=self.receipt(old)
+                receipt['preview']=details['preview']
+                receipt['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+old['id']
+                return receipt
+        # Select credentials for the same provider account as the eventual write.
+        reference=('ozon_prices_update' if market=='ozon' else
+                   'wb_post_api_calendar_promotions_upload' if args['action']=='add_promotion' else 'wb_prices_set')
+        row=market_catalog.routes().get(reference)
+        if row is None:
+            raise ActionError('Маршрут площадки недоступен.')
+        slot,creds,version=self.account(row)
+        if market=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
+            raise ActionError('Для проверяемых цен и акций WB нужен персональный или сервисный токен: интервалы базового токена не позволяют проверить данные и отправить запрос до истечения заявки.')
+        try:
+            preview=module.verified_preview(self.checked_read(creds),action=args['action'],**args['input'])
+        except Exception:
+            raise ActionError('Не удалось проверить актуальные условия площадки. Заявка не создана.') from None
+        result=self.propose(key,{'operation_id':preview['operation_id'],'input':preview['input'],
+                                 'request_id':args['request_id']},
+                            checked={'slot':slot,'version':version,'request':request,'preview':preview})
+        with self.db() as db:
+            stored=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(result['proposal_id'],)).fetchone()
+        if not stored:
+            raise ActionError('Защищённые условия заявки недоступны.')
+        result['preview']=self.decrypt(result['proposal_id'],'checked-price',stored[0])['preview']
+        result['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+result['proposal_id']
+        return result
 
     def receipt(self,row):
         result=dict(proposal_id=row['id'],operation_id=row['operation'],status=row['status'],
@@ -228,6 +333,43 @@ class Store:
                 raise ActionError('Запрос с таким идентификатором у этого ключа отсутствует.')
             return self.receipt(row)
 
+    def check_checked(self,key,pid):
+        import price_promo_ozon, price_promo_wb
+        with self.db() as db:
+            row=db.execute('SELECT * FROM proposals WHERE id=? AND key_id=?',(pid,key)).fetchone()
+            proof=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+            if not row or not proof:
+                raise ActionError('Заявка не найдена или не относится к проверяемым ценам и акциям.')
+            request=self.decrypt(pid,'checked-price',proof[0])['request']
+            outcome=self.decrypt(pid,'result',row['result']) if row['result'] else {}
+            row=dict(row)
+        if row['status'] not in ('accepted','unknown'):
+            return {'proposal_id':pid,'proposal_status':row['status'],
+                    'verification':{'status':'unknown','reason':'not_dispatched','causality_confirmed':False}}
+        route=market_catalog.routes().get(row['operation'])
+        if route is None:
+            raise ActionError('Маршрут площадки недоступен.')
+        slot,creds,version=self.account(route)
+        if slot!=row['slot'] or version!=row['version']:
+            return {'proposal_id':pid,'proposal_status':row['status'],
+                    'verification':{'status':'unknown','reason':'credential_changed','causality_confirmed':False}}
+        module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
+        values=dict(request['input'])
+        if request['market']=='wb':
+            provider_data=outcome.get('data')
+            provider_data=provider_data.get('data') if isinstance(provider_data,dict) else None
+            upload_id=(provider_data.get('uploadID') if request['action']=='add_promotion' else provider_data.get('id')) if isinstance(provider_data,dict) else None
+            if type(upload_id) is not int or upload_id <= 0:
+                return {'proposal_id':pid,'proposal_status':row['status'],
+                        'verification':{'status':'unknown','reason':'upload_id_unavailable','causality_confirmed':False}}
+            values.pop('upload_now',None)
+            values['upload_id']=upload_id
+        try:
+            verification=module.check_application(self.checked_read(creds),action=request['action'],**values)
+        except Exception:
+            verification={'status':'unknown','reason':'provider_verification_unavailable','causality_confirmed':False}
+        return {'proposal_id':pid,'proposal_status':row['status'],'verification':verification}
+
     @contextmanager
     def dispatch_lock(self):
         # Process death releases the lock. The committed unknown receipt remains.
@@ -245,7 +387,50 @@ class Store:
     def decision(self,pid,action,fields):
         if not re.fullmatch(r'[0-9a-f]{32}',pid):
             raise ActionError('Некорректный номер операции.')
+        if action=='approve':
+            with self.db() as db:
+                checked=db.execute('SELECT 1 FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+            if checked:
+                # Serialize checked approvals from provider read through send.
+                # Pause never acquires this lock and can stop a waiting read.
+                with exclusive(self.path+'.checked.lock'):
+                    return self._decision(pid,action,fields)
+        return self._decision(pid,action,fields)
+
+    def _decision(self,pid,action,fields):
         reconciles=action in ('reconciled_applied','reconciled_absent')
+        # Provider reads must not hold either the SQLite writer or the dispatch
+        # lock: the owner's stop action must be able to complete during a stall.
+        verified_blob=verified_current=verified_version=None
+        if action=='approve':
+            with self.db() as db:
+                candidate=db.execute('SELECT * FROM proposals WHERE id=?',(pid,)).fetchone()
+                stored=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+                stopped=db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]
+            if candidate and candidate['status']=='pending' and stored:
+                if stopped or fields.get('confirm')!='yes' or not hmac.compare_digest(fields.get('fingerprint',''),candidate['fingerprint']):
+                    raise ActionError('Проверьте параметры и разрешение на отправку.')
+                route=market_catalog.routes().get(candidate['operation'])
+                if route is None:
+                    raise ActionError('Маршрут площадки недоступен.')
+                slot,creds,verified_version=self.account(route)
+                if slot!=candidate['slot'] or verified_version!=candidate['version']:
+                    raise ActionError('Ключ площадки заменён. Создайте новый запрос.')
+                verified_blob=bytes(stored[0])
+                details=self.decrypt(pid,'checked-price',verified_blob)
+                request=details['request']
+                if request['market']=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
+                    raise ActionError('Для проверки и отправки нужен персональный или сервисный токен WB.')
+                import price_promo_ozon, price_promo_wb
+                module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
+                try:
+                    verified_current=module.verified_preview(self.checked_read(creds),action=request['action'],**request['input'])
+                except Exception:
+                    raise ActionError('Не удалось повторно проверить данные площадки. Отправка не выполнена.') from None
+                if request['market']=='wb':
+                    # The verified reader and writer share WB's 600ms quota.
+                    # The shared limiter still enforces any longer Retry-After.
+                    time.sleep(1.05)
         with self.dispatch_lock(), (exclusive(self.path+'.wire.lock') if reconciles else nullcontext()):
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -267,7 +452,11 @@ class Store:
                     self.event(db,pid,'rejected')
                     return
                 row=market_catalog.routes().get(p['operation'])
-                if (action!='approve' or row is None or row['category']!='write' or not hmac.compare_digest(_contract_version(row),p['contract'])
+                check=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+                if row and checked_price_route(row) and not check:
+                    raise ActionError('Старая заявка не содержит проверки площадки. Отклоните её и создайте новую.')
+                contract=_version([row,'checked_price_v1']) if check and row else _contract_version(row) if row else ''
+                if (action!='approve' or row is None or row['category']!='write' or not hmac.compare_digest(contract,p['contract'])
                         or not hmac.compare_digest(fields.get('fingerprint',''),p['fingerprint']) or fields.get('confirm')!='yes'):
                     raise ActionError('Проверьте актуальные параметры и подтвердите отправку.')
                 if publication(row) and fields.get('rights')!='yes':
@@ -283,6 +472,13 @@ class Store:
                 if fingerprint(row['operation_id'],inputs)!=p['fingerprint']:
                     raise ActionError('Параметры запроса изменились.')
                 market_catalog.build_request(row,inputs,creds)
+                if check:
+                    if (verified_blob is None or not hmac.compare_digest(bytes(check[0]),verified_blob)
+                            or verified_version!=version or verified_current is None):
+                        raise ActionError('Результат проверки устарел. Повторите подтверждение.')
+                    details=self.decrypt(pid,'checked-price',check[0])
+                    if not hmac.compare_digest(_version(verified_current),_version(details['preview'])):
+                        raise ActionError('Данные площадки изменились. Создайте и проверьте новую заявку.')
                 if ozon_review_reply.is_reply_route(row):
                     review_id=inputs['body']['review_id']
                     if self.reply_reservation(db,review_id,exclude=pid):
@@ -344,6 +540,7 @@ def owner_page(store,csrf,fresh):
         store.cleanup(db)
         paused=db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]
         rows=db.execute("SELECT * FROM proposals ORDER BY (status IN ('pending','unknown')) DESC,created DESC,id DESC LIMIT 60").fetchall()
+        checked={r['proposal']:r['details'] for r in db.execute('SELECT proposal,details FROM checked_price_proposals')}
     content='<main id="content"><p><a href="/settings">Настройки</a></p><h1>Операции маркетплейсов</h1>'
     content+='<p>'+('Отправка остановлена.' if paused else 'Каждую отправку подтверждает владелец. До десяти отправок в час.')+'</p>'
     content+=form('resume' if paused else 'pause',label='Возобновить отправку' if paused else 'Остановить отправку')
@@ -389,6 +586,10 @@ def owner_page(store,csrf,fresh):
                 if isinstance(keys,list):
                     inputs['body']['keys']={'count':len(keys),'sha256':_version(keys)}
             content+='<details'+(' open' if p['status']=='pending' else '')+'><summary>Параметры запроса</summary><pre>'+esc(json.dumps(display_inputs(inputs),ensure_ascii=False,indent=2))+'</pre></details>'
+        if p['id'] in checked:
+            details=store.decrypt(p['id'],'checked-price',checked[p['id']])
+            content+='<details open><summary>Проверенные данные и возможные последствия</summary><pre>'+esc(json.dumps(display_inputs(details['preview']),ensure_ascii=False,indent=2))+'</pre></details>'
+            content+='<p>Площадка будет проверена повторно перед отправкой. Её данные могут измениться между проверкой и обработкой запроса.</p>'
         if p['result']:
             content+='<details><summary>Результат</summary><pre>'+esc(_json(display_inputs(store.decrypt(p['id'],'result',p['result']))))+'</pre></details>'
         if fresh and p['status']=='pending' and row:

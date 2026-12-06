@@ -334,7 +334,7 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
             item = _tool(name,description,fields,required)
             if name in market_catalog.PROPOSAL_TOOLS:
                 item['annotations'].update(readOnlyHint=False,openWorldHint=False)
-            if name in market_catalog.PROPOSAL_TOOLS or name=='market_api_status':
+            if name in market_catalog.PROPOSAL_TOOLS or name in ('market_api_status','market_price_promo_check'):
                 item['securitySchemes'][0]['scopes']=['mcp:read','mcp:propose']
                 item['_meta']['securitySchemes']=item['securitySchemes']
             catalog.append(item)

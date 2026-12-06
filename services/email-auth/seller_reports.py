@@ -236,7 +236,7 @@ def capabilities(vault, directory, refresh, read):
                         raise ValueError("Unexpected roles")
                     methods=sorted({m for r in roles for m in r["methods"] if isinstance(m,str)})
                     writes = {r["path"] for r in market_catalog.routes().values() if r["market"] == "ozon" and
-                              r["category"] == "write" and r.get("effect") in ("write", "destructive")}
+                              r["category"] == "write" and r.get("effect") in ("write", "destructive", "business_mutation")}
                     write_count = sum(m.split()[-1] in writes for m in methods if m.split())
                     row={"status":"ready","role_names":[r["name"] for r in roles],
                          "allowed_method_count":len(methods),"allowed_methods":methods,

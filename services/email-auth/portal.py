@@ -1167,6 +1167,10 @@ class Portal:
                         return market_catalog.describe(args['operation_id'])
                     if operation=='market_api_propose':
                         return market_actions.Store(self).propose(key_id,args)
+                    if operation=='market_price_promo_propose':
+                        return market_actions.Store(self).propose_checked(key_id,args)
+                    if operation=='market_price_promo_check':
+                        return market_actions.Store(self).check_checked(key_id,args['proposal_id'])
                     if operation==ozon_review_reply.TOOL:
                         return market_actions.Store(self).propose_review_reply(key_id,args)
                     if operation=='market_api_status':

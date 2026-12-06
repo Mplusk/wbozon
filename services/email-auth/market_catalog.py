@@ -33,6 +33,12 @@ PUBLIC_TOOLS = {
          'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}}, ['operation_id','input','request_id']),
     'market_api_status': ('Статус ранее предложенной операции по её идентификатору.',
         {'proposal_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}}, ['proposal_id']),
+    'market_price_promo_propose': ('Создаёт заявку на изменение цены или участие в акции только после проверки данных площадки. Ozon: action=set_seller_price/add/remove, input содержит product_id и при необходимости action_id, price и currency. WB: action=set_price/add_promotion, input содержит nm_id, а также price/discount или promotion_id/upload_now. Сначала покажите пользователю параметры и последствия; для отправки нужно подтверждение владельца в кабинете. Принятый запрос не означает применения.',
+        {'market':{'type':'string','enum':['ozon','wb']},'action':{'type':'string','maxLength':32},
+         'input':{'type':'object'},'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['market','action','input','request_id']),
+    'market_price_promo_check': ('Проверяет состояние товара после заявки. Совпадение текущего состояния не доказывает, что его вызвала эта заявка; недоступные или неполные данные остаются неизвестными.',
+        {'proposal_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}}, ['proposal_id']),
     ozon_review_reply.TOOL: (
         'После явной команды на отправку создаёт заявку с точным review_id и текстом ответа Ozon. '
         'Покажите черновик в чате до вызова. Передайте владельцу approval_url для подтверждения в кабинете. '
@@ -41,7 +47,7 @@ PUBLIC_TOOLS = {
          'text':{'type':'string','minLength':1,'maxLength':ozon_review_reply.MAX_TEXT}}, ['review_id','text']),
 }
 READ_TOOLS = frozenset(('market_api_search','market_api_describe','market_api_read'))
-PROPOSAL_TOOLS = frozenset(('market_api_propose',ozon_review_reply.TOOL))
+PROPOSAL_TOOLS = frozenset(('market_api_propose','market_price_promo_propose',ozon_review_reply.TOOL))
 MAX_BYTES = 360 * 1024
 ROUTES = Path(__file__).with_name('market_routes.jsonl')
 DIGITAL_HOST = 'devapi-digital.wildberries.ru'

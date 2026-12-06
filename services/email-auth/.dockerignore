@@ -28,6 +28,8 @@
 !avito_contracts.json
 !market_catalog.py
 !market_actions.py
+!price_promo_ozon.py
+!price_promo_wb.py
 !ozon_review_reply.py
 !market_routes.jsonl
 !market_https.py
