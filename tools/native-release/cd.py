@@ -92,7 +92,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Ozon numbered realization reports, marking and catalog updates.
     '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2',
     # Owner-confirmed price and promotion proposals with revalidation.
-    '515136f91793b400242972b561abd3a14506ce866ea6bec2c64832e265a6e4f7',
+    '7246fd1e661b4edcd8f3187f61fc2cc254b7871c53acf273d4331f12578b6204',
 )
 
 
