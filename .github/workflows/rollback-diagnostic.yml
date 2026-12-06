@@ -1,0 +1,35 @@
+name: CI rollback diagnostic isolated
+on:
+  push:
+    branches: [codex/ci-rollback-diagnostic]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reproduce reviewed transition with synthetic systemd fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/diagnostic-venv"
+          "$RUNNER_TEMP/diagnostic-venv/bin/python" -m pip install --isolated --require-hashes -r tools/native-test-bundle/requirements-offline.lock
+          sudo groupadd --system wbozon-release
+          sudo install -d -m 0755 /opt/staging-account-acceptance
+          sudo cp -a "$RUNNER_TEMP/diagnostic-venv" /opt/staging-account-acceptance/venv
+          sudo chmod -R a+rX /opt/staging-account-acceptance/venv
+          baseline="$RUNNER_TEMP/diagnostic-baseline"
+          candidate="$RUNNER_TEMP/diagnostic-candidate"
+          mkdir -p "$baseline" "$candidate"
+          git -c core.autocrlf=false archive 629f6db13c02973015d505be6071b6098f04d414:services/email-auth | tar -x -C "$baseline"
+          git -c core.autocrlf=false archive 35d33b1996461802baf2b248031115b8e98a4eb8:services/email-auth | tar -x -C "$candidate"
+          for attempt in 1 2 3 4 5; do
+            echo "Synthetic transition attempt $attempt"
+            sudo python3 -B -u -I tools/native-release/host_acceptance.py --market-reports --interrupted-finance \
+              --python /opt/staging-account-acceptance/venv/bin/python --baseline-service "$baseline" --candidate-service "$candidate"
+          done

@@ -315,7 +315,20 @@ def suite(python, gate_source, baseline_service=None, candidate_service=None, ma
                 )
                 assert (data / ('attempts-' + provider)).read_text().splitlines() == ['attempt']
             (data / ('fail-' + new)).unlink()
-            assert launch(new, 'none').wait(timeout=150) == 0 and checked(new)
+            try:
+                result = launch(new, 'none').wait(timeout=150)
+                ready = checked(new) if result == 0 else False
+                if result != 0 or not ready:
+                    raise AssertionError(f' redeployment: rc={result}, ready={ready}; '
+                                         f'pair={baseline_service} -> {candidate_service}')
+            except Exception:
+                print('DIAGNOSTIC synthetic fixture pair:', baseline_service, '->', candidate_service,
+                      'deploy-unit:', f'wbozon-deploy-{run}-{index}', 'pending:',
+                      (state / 'pending.json').exists(), flush=True)
+                subprocess.run(['/usr/bin/journalctl', '--no-pager', '-n', '150',
+                                '-u', f'wbozon-deploy-{run}-{index}', '-u', unit, '-u', recover],
+                               check=False, timeout=30)
+                raise
             if interrupted_finance:
                 assert request('/check-interrupted-finance') == b'held' and finance_snapshot() == snapshot
                 print('PASS interrupted Ozon finance read stays blocked with identical state and epoch through '
