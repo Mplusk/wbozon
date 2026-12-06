@@ -28,8 +28,10 @@ class FinanceGuardTests(unittest.TestCase):
         return FinanceGuard(self.root, os.getuid(), wait)
 
     def child(self, code):
+        native_dir = pathlib.Path(__file__).resolve().parent
+        service_dir = native_dir.parents[1] / 'services' / 'email-auth'
         env = {'PATH': '/usr/bin:/bin', 'HOME': self.tmp.name, 'PYTHONDONTWRITEBYTECODE': '1',
-               'PYTHONPATH': os.pathsep.join(sys.path[:2])}
+               'PYTHONPATH': os.pathsep.join((str(service_dir), str(native_dir)))}
         proc = subprocess.Popen([sys.executable, '-c', code, self.root], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         def cleanup():
