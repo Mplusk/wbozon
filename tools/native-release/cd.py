@@ -93,6 +93,8 @@ MARKET_REPORT_SUCCESSORS = (
     '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2',
     # Owner-confirmed price and promotion proposals with revalidation.
     '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716',
+    # Calculator inbox identity suggestions require explicit matching.
+    '48487d18cf402fd18450373a134c34c048309c5da821b9211d370d0691e07c8f',
 )
 
 
