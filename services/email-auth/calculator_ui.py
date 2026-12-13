@@ -116,9 +116,53 @@ def textarea(label, name, value=""):
     return f'<label>{h(label)}<textarea name="{h(name)}" rows="3">{h(value)}</textarea></label>'
 
 
+def _market_identifiers(links):
+    codes, ids = [], []
+    for link in links:
+        market = LABELS.get(link.get("marketplace"), link.get("marketplace") or "Площадка")
+        code = link.get("code")
+        ident = link.get("marketplace_id")
+        if code:
+            value = (market, str(code))
+            if value not in codes:
+                codes.append(value)
+        if ident is not None and ident != "":
+            value = (market, str(ident))
+            if value not in ids:
+                ids.append(value)
+    def render(values):
+        return "<br>".join(h(market) + " · " + h(value) for market, value in values) or "—"
+    return render(codes), render(ids)
+
+
+def _inbox_search(store, query):
+    term = query.get("q", "").strip().casefold()
+    if not term or query.get("status") or query.get("cost"):
+        return ""
+    found = []
+    for item in store.inbox():
+        if item.get("kind") != "new":
+            continue
+        product = item["product"]
+        links = product.get("links") or [{"marketplace": item["marketplace"], "code": product["code"]}]
+        if query.get("market") and query["market"] not in {link.get("marketplace") for link in links}:
+            continue
+        if not any(term == str(link.get(field) or "").casefold() for link in links
+                   for field in ("code", "marketplace_id")):
+            continue
+        codes, ids = _market_identifiers(links)
+        found.append((h(product["name"]), codes, ids))
+    if not found:
+        return ""
+    return ('<div class="calc-panel"><h3>Найдено во входящих</h3>'
+            '<p>Точное совпадение полного артикула или SKU. Эти предложения ожидают подтверждения; соответствующие привязки ещё не все добавлены в калькулятор.</p>' +
+            table(("Товар", "Артикул маркетплейса", "SKU / nmID"), found) +
+            '<p>' + anchor('Открыть входящие', view='inbox') + '</p></div>')
+
+
 def _product_list(store, query):
     filters = '<form method="get" action="/settings" class="calc-filters">' + hidden("tab", "calculator")
-    filters += control("Поиск по артикулу и названию", "q", query.get("q", ""))
+    filters += control("Поиск по артикулу, названию или SKU", "q", query.get("q", ""))
     filters += select("Статус", "status", [("", "Все")] + [(k, LABELS[k]) for k in catalog.STATUSES], query.get("status"))
     filters += select("Площадка", "market", [("", "Все")] + [(k, LABELS[k]) for k in catalog.MARKETS], query.get("market"))
     filters += select("Себестоимость", "cost", [("", "Все"), ("yes", "Рассчитана"), ("no", "Без расчёта")], query.get("cost"))
@@ -132,7 +176,10 @@ def _product_list(store, query):
             continue
         if query.get("market") and query["market"] not in {link["marketplace"] for link in card["links"]}:
             continue
-        if query.get("q", "").casefold() not in (card["article"] + " " + card["name"]).casefold():
+        searchable = [card["article"], card["name"]]
+        for link in card["links"]:
+            searchable.extend((link.get("code") or "", str(link.get("marketplace_id") or "")))
+        if query.get("q", "").casefold() not in " ".join(searchable).casefold():
             continue
         version = store.at(card["article"], None)
         amount = (version or {}).get("calculation", {}).get("amount")
@@ -146,13 +193,17 @@ def _product_list(store, query):
                             sorted({link["marketplace"] for link in card["links"]}))
         row_margins = [margins.get((card["article"], market), {}) for market in ("ozon", "wb")]
         historical = store.uniform(card["article"], last.replace(day=1).isoformat(), last.isoformat()) if any(row_margins) else None
-        rows.append((item, h(LABELS[card["status"]]), currency(amount), channels,
+        codes, ids = _market_identifiers(card["links"])
+        rows.append((item, h(LABELS[card["status"]]), currency(amount), channels, codes, ids,
                      *(currency(r.get("margin_per_unit")) if (historical or {}).get("version") == r.get("cost_version")
                        else "—" for r in row_margins)))
     empty = '<div class="calc-panel">Товары по этим условиям не найдены.</div>'
     return ('<div class="calc-section-title"><h2>Товары</h2><a class="button" href="' + h(url(view="card")) +
-            '">Добавить товар</a></div>' + filters +
-            (table(("Товар", "Статус", "₽ за штуку", "Привязки", "Ozon · " + month, "WB · " + month), rows) if rows else empty))
+            '">Добавить товар</a></div>' +
+            '<p class="calc-muted">Товары маркетплейсов, ожидающие подтверждения, находятся в разделе ' +
+            anchor('Входящие', view='inbox') + '.</p>' + filters +
+            (table(("Товар", "Статус", "₽ за штуку", "Привязки", "Артикул маркетплейса", "SKU / nmID", "Ozon · " + month, "WB · " + month), rows) if rows else empty) +
+            _inbox_search(store, query))
 
 
 def _rows(prefix, template, rendered, *, trailing_row=False):
@@ -477,13 +528,15 @@ def _inbox(store, csrf):
             weight = (" · " + dimensions["weight_g"] + " г") if "weight_g" in dimensions else ""
             origins.append(f"{LABELS[key]} {remote['code']}{size}{weight}")
         target = "Укажите артикул" if item["basis"] == "conflicting_articles" else item["suggested_article"] or product["code"]
+        links = product.get("links") or [{"marketplace": item["marketplace"], "code": product["code"]}]
+        codes, ids = _market_identifiers(links)
         lines.append((f'<input type="checkbox" name="id" value="{number}" aria-label="Выбрать предложение {number}">',
                       h(markets), h(categories[item["kind"]]), h(product["name"]) + "<small>" +
-                      ("<br>".join(h(source) for source in origins) or h(product["code"])) + "</small>", h(target),
+                      ("<br>".join(h(source) for source in origins) or h(product["code"])) + "</small>", h(target), codes, ids,
                       h(basis.get(item["basis"], item["basis"])) + (" · " + h(detail) if detail else "")))
     if not lines:
         return '<h2>Входящие</h2><p class="calc-muted">Предложений на подтверждение нет.</p>'
-    options = table(("Выбор", "Площадки", "Предложение", "Карточка", "Внутренний артикул", "Основание"), lines)
+    options = table(("Выбор", "Площадки", "Предложение", "Карточка", "Внутренний артикул", "Артикул маркетплейса", "SKU / nmID", "Основание"), lines)
     products = store.products()
     choices = [("", "Не выбрано")] + [(p["article"], p["article"] + " — " + p["name"] +
               (" (архив)" if p["status"] == "archived" else "")) for p in products]
