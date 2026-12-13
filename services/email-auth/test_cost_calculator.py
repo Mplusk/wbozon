@@ -122,6 +122,36 @@ class CalculatorTests(unittest.TestCase):
         self.assertEqual(self.store.resolve("absent")["status"], "draft")
         self.assertEqual(self.store.at("absent", None)["calculation"]["status"], "incomplete")
 
+    def test_similar_titles_do_not_bind_variants_and_old_offers_are_safe(self):
+        self.store.save_product(dict(article="300023", name="Светильник Бутон оранжевый", status="draft", links=[]), "2026-10-01")
+        remote = cost_sync._record("ozon", dict(offer_id="300026", name="Светильник Бутон белый", sku_candidates=["42"]))
+        with self.store.connect() as conn:
+            cost_sync._offer(conn, "ozon", "new", "300023", remote, {}, "similar_title")
+        offer = next(i for i in self.store.inbox() if i["product"]["code"] == "300026")
+        self.assertEqual((offer["suggested_article"], offer["basis"]), ("300026", "create_article"))
+        self.assertEqual(cost_sync._suggest(remote, self.store.products()), (None, "no_unique_match"))
+        cost_sync.apply(self.store, [offer["id"]], "accept")
+        self.assertEqual(self.store.resolve("300026", "ozon")["article"], "300026")
+        self.assertEqual(self.store.resolve("300023")["links"], [])
+
+    def test_old_similar_offer_does_not_overwrite_existing_article_without_explicit_target(self):
+        self.store.save_product(dict(article="300026", name="Other", status="draft", links=[]), "2026-10-01")
+        remote = cost_sync._record("ozon", dict(offer_id="300026", name="Lamp", sku_candidates=["42"]))
+        with self.store.connect() as conn:
+            cost_sync._offer(conn, "ozon", "new", "300030", remote, {}, "similar_article")
+        offer = next(i for i in self.store.inbox() if i["product"]["code"] == "300026")
+        with self.assertRaises(cost_catalog.CatalogError):
+            cost_sync.apply(self.store, [offer["id"]], "accept")
+        self.assertEqual(self.store.resolve("300026")["links"], [])
+        cost_sync.apply(self.store, [offer["id"]], "accept", article="300026")
+        self.assertEqual(self.store.resolve("300026", "ozon")["article"], "300026")
+
+    def test_duplicate_exact_codes_require_explicit_selection(self):
+        remote = cost_sync._record("ozon", dict(offer_id="300026", name="Lamp", sku_candidates=["42"]))
+        products = [dict(article="one", links=[dict(code="300026")]),
+                    dict(article="two", links=[dict(code="300026")])]
+        self.assertEqual(cost_sync._suggest(remote, products), (None, "conflicting_articles"))
+
     def test_cross_market_proposals_replace_pending_duplicates_and_preserve_owner_decisions(self):
         store = cost_catalog.Store(Path(self.folder.name) / "incoming.sqlite")
         ozon = {code: cost_sync._record("ozon", dict(offer_id=code, name=name, sku_candidates=[sku]))

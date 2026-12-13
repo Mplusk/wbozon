@@ -2,7 +2,6 @@
 
 from datetime import datetime, timezone
 from collections import defaultdict
-from difflib import SequenceMatcher
 from decimal import Decimal
 import hashlib
 import json
@@ -84,18 +83,8 @@ def _suggest(card, products):
              any(link["code"].casefold() == query for link in p["links"])]
     if len(exact) == 1:
         return exact[0]["article"], "exact_article"
-    near = []
-    for p in products:
-        if p["status"] == "archived":
-            continue
-        similarities = [SequenceMatcher(None, query, p["article"].casefold()).ratio()]
-        if card["name"] != card["code"]:
-            similarities.append(SequenceMatcher(None, card["name"].casefold(), p["name"].casefold()).ratio())
-        near.append((max(similarities), p["article"], "similar_title" if len(similarities) == 2 and
-                     similarities[-1] >= similarities[0] else "similar_article"))
-    near.sort(reverse=True)
-    if near and near[0][0] >= .86 and (len(near) == 1 or near[0][0] - near[1][0] >= .06):
-        return near[0][1], near[0][2]
+    if len(exact) > 1:
+        return None, "conflicting_articles"
     return None, "no_unique_match"
 
 
@@ -193,13 +182,15 @@ def _reconcile_new(conn):
         if target is None:
             matches = {_suggest(remote, products) for remote in group.values()}
             exact = {article for article, reason in matches if article and reason == "exact_article"}
-            if len(exact) == 1:
+            if any(reason == "conflicting_articles" for _, reason in matches):
+                conflict = True
+            elif len(exact) == 1:
                 target = next(iter(exact))
             elif len(exact) > 1:
                 conflict = True
             elif len(group) == 1:
                 target, _ = next(iter(matches))
-            if len(group) == 1:
+            if len(group) == 1 and not conflict:
                 basis = next(iter(matches))[1] if target else "create_article"
         if conflict:
             basis = "conflicting_articles"
@@ -273,11 +264,16 @@ def apply(store, ids, action, article=None, actor="owner"):
                 continue
             offer = json.loads(row["data"])
             remote = offer["product"]
+            if offer["kind"] == "new" and offer["basis"] in ("similar_title", "similar_article"):
+                offer["basis"] = "create_article"
+                offer["suggested_article"] = remote["code"]
             if action == "accept" and offer["basis"] == "conflicting_articles" and not article:
                 raise catalog.CatalogError("Для этого предложения укажите внутренний артикул вручную.")
             target = article or offer["suggested_article"] or remote["code"]
             if action == "accept":
                 existing = conn.execute("SELECT data,revision FROM cost_products WHERE article=?", (target,)).fetchone()
+                if existing and not article and offer["kind"] == "new" and offer["basis"] == "create_article":
+                    raise catalog.CatalogError("Артикул уже существует. Укажите внутренний артикул вручную для подтверждения привязки.")
                 current = json.loads(existing["data"]) if existing else {
                     "article": target, "status": "draft", "name": remote["name"], "photos": remote["photos"], "links": []}
                 market = offer["marketplace"]

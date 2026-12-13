@@ -597,7 +597,12 @@ class Store:
     def inbox(self, status="pending"):
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM cost_inbox WHERE status=? ORDER BY id DESC", (status,)).fetchall()
-        return [dict(json.loads(r["data"]), id=r["id"], observed_at=r["at"], status=r["status"]) for r in rows]
+        result = [dict(json.loads(r["data"]), id=r["id"], observed_at=r["at"], status=r["status"]) for r in rows]
+        for item in result:
+            if status == "pending" and item["kind"] == "new" and item["basis"] in ("similar_title", "similar_article"):
+                item["suggested_article"] = item["product"]["code"]
+                item["basis"] = "create_article"
+        return result
 
     def journal(self, limit=100):
         with self.connect() as conn:

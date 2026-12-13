@@ -484,7 +484,12 @@ def _inbox(store, csrf):
     if not lines:
         return '<h2>Входящие</h2><p class="calc-muted">Предложений на подтверждение нет.</p>'
     options = table(("Выбор", "Площадки", "Предложение", "Карточка", "Внутренний артикул", "Основание"), lines)
-    options += control("Другой внутренний артикул для выбранного предложения", "target")
+    products = store.products()
+    choices = [("", "Не выбрано")] + [(p["article"], p["article"] + " — " + p["name"] +
+              (" (архив)" if p["status"] == "archived" else "")) for p in products]
+    options += '<p class="calc-muted">Чтобы привязать товар к существующей карточке, отметьте одно предложение и выберите внутренний артикул. Проверьте, что это тот же товар и вариант.</p>'
+    options += select("Существующий внутренний артикул", "target_existing", choices)
+    options += control("Или другой внутренний артикул вручную", "target")
     options += '<div class="calc-actions"><button name="decision" value="accept">Подтвердить</button><button class="calc-secondary" name="decision" value="reject">Отклонить</button><button class="calc-secondary" name="decision" value="ignore">Игнорировать</button></div>'
     return "<h2>Входящие</h2>" + form(csrf, "inbox", options, view="inbox")
 
@@ -683,9 +688,14 @@ def handle(portal, env, method, session, query, body, reply, start):
             target = dict(view="references", kind=kind, id=ident)
         elif action == "inbox":
             ids = [int(value) for value in values.get("id", [])]
-            if get("target") and len(set(ids)) != 1:
-                raise catalog.CatalogError("Другой артикул можно указать для одного предложения.")
-            cost_sync.apply(store, ids, get("decision"), get("target") or None, actor)
+            manual, selected = get("target"), get("target_existing")
+            if manual and selected:
+                raise catalog.CatalogError("Выберите существующий артикул или введите другой вручную.")
+            if selected and selected not in {p["article"] for p in store.products()}:
+                raise catalog.CatalogError("Выбранный внутренний артикул не найден.")
+            if (manual or selected) and (len(set(ids)) != 1 or get("decision") != "accept"):
+                raise catalog.CatalogError("Укажите артикул при подтверждении одного предложения.")
+            cost_sync.apply(store, ids, get("decision"), selected or manual or None, actor)
         elif action == "sync":
             cost_sync.kick(portal, manual=True)
         elif action == "import":
