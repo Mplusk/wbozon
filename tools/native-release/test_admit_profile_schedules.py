@@ -9,6 +9,7 @@ import admit_profile_schedules as admission
 OZON_INVENTORY = '44201bd9dd8264a98166d14b07caa433ea565e55d8e686172e3add3774c8adf2'
 CHECKED_PRICE_INVENTORY = '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716'
 INBOX_INVENTORY = '48487d18cf402fd18450373a134c34c048309c5da821b9211d370d0691e07c8f'
+SEARCH_INVENTORY = '09eb6169fb3821e1e939f1671953953aa2ed1e2a1aff8b226dc18690785707f0'
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
@@ -17,15 +18,19 @@ CHECKED_PRICE_ADDITION = (b'    # Owner-confirmed price and promotion proposals 
     b"    '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716',\n")
 INBOX_ADDITION = (b'    # Calculator inbox identity suggestions require explicit matching.\n'
     b"    '48487d18cf402fd18450373a134c34c048309c5da821b9211d370d0691e07c8f',\n")
+SEARCH_ADDITION = (b'    # Calculator product table searches marketplace articles and identifiers.\n'
+    b"    '09eb6169fb3821e1e939f1671953953aa2ed1e2a1aff8b226dc18690785707f0',\n")
 
 
 def analytics_controller():
     current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
     previous = (current.replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
-                .replace(CHECKED_PRICE_ADDITION, b'', 1).replace(INBOX_ADDITION, b'', 1))
+                .replace(CHECKED_PRICE_ADDITION, b'', 1).replace(INBOX_ADDITION, b'', 1)
+                .replace(SEARCH_ADDITION, b'', 1))
     if (current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
             or current.count(INBOX_ADDITION) != 1
+            or current.count(SEARCH_ADDITION) != 1
             or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA):
         raise AssertionError('Unexpected Ozon controller')
     return previous
@@ -109,6 +114,12 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(CHECKED_PRICE_INVENTORY, INBOX_INVENTORY), (INBOX_INVENTORY, CHECKED_PRICE_INVENTORY)]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        for src, dst in [(INBOX_INVENTORY, SEARCH_INVENTORY), (SEARCH_INVENTORY, INBOX_INVENTORY)]:
+            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
+                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        with patch.object(cd, 'market_inventory', side_effect=[CHECKED_PRICE_INVENTORY, SEARCH_INVENTORY]):
+            with self.assertRaises(cd.ReleaseError):
+                cd.market_transition('old','new')
         with patch.object(cd, 'market_inventory', side_effect=[OZON_INVENTORY, INBOX_INVENTORY]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')

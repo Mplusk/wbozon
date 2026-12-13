@@ -95,6 +95,8 @@ MARKET_REPORT_SUCCESSORS = (
     '12cbe4ee0bcb2046c604f160c629c4376fb623873be5cc560e0018eed15f6716',
     # Calculator inbox identity suggestions require explicit matching.
     '48487d18cf402fd18450373a134c34c048309c5da821b9211d370d0691e07c8f',
+    # Calculator product table searches marketplace articles and identifiers.
+    '09eb6169fb3821e1e939f1671953953aa2ed1e2a1aff8b226dc18690785707f0',
 )
 
 

@@ -452,6 +452,9 @@ jobs:
           price_active="$RUNNER_TEMP/checked-price-active/service"
           mkdir -p "$price_active"
           git -c core.autocrlf=false archive 5f3525442b83dfda6c52f4aa2e21c01c5414c688:services/email-auth | tar -x -C "$price_active"
+          inbox_active="$RUNNER_TEMP/calculator-inbox-active/service"
+          mkdir -p "$inbox_active"
+          git -c core.autocrlf=false archive d7167fd61fe538b71d2e61efebf01776396a781b:services/email-auth | tar -x -C "$inbox_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -500,6 +503,7 @@ jobs:
             --successor 86487874d7f10578b8ec3d63f64bf90395b41136 "$factory_analytics" \
             --successor 7be6e024ada4bb0d397d06cf2eed3092441fe92b "$ozon_rest" \
             --successor 5f3525442b83dfda6c52f4aa2e21c01c5414c688 "$price_active" \
+            --successor d7167fd61fe538b71d2e61efebf01776396a781b "$inbox_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -639,7 +643,9 @@ jobs:
           check_pair "$factory_analytics" "$ozon_rest"
           price_active="$RUNNER_TEMP/checked-price-active/service"
           check_pair "$ozon_rest" "$price_active"
-          check_pair "$price_active" "$packaged"
+          inbox_active="$RUNNER_TEMP/calculator-inbox-active/service"
+          check_pair "$price_active" "$inbox_active"
+          check_pair "$inbox_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash
