@@ -100,7 +100,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Owner sessions, client-specific MCP reports and atomic calculator imports.
     '724c79392b5b5f5ff3b0bb694361f0b7db33ee9aebb411c16a823992c8236096',
     # Owner WAF dashboard and bounded retry protection for marketplace reads.
-    '9c5c7c998fae633b0046a0af295bf177b7e8da2509a33b0d34a01b686ab8fd04',
+    '87cb16624f139bc8cdb983cfbd10bb5b8254445e936e6f0f7350191377b8d36f',
 )
 
 
