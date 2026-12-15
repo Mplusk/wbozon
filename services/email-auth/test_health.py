@@ -23,7 +23,11 @@ class HealthTests(unittest.TestCase):
   self.assertEqual(r['headers']['Cache-Control'],'no-store');self.assertEqual(r['headers']['Content-Type'],'application/json');self.assertEqual(r['headers']['X-Content-Type-Options'],'nosniff')
   self.assertNotIn('Set-Cookie',r['headers']);self.assertNotIn('Location',r['headers'])
  def test_head_same_length_no_body(self):
-  get=self.request();head=self.request('HEAD');self.assertEqual(head['status'],'200 OK');self.assertEqual(head['body'],b'');self.assertEqual(head['headers'],get['headers'])
+  get=self.request();head=self.request('HEAD');self.assertEqual(head['status'],'200 OK');self.assertEqual(head['body'],b'')
+  ids=[response['headers'].pop('X-Request-ID') for response in (get,head)]
+  for request_id in ids:self.assertRegex(request_id,r'^[a-f0-9]{32}$')
+  self.assertNotEqual(*ids)
+  self.assertEqual(head['headers'],get['headers'])
  def test_writes_refused(self):
   for method in ('POST','PUT','PATCH','DELETE','OPTIONS'):
    with self.subTest(method=method):

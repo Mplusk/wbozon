@@ -79,9 +79,11 @@ class SettingsUXTests(unittest.TestCase):
         self.assertFalse(parsed.nested_forms)
 
     def test_recent_and_stale_help(self):
-        self.assertIn('первых 5 минут',self.request()['body'])
+        self.assertIn('создать ключ для ИИ можно в первые 5 минут после входа.',self.request()['body'])
         self.now+=301
-        self.assertIn('Время для изменения ключей маркетплейсов истекло.',self.request()['body'])
+        page=self.request()['body']
+        self.assertIn('Для сохранения новых ключей выйдите и получите новую ссылку входа.',page)
+        self.assertIn('Отзыв ключей для ИИ доступен.',page)
         self.assertTrue(self.save()['status'].startswith('403'))
 
     def test_ux_does_not_decrypt_vault_or_call_gateway(self):
