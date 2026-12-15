@@ -14,6 +14,7 @@ from urllib.parse import quote, urlencode
 
 import finance_gate
 import market_cooldown
+import retry_policy
 import market_health
 import market_history
 import market_transport
@@ -521,7 +522,8 @@ def _transfer(tool, row, inputs, creds, directory, deadline, *, csv_download=Fal
             return finance_gate.run(str(Path(directory).parent/'.catalog-method-gates'),group,paced,(token,),read_recovery=tool=='market_api_read')
         return paced()
     try:
-        response = send()
+        response = (retry_policy.read_request(send, deadline)
+                    if tool == 'market_api_read' and row.get('effect') == 'pure_read' else send())
     except urllib.error.HTTPError as exc:
         if not restricted_read or exc.code not in (402, 403):
             raise

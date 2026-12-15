@@ -21,6 +21,7 @@ from urllib.parse import urlencode, urlsplit
 
 import finance_gate
 import market_cooldown
+import retry_policy
 from wb_mcp import NoRedirect
 from market_https import VerifiedHTTPS
 
@@ -691,6 +692,12 @@ class Wire:
         ):
             raise ValueError("Invalid provider endpoint")
         act_read = self.provider == "ozon" and parts.path in OZON_ACT_METHODS
+        report_creation = (
+            self.provider == "performance" and parts.path == "/api/client/statistics" or
+            self.provider == "wb" and parts.netloc == "seller-analytics-api.wildberries.ru" and
+            parts.path in ("/api/v1/warehouse_remains", "/api/v1/paid_storage", "/api/v1/acceptance_report")
+        )
+        repeatable = not (job or token_request or act_read or report_creation)
         if act_read:
             interval = max(interval, OZON_ACT_INTERVAL)
             ttl = 600  # Enables cache lookup. The response determines its lifetime.
@@ -751,7 +758,7 @@ class Wire:
                 exc.provider_replied = True
                 raise
 
-        for attempt in range(2):
+        for attempt in range(retry_policy.MAX_RETRIES + 1):
             try:
                 response_context = market_cooldown.request(
                     self.gate_dir, self.provider, self.creds, req, send, before_send=prepare,
@@ -804,6 +811,14 @@ class Wire:
             except urllib.error.HTTPError as exc:
                 if not getattr(exc, 'provider_replied', False):
                     raise
+                if retry_policy.transport_retries() and exc.code in (500, 502, 503, 504) and repeatable:
+                    has_header = exc.headers is not None and 'Retry-After' in exc.headers
+                    after, _ = finance_gate.parse_retry_after(exc.headers) if has_header else (0, None)
+                    delay = retry_policy.next_delay(attempt, max(after or 0, interval))
+                    if (after is None or delay is None or delay > 3 or not self.wait(delay)):
+                        raise
+                    exc.close()
+                    continue
                 rejected_job = job and exc.code in (400, 401, 403, 404, 422, 429)
                 if not rejected_job and exc.code != 429:
                     raise
@@ -833,13 +848,8 @@ class Wire:
                             )
                 if exc.code != 429:
                     raise
-                if (
-                    delay is None
-                    or attempt
-                    or job
-                    or act_read
-                    or max(delay, interval) > 3
-                    or not self.wait(max(1, delay))
-                ):
+                next_delay = (retry_policy.next_delay(attempt, max(delay, interval))
+                              if delay is not None and retry_policy.transport_retries() and repeatable else None)
+                if next_delay is None or next_delay > 3 or not self.wait(next_delay):
                     raise
                 exc.close()

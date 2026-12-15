@@ -2083,6 +2083,19 @@ class Portal:
                 return reply('Данные контент-фабрики временно недоступны.', '503 Service Unavailable')
             except Exception:
                 return reply('Данные контент-фабрики временно недоступны.', '503 Service Unavailable')
+        if path == '/settings' and 'tab=waf' in e.get('QUERY_STRING', ''):
+            import waf_dashboard
+            try:
+                query = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=2, keep_blank_values=True)
+            except ValueError:
+                return reply('Проверьте параметры запроса.', '400 Bad Request')
+            if method != 'GET' or query != {'tab':['waf']}:
+                return reply('Проверьте параметры запроса.', '400 Bad Request')
+            try:
+                summary = waf_dashboard.read_summary()
+            except (ValueError, OSError, json.JSONDecodeError):
+                summary = None
+            return reply(document('Безопасность и WAF', waf_dashboard.render(summary), waf=True))
         if path == '/settings' and 'tab=calculator' in e.get('QUERY_STRING', ''):
             import calculator_ui
             try:

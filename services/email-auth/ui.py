@@ -78,6 +78,9 @@ CSS += """
 .cf-analytics-chart th,.cf-analytics-chart td{padding:4px 18px 4px 0;text-align:left}
 @media(max-width:650px){.cf-analytics-filter button{width:100%}}
 """
+CSS += """
+.waf-page{max-width:1220px;margin:auto}.waf-title{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap}.waf-refresh{display:inline-flex;align-items:center;min-height:42px;padding:9px 16px;border:1px solid #cbd8cc;background:#fff;border-radius:9px;text-decoration:none;font-weight:600}.waf-muted{color:var(--muted);font-size:13px}.waf-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:24px 0}.waf-metric,.waf-panel,.waf-notice{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px}.waf-metric span,.waf-metric strong,.waf-metric small{display:block}.waf-metric span{color:var(--muted);font-size:13px}.waf-metric strong{font-size:30px;line-height:1.3;margin:8px 0}.waf-metric small{color:var(--muted);font-size:12px}.waf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;margin:14px 0}.waf-panel h2{font-size:18px}.waf-panel p{font-size:13px}.waf-row{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:10px 0;font-size:13px}.waf-row b{font-size:12px}.waf-notice{margin:16px 0}.waf-notice p{margin:5px 0 0}.waf-notice.warn{background:#fff8e7;border-color:#ead6a2}
+"""
 STYLE_HASH=base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
 SCRIPT = '''
 document.addEventListener('submit', function (event) {
@@ -238,12 +241,12 @@ CSP = STATIC_POLICY + DOCUMENT_POLICY
 CALCULATOR_CSP = (STATIC_POLICY + " 'sha256-" + CALCULATOR_HASH + "'" +
     "; img-src 'self' https://*.ozone.ru https://*.ozon.ru https://*.wbbasket.ru https://*.wbbasket.net "
     "https://*.wildberries.ru https://*.wbstatic.net" + DOCUMENT_POLICY)
-def document(title,content,auth=False,progress=False,calculator=False,content_factory=False):
+def document(title,content,auth=False,progress=False,calculator=False,content_factory=False,waf=False):
     head='<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+html.escape(title)+' — SIDZEN</title><style>'+CSS+'</style></head><body><a class="skip" href="#content">К содержимому</a>'
     brand='<a class="brand" href="/">SIDZEN<small>MARKETPLACE WORKSPACE</small></a>'
     if auth:
         body='<div class="auth-layout"><aside class="auth-story">'+brand+'<h2>Ваши кабинеты.<br>Одна точка входа.</h2><p>Подключайте Wildberries и Ozon, проверяйте доступ и просматривайте данные без изменения товаров.</p><div class="auth-art" aria-hidden="true"></div></aside><main id="content" class="auth-main"><div class="auth-card">'+content+'</div></main></div>'
     else:
-        location = 'Контент-фабрика' if content_factory else ('Калькулятор' if calculator else 'Кабинеты')
-        body='<div class="shell"><aside class="sidebar">'+brand+'<div><div class="nav-label">Рабочее пространство</div><nav aria-label="Основная навигация"><a href="/settings">Кабинеты маркетплейсов</a><a href="/settings?tab=calculator">Калькулятор</a><a href="/settings?tab=content-factory">Контент-фабрика</a></nav></div><div class="sidebar-foot">Только чтение данных<br>Без изменения товаров и цен</div></aside><div class="main"><div class="topline"><span>Рабочее пространство / '+location+'</span><span class="tag">'+('RUB' if calculator else 'READ-ONLY')+'</span></div>'+content+'<footer class="footer"><span>SIDZEN · кабинет маркетплейсов</span><span>Секреты не отображаются после сохранения</span></footer></div></div>'
+        location = 'Безопасность' if waf else ('Контент-фабрика' if content_factory else ('Калькулятор' if calculator else 'Кабинеты'))
+        body='<div class="shell"><aside class="sidebar">'+brand+'<div><div class="nav-label">Рабочее пространство</div><nav aria-label="Основная навигация"><a href="/settings">Кабинеты маркетплейсов</a><a href="/settings?tab=calculator">Калькулятор</a><a href="/settings?tab=content-factory">Контент-фабрика</a><a href="/settings?tab=waf">Безопасность и WAF</a></nav></div><div class="sidebar-foot">Только чтение данных<br>Без изменения товаров и цен</div></aside><div class="main"><div class="topline"><span>Рабочее пространство / '+location+'</span><span class="tag">'+('RUB' if calculator else 'READ-ONLY')+'</span></div>'+content+'<footer class="footer"><span>SIDZEN · кабинет маркетплейсов</span><span>Секреты не отображаются после сохранения</span></footer></div></div>'
     return head+body+('<script>'+SCRIPT+'</script>' if progress else '')+('<script>'+CALCULATOR_SCRIPT+'</script>' if calculator else '')+'</body></html>'

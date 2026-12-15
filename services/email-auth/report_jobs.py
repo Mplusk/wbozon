@@ -9,6 +9,7 @@ import re
 import sqlite3
 import threading
 import time
+import retry_policy
 import urllib.error
 
 import finance_gate
@@ -268,6 +269,7 @@ def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=
     def work():
         try:
             current_native = native
+            pending_attempts = 0
             while time.monotonic() < end - 2:
                 if mappings != _seller_mappings(directory):
                     result["value"] = _pending(name, default_task, "seller_mapping_changed")
@@ -298,7 +300,8 @@ def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=
                     if current_native:
                         query["task_id"] = current_native
                     try:
-                        value = (dispatch(query, mappings, end) if deadline_aware else dispatch(query, mappings))
+                        with retry_policy.scheduled_dispatch():
+                            value = (dispatch(query, mappings, end) if deadline_aware else dispatch(query, mappings))
                     except Exception as exc:
                         value = _failure(name, exc, creds)
                 finally:
@@ -319,8 +322,15 @@ def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=
                 # Do not turn transport failures into a tight or blind retry loop.
                 retriable = pending and not any(row.get("status") == "source_unavailable" for row in issues)
                 waits = [row.get("retry_after_seconds") for row in (value, *issues)]
-                delay = max([MIN_RETRY_SECONDS] + [n for n in waits if type(n) is int and n >= 0])
-                retry = retriable and time.monotonic() + delay + 2 < end
+                if next_task and next_task != current_native:
+                    pending_attempts = 0
+                minimum = max([MIN_RETRY_SECONDS] + [n for n in waits if type(n) is int and n >= 0])
+                delay = retry_policy.next_delay(pending_attempts, minimum, base=MIN_RETRY_SECONDS, maximum=30)
+                retry = retriable and delay is not None and time.monotonic() + delay + 2 < end
+                if delay is None:
+                    delay = minimum
+                if retry:
+                    pending_attempts += 1
                 if next_task or pending:
                     value = dict(value, task_id=task)
                 if pending:

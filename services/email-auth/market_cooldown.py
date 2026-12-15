@@ -12,6 +12,8 @@ import urllib.error
 from urllib.parse import urlsplit
 
 import finance_gate
+import retry_policy
+import time
 
 
 _service = Path(__file__).resolve().parent
@@ -143,4 +145,11 @@ def legacy_open(opener, req, timeout):
         return opener.open(req, timeout=timeout)
     directory, credentials = active
     provider = 'wb' if 'api_token' in credentials else 'ozon'
-    return request(directory, provider, credentials, req, lambda: opener.open(req, timeout=timeout),read_recovery=True)
+    deadline = time.monotonic() + timeout
+    def send():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            raise finance_gate.LocalPreparationTimeout('Read deadline expired')
+        return request(directory, provider, credentials, req,
+                       lambda: opener.open(req, timeout=remaining), read_recovery=True)
+    return retry_policy.read_request(send, deadline)
