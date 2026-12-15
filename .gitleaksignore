@@ -1,0 +1,11 @@
+# Historical n8n credential reference IDs, never credential values
+3298500aafaf2e2e45ac999bebc3bda9fa8b8765:tools/content-factory/profile-schedules.test.cjs:generic-api-key:35
+77ee4f77addbd6c77c34814b48f19b4af0db17b2:services/email-auth/content_factory_workflow_plan.py:generic-api-key:86
+77ee4f77addbd6c77c34814b48f19b4af0db17b2:services/email-auth/content_factory_workflow_plan.py:generic-api-key:87
+77ee4f77addbd6c77c34814b48f19b4af0db17b2:services/email-auth/content_factory_workflow_plan.py:generic-api-key:91
+# Synthetic test fixtures
+77ee4f77addbd6c77c34814b48f19b4af0db17b2:services/email-auth/test_content_factory_portal.py:generic-api-key:200
+a72a85e364aeba716e6b7c1c4291db22bc5c1090:services/email-auth/test_content_factory_portal.py:generic-api-key:22
+51ea9485f0924bc30b329b80a63547d5944c749b:tools/native-release/check_v2_rollback.py:generic-api-key:48
+# SHA256 of the scoped keys schema
+eae44aeb9d182d5529f9cf970d9627b578cc2528:tools/native-release/cd.py:generic-api-key:27

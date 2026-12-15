@@ -25,6 +25,7 @@ APPROVED_WHEELS = frozenset((
     'a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e',
 ))
 REQUIRED_JOBS = frozenset(('Python checks and tests', 'Native release controller tests',
+                           'Portal security and isolated edge',
                            'Marketplace egress proxy tests', 'Email auth tests and isolated smoke',
                            'Build and test native portal candidate', 'Deliver tested candidate to server staging'))
 

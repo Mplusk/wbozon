@@ -1,0 +1,14 @@
+[Unit]
+Description=3DPRINTA service and backup freshness
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/3dprinta-watch.py --local
+DynamicUser=yes
+ProtectSystem=strict
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=45
+MemoryMax=96M

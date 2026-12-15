@@ -9,6 +9,77 @@ permissions:
   contents: read
 
 jobs:
+  security:
+    name: Portal security and isolated edge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify scanner and toolchain digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 2 -o secrets.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          curl --fail --silent --show-error --location --retry 2 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          curl --fail --silent --show-error --location --retry 2 -o go.tar.gz https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+          sha256sum --strict -c <<'HASHES'
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  secrets.tar.gz
+          c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz
+          174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  go.tar.gz
+          HASHES
+          tar -xzf secrets.tar.gz gitleaks
+          tar -xzf trivy.tar.gz trivy
+          tar -xzf go.tar.gz
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Check reachable commit history and verify locks
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --log-opts=HEAD --no-banner .
+          cmp services/email-auth/requirements-linux.txt tools/native-test-bundle/requirements-offline.lock
+          python3 -m venv "$RUNNER_TEMP/portal-tests"
+          "$RUNNER_TEMP/portal-tests/bin/pip" install --require-hashes --only-binary=:all: -r services/email-auth/requirements-linux.txt
+      - name: Test rules, race safety and the complete HTTP path
+        working-directory: tools/portal-edge
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go mod download
+          go mod verify
+          go vet ./...
+          go test -race -count=1 ./...
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/portal-edge" .
+          "$RUNNER_TEMP/portal-tests/bin/python" -B -m unittest test_watch
+          "$RUNNER_TEMP/portal-tests/bin/python" -B check_portal.py "$RUNNER_TEMP/portal-edge"
+          mkdir "$RUNNER_TEMP/edge-pilot"
+          cp "$RUNNER_TEMP/portal-edge" "$RUNNER_TEMP/edge-pilot/3dprinta-edge"
+          cp Caddyfile.example portal-*.service portal-watch.timer watch.py "$RUNNER_TEMP/edge-pilot/"
+          cd "$RUNNER_TEMP/edge-pilot"
+          printf '%s\n' "$GITHUB_SHA" > REVISION
+          sha256sum 3dprinta-edge Caddyfile.example portal-*.service portal-watch.timer watch.py REVISION > SHA256SUMS
+      - name: Check runtime packages, image and deployment configuration
+        run: |
+          docker build --tag portal-security-check services/email-auth
+          "$RUNNER_TEMP/trivy" image --format cyclonedx --output "$RUNNER_TEMP/portal-sbom.json" portal-security-check
+          "$RUNNER_TEMP/trivy" image --scanners vuln --severity CRITICAL --exit-code 1 portal-security-check
+          "$RUNNER_TEMP/trivy" fs --scanners vuln,misconfig --severity CRITICAL --exit-code 1 tools/portal-edge
+          "$RUNNER_TEMP/trivy" config --severity CRITICAL --exit-code 1 services/email-auth
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'push'
+        with:
+          name: edge-pilot-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edge-pilot/
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: portal-sbom
+          path: ${{ runner.temp }}/portal-sbom.json
+          retention-days: 7
+          if-no-files-found: error
+
   verify:
     name: Python checks and tests
     runs-on: ubuntu-24.04
@@ -50,7 +121,7 @@ jobs:
       - name: Syntax and offline security regressions
         working-directory: services/email-auth
         run: |
-          python3 -m pip install -r requirements.txt
+          python3 -m pip install --only-binary=:all: --require-hashes -r requirements-linux.txt
           python3 -m compileall -q portal.py smoke.py candidate.py test_portal.py app.py gunicorn.conf.py test_app.py test_release.py deploy/release.py
           python3 -m unittest -v
       - name: Build isolated runtime
@@ -154,7 +225,7 @@ jobs:
   native-candidate:
     name: Build and test native portal candidate
     if: github.event_name == 'push'
-    needs: [email-auth, marketplace-egress]
+    needs: [email-auth, marketplace-egress, security]
     runs-on: ubuntu-24.04
     # Exercise each admitted transition and same-release recovery under systemd.
     timeout-minutes: 110
@@ -455,6 +526,9 @@ jobs:
           inbox_active="$RUNNER_TEMP/calculator-inbox-active/service"
           mkdir -p "$inbox_active"
           git -c core.autocrlf=false archive d7167fd61fe538b71d2e61efebf01776396a781b:services/email-auth | tar -x -C "$inbox_active"
+          search_active="$RUNNER_TEMP/calculator-search-active/service"
+          mkdir -p "$search_active"
+          git -c core.autocrlf=false archive b97dc1226e49a1c32f09178c8c42da7225c05ba3:services/email-auth | tar -x -C "$search_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -504,6 +578,7 @@ jobs:
             --successor 7be6e024ada4bb0d397d06cf2eed3092441fe92b "$ozon_rest" \
             --successor 5f3525442b83dfda6c52f4aa2e21c01c5414c688 "$price_active" \
             --successor d7167fd61fe538b71d2e61efebf01776396a781b "$inbox_active" \
+            --successor b97dc1226e49a1c32f09178c8c42da7225c05ba3 "$search_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -645,7 +720,9 @@ jobs:
           check_pair "$ozon_rest" "$price_active"
           inbox_active="$RUNNER_TEMP/calculator-inbox-active/service"
           check_pair "$price_active" "$inbox_active"
-          check_pair "$inbox_active" "$packaged"
+          search_active="$RUNNER_TEMP/calculator-search-active/service"
+          check_pair "$inbox_active" "$search_active"
+          check_pair "$search_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash
@@ -696,7 +773,7 @@ jobs:
 
   native-stage:
     name: Deliver tested candidate to server staging
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/ozon-finance-partial-20261117')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [native-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 20

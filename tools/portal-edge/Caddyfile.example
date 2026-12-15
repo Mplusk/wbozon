@@ -1,0 +1,28 @@
+# Only the existing site block. Keep the shared TLS and other sites unchanged.
+# PORTAL_EDGE_UPSTREAM is a private literal address:port, supplied outside Git.
+3dprinta.shop {
+	log {
+		output discard
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=15552000"
+	}
+	request_body {
+		max_size 4MiB
+	}
+	reverse_proxy {$PORTAL_EDGE_UPSTREAM} {
+		header_up X-Portal-Client {http.request.remote.host}
+		header_up -X-Request-Id
+		header_up Host 3dprinta.shop
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 110s
+		}
+	}
+	handle_errors {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `{"error":"gateway_unavailable"}` {err.status_code}
+	}
+}

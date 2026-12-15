@@ -106,6 +106,13 @@ class ArtifactVerificationTests(unittest.TestCase):
     def test_valid_artifact_is_bound_to_successful_run_and_git_tree(self):
         self.assertEqual(self.verify()['service/portal.py'], self.files['service/portal.py'])
 
+    def test_security_job_is_mandatory(self):
+        response = self.client.data['/actions/runs/' + self.run + '/attempts/1/jobs?per_page=100']
+        response['jobs'] = [j for j in response['jobs'] if j['name'] != 'Portal security and isolated edge']
+        response['total_count'] = len(response['jobs'])
+        with self.assertRaises(verifier.VerificationError):
+            self.verify()
+
     def test_stale_main_failed_job_and_wrong_branch_are_refused(self):
         ref = self.client.data['/git/ref/heads/main']['object']
         ref['sha'] = 'b' * 40

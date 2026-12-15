@@ -97,6 +97,8 @@ MARKET_REPORT_SUCCESSORS = (
     '48487d18cf402fd18450373a134c34c048309c5da821b9211d370d0691e07c8f',
     # Calculator product table searches marketplace articles and identifiers.
     '09eb6169fb3821e1e939f1671953953aa2ed1e2a1aff8b226dc18690785707f0',
+    # Owner sessions, client-specific MCP reports and atomic calculator imports.
+    '5d24832117fd8f109fbb4410069a408b97b5e54fe0a9a8e262c9e7b306c36d34',
 )
 
 

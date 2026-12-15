@@ -17,6 +17,12 @@ SSH_TARGET = "staging-test@stage.example.invalid"
 
 
 class StagingDeliveryTests(unittest.TestCase):
+    def test_delivery_secrets_require_main_push(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        for job in ("native-stage", "native-deploy"):
+            header = source.split(f"  {job}:\n", 1)[1].split("    steps:", 1)[0]
+            self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", header)
+
     def test_staging_verifies_the_build_attempt_before_transferring(self):
         preflight = (
             WORKFLOW.read_text(encoding="utf-8")
