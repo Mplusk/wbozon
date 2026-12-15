@@ -32,6 +32,14 @@ func profile(r *http.Request) string {
 		if r.Method == "POST" {
 			return "save"
 		}
+		if r.URL.Query().Get("tab") == "calculator" {
+			if strings.TrimSpace(r.URL.Query().Get("q")) != "" {
+				return "search"
+			}
+			if view := r.URL.Query().Get("view"); view == "" || view == "products" || view == "inbox" {
+				return "catalog"
+			}
+		}
 		return "web"
 	}
 	if strings.Contains(p, ".") {
@@ -53,13 +61,15 @@ type quota struct {
 }
 
 var limits = map[string]quota{
-	"web":   {40, time.Second * 10, 8},
-	"login": {15, time.Minute, 4},
-	"file":  {8, time.Minute, 2},
-	"save":  {30, time.Minute, 4},
-	"api":   {60, time.Second * 10, 6},
-	"mcp":   {60, time.Second * 10, 8},
-	"":      {12, time.Minute, 2},
+	"web":     {40, time.Second * 10, 8},
+	"login":   {15, time.Minute, 4},
+	"file":    {8, time.Minute, 2},
+	"save":    {30, time.Minute, 4},
+	"api":     {60, time.Second * 10, 6},
+	"mcp":     {60, time.Second * 10, 8},
+	"catalog": {45, time.Minute, 6},
+	"search":  {20, time.Minute, 4},
+	"":        {12, time.Minute, 2},
 }
 
 type bucket struct {
@@ -79,7 +89,7 @@ type guard struct {
 	active  int
 }
 
-func (g *guard) acquire(ip netip.Addr, name string, now time.Time) (func(bool), time.Duration) {
+func (g *guard) acquire(ip netip.Addr, name string, now time.Time) (func(bool), time.Duration, string) {
 	g.Lock()
 	defer g.Unlock()
 	if ip.Is6() {
@@ -99,14 +109,14 @@ func (g *guard) acquire(ip netip.Addr, name string, now time.Time) (func(bool), 
 	c := g.clients[ip]
 	if c == nil {
 		if len(g.clients) >= 16384 {
-			return nil, time.Minute
+			return nil, time.Minute, "rate"
 		}
 		c = &client{buckets: make(map[string]*bucket), since: now}
 		g.clients[ip] = c
 	}
 	c.seen = now
 	if now.Before(c.until) {
-		return nil, c.until.Sub(now)
+		return nil, c.until.Sub(now), "scanner"
 	}
 	q := limits[name]
 	b := c.buckets[name]
@@ -118,10 +128,10 @@ func (g *guard) acquire(ip netip.Addr, name string, now time.Time) (func(bool), 
 	b.credit = min(capacity, b.credit+now.Sub(b.last).Seconds()*capacity/q.period.Seconds())
 	b.last = now
 	if b.credit < 1 {
-		return nil, time.Duration((1-b.credit)*float64(q.period)/capacity) + 1
+		return nil, time.Duration((1-b.credit)*float64(q.period)/capacity) + 1, "rate"
 	}
 	if b.active >= q.simultaneous || c.active >= 12 || g.active >= 32 {
-		return nil, time.Second
+		return nil, time.Second, "rate"
 	}
 	b.credit--
 	b.active++
@@ -144,5 +154,5 @@ func (g *guard) acquire(ip netip.Addr, name string, now time.Time) (func(bool), 
 				c.errors = 0
 			}
 		}
-	}, 0
+	}, 0, ""
 }

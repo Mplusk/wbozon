@@ -23,6 +23,7 @@ import app
 import cost_catalog
 import portal
 import test_cost_calculator
+import waf_dashboard
 import test_yandex_restore_admin as restore_test
 
 
@@ -133,6 +134,13 @@ def check(binary, root):
             _,export=request('/settings?tab=calculator&view=export',200,cookie=session)
             if b'300030' not in catalog or b'300030' not in export:
                 raise AssertionError('missing calculator sample')
+            with patch.object(waf_dashboard, 'read_summary', return_value={
+                    'version':1,'traffic':{'total':2},'decisions':{'geo':1},
+                    'countries':{'CN':1},'geo':{'status':'available','release':'2026-12'},
+                    'geo_runtime':'ready','policy':{'profiles':[]}}):
+                _,security=request('/settings?tab=waf',200,cookie=session)
+            if 'Безопасность и WAF'.encode() not in security or 'Китай'.encode() not in security:
+                raise AssertionError('missing WAF dashboard')
             raw,kind=restore_test.multipart([('csrf',form['csrf']),('request_id',secrets.token_urlsafe(16)),
                                 ('archive',restore_test.ARCHIVE),('confirm','yes'),('identity',restore_test.IDENTITY)])
             with patch.object(restore_test.restore,'broker',return_value={'status':'accepted'}) as broker:

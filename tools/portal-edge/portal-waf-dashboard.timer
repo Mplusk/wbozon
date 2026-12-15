@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh 3DPRINTA WAF dashboard
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+Unit=portal-waf-dashboard.service
+
+[Install]
+WantedBy=timers.target

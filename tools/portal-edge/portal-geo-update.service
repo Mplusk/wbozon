@@ -1,0 +1,21 @@
+[Unit]
+Description=Update 3DPRINTA country database
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/3dprinta-geo-update.py
+StateDirectory=3dprinta-waf
+StateDirectoryMode=0755
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/3dprinta-waf
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=150
+MemoryMax=192M
+UMask=0022

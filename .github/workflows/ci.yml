@@ -51,11 +51,11 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
           CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$RUNNER_TEMP/portal-edge" .
-          "$RUNNER_TEMP/portal-tests/bin/python" -B -m unittest test_watch
+          "$RUNNER_TEMP/portal-tests/bin/python" -B -m unittest test_watch test_dashboard
           "$RUNNER_TEMP/portal-tests/bin/python" -B check_portal.py "$RUNNER_TEMP/portal-edge"
           mkdir "$RUNNER_TEMP/edge-pilot"
           cp "$RUNNER_TEMP/portal-edge" "$RUNNER_TEMP/edge-pilot/3dprinta-edge"
-          cp Caddyfile.example portal-*.service portal-watch.timer watch.py "$RUNNER_TEMP/edge-pilot/"
+          cp Caddyfile.example portal-*.service portal-*.timer watch.py dashboard.py geo_update.py "$RUNNER_TEMP/edge-pilot/"
           cd "$RUNNER_TEMP/edge-pilot"
           printf '%s\n' "$GITHUB_SHA" > REVISION
           sha256sum 3dprinta-edge Caddyfile.example portal-*.service portal-watch.timer watch.py REVISION > SHA256SUMS
@@ -529,6 +529,9 @@ jobs:
           search_active="$RUNNER_TEMP/calculator-search-active/service"
           mkdir -p "$search_active"
           git -c core.autocrlf=false archive b97dc1226e49a1c32f09178c8c42da7225c05ba3:services/email-auth | tar -x -C "$search_active"
+          security_active="$RUNNER_TEMP/security-active/service"
+          mkdir -p "$security_active"
+          git -c core.autocrlf=false archive c69c7cafb388ef8c3ab86217b51a0dd0d67fa379:services/email-auth | tar -x -C "$security_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -579,6 +582,7 @@ jobs:
             --successor 5f3525442b83dfda6c52f4aa2e21c01c5414c688 "$price_active" \
             --successor d7167fd61fe538b71d2e61efebf01776396a781b "$inbox_active" \
             --successor b97dc1226e49a1c32f09178c8c42da7225c05ba3 "$search_active" \
+            --successor c69c7cafb388ef8c3ab86217b51a0dd0d67fa379 "$security_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -722,7 +726,9 @@ jobs:
           check_pair "$price_active" "$inbox_active"
           search_active="$RUNNER_TEMP/calculator-search-active/service"
           check_pair "$inbox_active" "$search_active"
-          check_pair "$search_active" "$packaged"
+          security_active="$RUNNER_TEMP/security-active/service"
+          check_pair "$search_active" "$security_active"
+          check_pair "$security_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

@@ -34,6 +34,8 @@ type edge struct {
 	upstream http.Handler
 	guard    guard
 	large    atomic.Int32
+	geo      countrySource
+	control  *profileControl
 }
 
 func reject(w http.ResponseWriter, status int) {
@@ -74,39 +76,65 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", rid)
 	name := profile(r)
 	blocked, rule, failed := false, 0, false
+	country, decision, mode, geoStatus := "ZZ", "allow", "observe", "disabled"
+	if e.geo != nil {
+		country = e.geo.country(ip)
+		geoStatus = "ready"
+		if db, ok := e.geo.(interface{ available() bool }); ok && !db.available() {
+			geoStatus = "missing"
+		}
+	}
+	if !countryCode.MatchString(country) {
+		country = "ZZ"
+	}
+	enforce := e.blocking || e.control.blocks(name)
+	if enforce {
+		mode = "block"
+	}
 	defer func() {
-		log.Printf("event=portal_edge request_id=%s profile=%q status=%d matched=%t rule=%d failure=%t ms=%d", rid, name, w.status, blocked, rule, failed, time.Since(now).Milliseconds())
+		log.Printf("event=portal_edge request_id=%s profile=%q status=%d matched=%t rule=%d failure=%t country=%s decision=%s mode=%s geo_db=%s ms=%d", rid, name, w.status, blocked, rule, failed, country, decision, mode, geoStatus, time.Since(now).Milliseconds())
 	}()
-	release, delay := e.guard.acquire(ip, name, now)
+	if country == "CN" || country == "UA" {
+		decision = "geo"
+		reject(w, 403)
+		return
+	}
+	release, delay, limitedBy := e.guard.acquire(ip, name, now)
 	if release == nil {
+		decision = limitedBy
 		w.Header().Set("Retry-After", strconv.Itoa(int((delay+time.Second-1)/time.Second)))
 		reject(w, 429)
 		return
 	}
-	defer func() { release(e.blocking && (name == "" || blocked)) }()
+	defer func() { release(name == "" || (enforce && blocked)) }()
 	if r.URL.Path == "/favicon.ico" || r.URL.Path == "/robots.txt" {
 		reject(w, 404)
 		return
 	}
 	if name == "" {
+		decision = "path"
 		reject(w, 404)
 		return
 	}
 	if r.Method != "GET" && r.Method != "POST" && r.Method != "HEAD" {
+		decision = "invalid"
 		reject(w, 405)
 		return
 	}
 	for _, k := range []string{"Authorization", "Cookie", "Origin", "Content-Type", "Mcp-Protocol-Version", "Mcp-Name", "Mcp-Method"} {
 		if len(r.Header.Values(k)) > 1 {
+			decision = "invalid"
 			reject(w, 400)
 			return
 		}
 	}
 	if r.Header.Get("Content-Encoding") != "" || r.Header.Get("Upgrade") != "" {
+		decision = "invalid"
 		reject(w, 415)
 		return
 	}
 	if len(r.RequestURI) > 8192 || len(r.Header) > 64 {
+		decision = "invalid"
 		reject(w, 431)
 		return
 	}
@@ -121,6 +149,7 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		limit = 0
 	}
 	if r.ContentLength > limit {
+		decision = "invalid"
 		reject(w, 413)
 		return
 	}
@@ -129,6 +158,7 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 		n := e.large.Add(1)
 		defer e.large.Add(-1)
 		if n > 2 {
+			decision = "rate"
 			w.Header().Set("Retry-After", "1")
 			reject(w, 429)
 			return
@@ -136,10 +166,12 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
+		decision = "invalid"
 		reject(w, 400)
 		return
 	}
 	if int64(len(data)) > limit {
+		decision = "invalid"
 		reject(w, 413)
 		return
 	}
@@ -148,6 +180,7 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	r.TransferEncoding = nil
 	for k := range r.Header {
 		if strings.Contains(k, "_") {
+			decision = "invalid"
 			reject(w, 400)
 			return
 		}
@@ -157,12 +190,17 @@ func (e *edge) ServeHTTP(writer http.ResponseWriter, r *http.Request) {
 	}
 	blocked, rule, failed = inspect(e.waf, r, ip, data)
 	if failed {
+		decision = "failure"
 		reject(w, 503)
 		return
 	}
-	if blocked && e.blocking {
+	if blocked && enforce {
+		decision = "crs"
 		reject(w, 403)
 		return
+	}
+	if blocked {
+		decision = "observe"
 	}
 	r.Header.Set("X-Portal-Client", ip.String())
 	r.Header.Set("X-Request-Id", rid)
@@ -198,6 +236,15 @@ func private(ip netip.Addr) bool {
 	return ip.IsValid() && ip.Zone() == "" && (ip.IsPrivate() || ip.IsLoopback())
 }
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--validate-geo" {
+		db, err := openGeo(os.Args[2])
+		if err != nil {
+			log.Fatal("country database validation failed")
+		}
+		defer db.Close()
+		fmt.Printf("country database validated, built=%s\n", db.Metadata.BuildTime().UTC().Format(time.RFC3339))
+		return
+	}
 	listen, a := netip.ParseAddrPort(os.Getenv("EDGE_LISTEN"))
 	peer, b := netip.ParseAddr(os.Getenv("EDGE_CADDY"))
 	target, c := netip.ParseAddrPort(os.Getenv("EDGE_BACKEND"))
@@ -209,7 +256,12 @@ func main() {
 	if err != nil {
 		log.Fatal("cannot load embedded WAF")
 	}
-	s := http.Server{Addr: listen.String(), Handler: &edge{peer: peer.Unmap(), blocking: mode == "block", waf: waf, upstream: backend(target)},
+	var geo countrySource
+	if path := strings.TrimSpace(os.Getenv("EDGE_GEO_DB")); path != "" {
+		geo = &geoDatabase{path: path}
+	}
+	control := &profileControl{path: strings.TrimSpace(os.Getenv("EDGE_CRS_PROFILES"))}
+	s := http.Server{Addr: listen.String(), Handler: &edge{peer: peer.Unmap(), blocking: mode == "block", waf: waf, upstream: backend(target), geo: geo, control: control},
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 115 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

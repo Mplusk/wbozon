@@ -13,8 +13,10 @@ import time
 
 
 EDGE_EVENT = re.compile(
-    rb'event=portal_edge request_id=[a-f0-9]{32} profile="(web|login|api|mcp|save|file|)" '
-    rb'status=([1-5][0-9]{2}) matched=(true|false) rule=([0-9]{1,10}) failure=(true|false) ms=([0-9]{1,9})$')
+    rb'event=portal_edge request_id=[a-f0-9]{32} profile="(?P<profile>web|login|api|mcp|save|file|catalog|search|)" '
+    rb'status=(?P<status>[1-5][0-9]{2}) matched=(?P<matched>true|false) rule=(?P<rule>[0-9]{1,10}) '
+    rb'failure=(?P<failure>true|false)(?: country=(?P<country>[A-Z]{2}) decision=(?P<decision>[a-z]+) '
+    rb'mode=(?P<mode>observe|block)(?: geo_db=(?P<geo_db>ready|missing|disabled))?)? ms=(?P<ms>[0-9]{1,9})$')
 
 
 def event_summary(stream):
@@ -30,7 +32,7 @@ def event_summary(stream):
         match = EDGE_EVENT.search(line.rstrip())
         if not match:
             continue
-        group, code, matched, _, failure, ms = match.groups()
+        group, code, matched, failure, ms = (match.group(k) for k in ("profile", "status", "matched", "failure", "ms"))
         name = group.decode('ascii') or 'unknown'
         row = counts.setdefault(name, dict(total=0, denied=0, limited=0, errors=0, matched=0))
         row['total'] += 1

@@ -159,16 +159,16 @@ func TestSuspensionAndExpiry(t *testing.T) {
 	ip := netip.MustParseAddr("192.0.2.1")
 	now := time.Now().Add(121 * time.Second)
 	for range 8 {
-		fn, _ := e.guard.acquire(ip, "file", now)
+		fn, _, _ := e.guard.acquire(ip, "file", now)
 		if fn == nil {
 			t.Fatal("did not expire")
 		}
 		fn(false)
 	}
-	if fn, _ := e.guard.acquire(ip, "file", now); fn != nil {
+	if fn, _, _ := e.guard.acquire(ip, "file", now); fn != nil {
 		t.Fatal("file quota")
 	}
-	fn, _ := e.guard.acquire(ip, "mcp", now)
+	fn, _, _ := e.guard.acquire(ip, "mcp", now)
 	if fn == nil {
 		t.Fatal("profiles not separated")
 	}
@@ -188,8 +188,13 @@ func TestOrdinaryMissingPagesDoNotSuspendMCP(t *testing.T) {
 	for range 8 {
 		run(e, synthetic("/unknown", ""))
 	}
-	if run(e, synthetic("/mcp", "{}")).Code != 404 {
-		t.Fatal("MCP blocked in observation")
+	if run(e, synthetic("/mcp", "{}")).Code != 429 {
+		t.Fatal("scanner was not suspended in observation")
+	}
+	other := synthetic("/mcp", "{}")
+	other.Header.Set("X-Portal-Client", "192.0.2.22")
+	if run(e, other).Code != 404 {
+		t.Fatal("unrelated client blocked")
 	}
 }
 func TestHTTPProxy(t *testing.T) {
