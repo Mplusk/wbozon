@@ -58,7 +58,8 @@ jobs:
           cp Caddyfile.example portal-*.service portal-*.timer watch.py dashboard.py geo_update.py "$RUNNER_TEMP/edge-pilot/"
           cd "$RUNNER_TEMP/edge-pilot"
           printf '%s\n' "$GITHUB_SHA" > REVISION
-          sha256sum 3dprinta-edge Caddyfile.example portal-*.service portal-watch.timer watch.py REVISION > SHA256SUMS
+          sha256sum 3dprinta-edge Caddyfile.example portal-*.service portal-*.timer watch.py dashboard.py geo_update.py REVISION > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS >/dev/null
       - name: Check runtime packages, image and deployment configuration
         run: |
           docker build --tag portal-security-check services/email-auth

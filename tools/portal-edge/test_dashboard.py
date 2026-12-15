@@ -14,15 +14,21 @@ import geo_update
 NOW = datetime(2026,12,15,12,tzinfo=timezone.utc)
 
 
-def line(stamp, profile="mcp", matched=False, country="RU", decision="allow", status=200, mode="observe"):
+def line(stamp, profile="mcp", matched=False, country="RU", decision="allow", status=200, mode="observe", failure=False):
     message = ('event=portal_edge request_id='+'a'*32+f' profile="{profile}" status={status} '
-               f'matched={str(matched).lower()} rule=0 failure=false country={country} '
+               f'matched={str(matched).lower()} rule=0 failure={str(failure).lower()} country={country} '
                f'decision={decision} mode={mode} geo_db=ready ms=4')
     return json.dumps({"MESSAGE":message,"__REALTIME_TIMESTAMP":str(int(stamp.timestamp()*1_000_000))}).encode()
 
 
 def observed():
     return [line(NOW-timedelta(days=days,hours=i)) for days in (0,1,2,3) for i in range(8)]
+
+
+def eligible(rows):
+    summary = dashboard.summarise(rows, NOW)
+    summary["geo"] = {"status":"available"}
+    return summary
 
 
 class DashboardTests(unittest.TestCase):
@@ -37,7 +43,7 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(result["observation"])
 
     def test_staging_waits_72_hours_sample_and_zero_matches(self):
-        summary=dashboard.summarise(observed(),NOW)
+        summary=eligible(observed())
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(dashboard.advance(summary,d,NOW),"mcp")
             policy=json.loads((Path(d)/"crs-profiles.json").read_text())
@@ -45,8 +51,29 @@ class DashboardTests(unittest.TestCase):
             self.assertIsNone(dashboard.advance(summary,d,NOW+timedelta(hours=1)))
         for rows in (observed()[:-8], observed()+[line(NOW,matched=True,decision="observe")]):
             with tempfile.TemporaryDirectory() as d:
-                self.assertIsNone(dashboard.advance(dashboard.summarise(rows,NOW),d,NOW))
+                self.assertIsNone(dashboard.advance(eligible(rows),d,NOW))
         summary["log_truncated"]=True
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(dashboard.advance(summary,d,NOW))
+
+    def test_failed_and_matched_responses_prevent_activation(self):
+        for bad in (line(NOW,status=500),
+                    line(NOW,status=503,decision="failure",failure=True),
+                    line(NOW,status=403,decision="observe",matched=True)):
+            summary=eligible(observed()+[bad])
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                self.assertIsNone(dashboard.advance(summary,d,NOW))
+        failed_only=eligible([line(NOW,status=500)])
+        self.assertEqual(failed_only["observation"]["mcp"]["errors"],1)
+        self.assertIsNone(failed_only["observation"]["mcp"]["first"])
+
+    def test_stale_geo_database_or_runtime_prevents_activation(self):
+        summary=eligible(observed())
+        summary["geo"]={"status":"unavailable"}
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(dashboard.advance(summary,d,NOW))
+        summary=eligible(observed())
+        summary["geo_runtime"]="unknown"
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(dashboard.advance(summary,d,NOW))
 

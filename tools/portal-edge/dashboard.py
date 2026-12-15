@@ -60,7 +60,7 @@ def summarise(records, now, *, truncated=False):
         except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, OverflowError, OSError):
             continue
         accepted += 1
-        if geo is not None and (latest_geo is None or stamp > latest_geo[0]):
+        if geo is not None and stamp >= cutoff and (latest_geo is None or stamp > latest_geo[0]):
             latest_geo = (stamp, geo.decode())
         if stamp >= cutoff:
             recent["total"] += 1
@@ -70,22 +70,24 @@ def summarise(records, now, *, truncated=False):
             actions[decision] += 1
             if matched:
                 rules[match.group("rule").decode()] += 1
-        # Only the new filtered records count toward gradual activation. Geo blocks
-        # and quota refusals cannot establish that a profile's ordinary use works.
-        if (profile in PROFILES and 200 <= status < 400 and decision in ("allow", "observe") and
+        # Count every observed match and inspection/server failure, including
+        # unsuccessful responses. Only successful traffic supplies the sample.
+        # Geo blocks and quota refusals cannot establish ordinary use works.
+        if (profile in PROFILES and decision in ("allow", "observe", "failure") and
                 match.group("mode") == b"observe"):
             row = profiles[profile]
-            row["count"] += 1
             row["matched"] += matched
             row["errors"] += failure or status >= 500
-            row["days"].add(stamp.date().isoformat())
-            row["first"] = min(row["first"], stamp) if row["first"] else stamp
-            row["last"] = max(row["last"], stamp) if row["last"] else stamp
+            if 200 <= status < 400:
+                row["count"] += 1
+                row["days"].add(stamp.date().isoformat())
+                row["first"] = min(row["first"], stamp) if row["first"] else stamp
+                row["last"] = max(row["last"], stamp) if row["last"] else stamp
     ready = {}
     for name, row in profiles.items():
         ready[name] = {"count":row["count"], "matched":row["matched"], "errors":row["errors"],
-                       "days":len(row["days"]), "first":row["first"].isoformat(),
-                       "last":row["last"].isoformat()}
+                       "days":len(row["days"]), "first":row["first"].isoformat() if row["first"] else None,
+                       "last":row["last"].isoformat() if row["last"] else None}
     return {
         "version":1, "generated_at":now.isoformat(), "window_hours":24,
         "traffic":dict(recent), "decisions":dict(actions), "countries":dict(countries),
@@ -130,7 +132,8 @@ def advance(summary, root=ROOT, now=None):
     """Enable at most one quiet, well-sampled profile every 24 hours."""
     root=Path(root)
     now=now or datetime.now(timezone.utc)
-    if summary.get("log_truncated") or summary.get("geo_runtime") != "ready":
+    if (summary.get("log_truncated") or summary.get("geo_runtime") != "ready" or
+            summary.get("geo", {}).get("status") != "available"):
         return None
     current=state(root/"crs-profiles.json")
     if current["changed_at"]:
