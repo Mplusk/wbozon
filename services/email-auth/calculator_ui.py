@@ -195,7 +195,8 @@ def _product_list(store, query):
         historical = store.uniform(card["article"], last.replace(day=1).isoformat(), last.isoformat()) if any(row_margins) else None
         codes, ids = _market_identifiers(card["links"])
         rows.append((item, h(LABELS[card["status"]]), currency(amount), channels, codes, ids,
-                     *(currency(r.get("margin_per_unit")) if (historical or {}).get("version") == r.get("cost_version")
+                     *(("Оценка · " if r.get("margin_status") == "estimate_from_partial_settlement" else "") +
+                       currency(r.get("margin_per_unit")) if historical and historical["version"] == r.get("cost_version")
                        else "—" for r in row_margins)))
     empty = '<div class="calc-panel">Товары по этим условиям не найдены.</div>'
     return ('<div class="calc-section-title"><h2>Товары</h2><a class="button" href="' + h(url(view="card")) +
@@ -313,20 +314,27 @@ def _breakdown(version, refs):
 
 
 def _history(store, article, query):
-    versions = store.history(article)
-    choices = [(str(v["version"]), f'№{v["version"]} от {v["effective_from"]}') for v in versions]
+    offset = int(query.get("history_offset", 0))
+    if not 0 <= offset <= 2**31 - 1:
+        raise ValueError()
+    versions, total = store.history_page(article, "", "9999-12-31", offset, 25)
     rows = [(h(v["version"]), h(v["effective_from"]), currency(v["calculation"].get("amount")), h(v["reason"])) for v in versions]
     html = table(("Версия", "Действует с", "₽ за штуку", "Изменение"), rows)
-    if len(versions) > 1:
+    if offset:
+        html += anchor("Новее", view="card", article=article, history_offset=max(0, offset - 25)) + " "
+    if offset + 25 < total:
+        html += anchor("Старее", view="card", article=article, history_offset=offset + 25)
+    if total > 1:
+        index, match = store.history_comparison(article, query.get("a"), query.get("b"))
+        choices = [(str(i), f"№{i} от {day}") for i, day in index]
         html += '<form method="get" action="/settings" class="calc-filters">' + hidden("tab", "calculator")
         html += hidden("view", "card") + hidden("article", article)
         html += select("Первая версия", "a", choices, query.get("a")) + select("Вторая версия", "b", choices, query.get("b"))
         html += "<button>Сравнить</button></form>"
-        match = {str(v["version"]): v for v in versions}
         if query.get("a") in match and query.get("b") in match:
             a, b = (match[query[key]] for key in ("a", "b"))
             left, right = a["calculation"].get("components", {}), b["calculation"].get("components", {})
-            html += table(("Статья", "№" + str(a["version"]), "№" + str(b["version"])),
+            html += table(("Статья", "№" + h(query["a"]), "№" + h(query["b"])),
                           [(h(LABELS[k]), currency(left.get(k, {}).get("amount")), currency(right.get(k, {}).get("amount")))
                            for k in catalog.COST_FIELDS if k != "components" or k in left or k in right])
     return html
@@ -461,7 +469,7 @@ def _reference_page(store, query, csrf, *, draft=None):
         values = draft["values"]
         def get(key, default=""):
             return values.get(key, [default])[0]
-        data.update(code=get("ref_id"), name=get("ref_name"), active=get("active") == "1",
+        data.update(code=get("ref_id"), name=get("ref_name"), active=get("active") == "1", revision=get("ref_revision", "0"),
                     type=get("material_type"), supplier=get("supplier"), unit=get("unit"),
                     _active_choice=get("active", "1"), _color_choice=get("color"), _color_new=get("color_new"),
                     _effective=get("effective"))
@@ -470,7 +478,7 @@ def _reference_page(store, query, csrf, *, draft=None):
         data.update({key: get(key) for key in catalog.REFERENCES[kind]})
     draft_id = draft["id"] if draft else secrets.token_urlsafe(18)
     fields = hidden("kind", kind) + hidden("fixed_id", data.get("id", ""))
-    fields += hidden("draft_id", draft_id)
+    fields += hidden("draft_id", draft_id) + hidden("ref_revision", data.get("revision", 0))
     if kind != "settings":
         fields += control("Код позиции", "ref_id", data.get("code"), required=True) + control("Название", "ref_name", data.get("name"), required=True)
         fields += select("Статус", "active", [("1", "Активна"), ("0", "Архив")],
@@ -656,7 +664,7 @@ PRODUCT_FIELDS = frozenset((
     "pack_ready", "pack_box", "weight_g", "length_cm", "width_cm", "height_cm", "pack_id", "pack_quantity",
     "marking_required", "marking", "defect_percent", "manual_minutes", "other", "other_comment",
 ))
-REFERENCE_FIELDS = frozenset(("kind", "fixed_id", "ref_id", "ref_name", "active", "material_type", "color",
+REFERENCE_FIELDS = frozenset(("kind", "fixed_id", "ref_id", "ref_name", "ref_revision", "active", "material_type", "color",
                               "color_new", "supplier", "unit", "effective")) | frozenset(
                                   key for fields in catalog.REFERENCES.values() for key in fields)
 
@@ -667,7 +675,10 @@ def handle(portal, env, method, session, query, body, reply, start):
     if method == "POST":
         if env.get("HTTP_ORIGIN") != portal.login.origin:
             return reply("Доступ запрещён.", "403 Forbidden")
-        values = parse_qs(body("application/x-www-form-urlencoded", 262144), max_num_fields=3000, keep_blank_values=True)
+        importing = query.get("view") == "import"
+        maximum = catalog.CSV_IMPORT_BYTES * 3 + 4096 if importing else 262144
+        values = parse_qs(body("application/x-www-form-urlencoded", maximum), max_num_fields=3000,
+                          keep_blank_values=True, errors="strict")
 
         def get(key, default=""):
             items = values.get(key, [default])
@@ -678,6 +689,8 @@ def handle(portal, env, method, session, query, body, reply, start):
         if not hmac.compare_digest(csrf, get("csrf")):
             return reply("Доступ запрещён.", "403 Forbidden")
         action = get("action")
+        if importing != (action == "import"):
+            raise ValueError()
         target = {"view": query.get("view", "products")}
         actor = "owner"
         draft_id = get("draft_id")
@@ -735,7 +748,8 @@ def handle(portal, env, method, session, query, body, reply, start):
                             supplier=get("supplier"), unit=get("unit"), code=code)
                 data.update({key: get(key) for key in catalog.REFERENCES[kind]})
                 ident = store.save_reference(kind, existing or code, data, get("effective"), actor,
-                                             create=not existing, draft_id=draft_id, draft_target=draft_target)
+                                             create=not existing, draft_id=draft_id, draft_target=draft_target,
+                                             expected=int(get("ref_revision", "0")))
             except (ValueError, TypeError, KeyError) as exc:
                 return preserve("reference", draft_target, exc, REFERENCE_FIELDS)
             target = dict(view="references", kind=kind, id=ident)
@@ -752,7 +766,10 @@ def handle(portal, env, method, session, query, body, reply, start):
         elif action == "sync":
             cost_sync.kick(portal, manual=True)
         elif action == "import":
-            store.csv_import(get("csv"), actor)
+            if not portal.login.permit("calculator-csv-import", 5, 60):
+                return reply("Слишком много попыток импорта. Повторите через минуту.", "429 Too Many Requests",
+                             extra_headers=(("Retry-After", "60"),))
+            store.csv_import(get("csv"), actor, expected=int(get("catalog_revision")))
         else:
             raise ValueError()
         if action in ("save_product", "save_reference"):
@@ -769,7 +786,12 @@ def handle(portal, env, method, session, query, body, reply, start):
         if not draft or draft["kind"] != ("product" if view == "card" else "reference"):
             raise catalog.CatalogError("Черновик не найден или уже сохранён.")
     if view == "export":
+        if not portal.login.permit("calculator-csv-export", 10, 60):
+            return reply("Слишком много выгрузок. Повторите через минуту.", "429 Too Many Requests",
+                         extra_headers=(("Retry-After", "60"),))
         append = store.csv_export().encode("utf-8-sig")
+        with store.connect() as conn:
+            store.audit(conn, "owner", "csv", "", "exported", [str(len(append)) + " Б"])
         start("200 OK", [("Content-Type", "text/csv; charset=utf-8"),
                          ("Content-Disposition", "attachment; filename=calculator.csv"),
                          ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"), ("Content-Length", str(len(append)))])
@@ -791,7 +813,10 @@ def handle(portal, env, method, session, query, body, reply, start):
         content = _journal(store, csrf)
     elif view == "import":
         content = "<h2>Импорт и экспорт</h2><p>" + anchor("Скачать CSV", view="export") + "</p>"
-        content += form(csrf, "import", '<label>Файл CSV<input type="file" id="cost-csv-file" accept=".csv,text/csv"></label>' +
+        content += (f"<p>Импортируйте до {catalog.CSV_IMPORT_ROWS} строк за раз. Максимальный размер файла — "
+                    f"{catalog.CSV_IMPORT_BYTES} байт. Если в каталоге есть такой код, данные обновятся.</p>")
+        content += form(csrf, "import", hidden("catalog_revision", store.catalog_revision()) +
+                        '<label>Файл CSV<input type="file" id="cost-csv-file" accept=".csv,text/csv"></label>' +
                         textarea("Содержимое CSV · kind,id,data", "csv") + "<button>Импортировать</button>", view="import")
     else:
         content = _product_list(store, query)

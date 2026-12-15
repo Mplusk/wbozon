@@ -1,4 +1,4 @@
-import io, os, re, smtplib, ssl, tempfile, unittest
+import gc, io, os, re, smtplib, ssl, tempfile, unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode, urlsplit
@@ -8,7 +8,7 @@ class AuthTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(); self.now=100000; self.sent=[]
   self.app=LoginApp(self.tmp.name+'/db','x'*40,'https://3dprinta.shop',mailer=lambda recipient,link:self.sent.append((recipient,link)),clock=lambda:self.now)
- def tearDown(self):self.tmp.cleanup()
+ def tearDown(self):gc.collect();self.tmp.cleanup()
  def call(self,path='/',method='GET',data=None,cookies='',origin='https://3dprinta.shop',host='3dprinta.shop'):
   u=urlsplit(path); raw=urlencode(data or {}).encode(); result={}
   e={'HTTP_HOST':host,'PATH_INFO':u.path,'QUERY_STRING':u.query,'REQUEST_METHOD':method,'HTTP_ORIGIN':origin,'CONTENT_TYPE':'application/x-www-form-urlencoded','CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'REMOTE_ADDR':'127.0.0.1','HTTP_COOKIE':cookies}
@@ -17,7 +17,9 @@ class AuthTests(unittest.TestCase):
  def request(self):
   self.call('/auth/request','POST',{'email':'maksim@kuchermg.ru'});return self.sent[-1][1]
  def landing(self):
-  link=self.request(); r=self.call(link); cookie=next(v.split(';')[0] for k,v in r['headers'] if k=='Set-Cookie'); csrf=re.search('name="csrf" value="([^"]+)',r['body'])[1]; token=urlsplit(link).query.split('=')[1];return {'csrf':csrf,'token':token},cookie
+  link=self.request(); token=urlsplit(link).fragment.split('=')[1]
+  r=self.call('/auth/link','POST',{'token':token})
+  cookie=next(v.split(';')[0] for k,v in r['headers'] if k=='Set-Cookie'); csrf=re.search('name="csrf" value="([^"]+)',r['body'])[1];return {'csrf':csrf,'token':token},cookie
  def test_allowlist(self):
   a=self.call('/auth/request','POST',{'email':'outsider@example.com'});b=self.call('/auth/request','POST',{'email':'maksim@kuchermg.ru'});self.assertEqual(a['body'],b['body']);self.assertEqual(len(self.sent),1)
  def test_no_raw_tokens_in_database(self):

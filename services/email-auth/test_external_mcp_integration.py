@@ -77,14 +77,16 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         self.assertTrue(self.create(bad)['status'].startswith('403'))
         self.assertEqual(self.app.external_keys.list_active(),[])
 
-    def test_mcp_keys_work_for_all_active_session_but_marketplace_keys_require_recent_login(self):
+    def test_all_new_keys_require_recent_login_but_revocation_is_always_available(self):
+        created=self.create()
+        old_form=self.creation_form()
         self.now+=301
         page=self.request()['body']
-        self.assertIn('Создание и отзыв ключей для ИИ по-прежнему доступны.',page)
+        self.assertIn('Отзыв ключей для ИИ доступен.',page)
         section=page.split('id="external-mcp-title"',1)[1].split('</section>',1)[0]
-        self.assertNotIn('disabled',section)
+        self.assertNotIn('/settings/mcp/create',section)
         self.assertTrue(self.request('/settings','POST',{'provider':'wb','csrf':self.csrf,'api_token':'synthetic'})['status'].startswith('403'))
-        created=self.create()
+        self.assertTrue(self.create(old_form)['status'].startswith('403'))
         self.assertTrue(created['status'].startswith('200'))
         token=re.search(r'value="(mcp_[A-Za-z0-9_-]{43})"',created['body']).group(1)
         key_id=self.app.external_keys.list_active()[0][0]

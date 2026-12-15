@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import html
+import json
 import math
 import os
 from pathlib import Path
@@ -11,6 +12,10 @@ import sqlite3
 from datetime import datetime, timezone
 
 MAX_ACTIVE_KEYS = 10
+CALL_WINDOW = 60
+CABINET_CALLS = 480
+KEY_CALLS = 180
+TOOL_CALLS = 60
 TOKEN_PATTERN = re.compile(r'mcp_[A-Za-z0-9_-]{43}\Z')
 ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp)_)?[0-9a-f]{24}\Z')
 ACCESS_LABELS = {'marketplaces': 'Ozon и Wildberries', 'avito': 'Авито', 'all': 'Ozon, Wildberries и Авито',
@@ -39,6 +44,43 @@ def _valid_name(name):
 
 def access_for_key(key_id):
     return next((name for name,prefix in PREFIXES.items() if prefix and key_id.startswith(prefix)), 'marketplaces')
+
+
+def report_subject(key_id, access, client):
+    # Separate direct keys from OAuth clients, including clients which share
+    # the same owner-issued key. Never persist an access or refresh token.
+    return hashlib.sha256(json.dumps([key_id, access, client]).encode()).hexdigest()
+
+
+def reserve_call(login, key_id, operation, args, allowed_probes):
+    """Reserve one tool call across all processes in this single-owner portal.
+
+    The operation is an allowlisted server name. A probe consumes the same
+    budget as a direct call. Refused calls never extend the sliding window.
+    """
+    if operation == "mcp_health" and "probe_arguments" in args and args.get("tool_name") in allowed_probes:
+        operation = args["tool_name"]
+    owner = "mcp-call:" + login.digest(key_id) + ":"
+    bucket = owner + operation
+    with contextlib.closing(login.connect()) as db, db:
+        db.execute("PRAGMA busy_timeout=500")
+        db.execute("BEGIN IMMEDIATE")
+        now = login.clock()
+        db.execute("DELETE FROM attempts WHERE bucket GLOB 'mcp-call:*' AND at<=?", (now - CALL_WINDOW,))
+        cabinet, key, tool = [], [], []
+        for label, stamp in db.execute("SELECT bucket,at FROM attempts WHERE bucket GLOB 'mcp-call:*' ORDER BY at"):
+            cabinet.append(stamp)
+            if label.startswith(owner):
+                key.append(stamp)
+            if label == bucket:
+                tool.append(stamp)
+        retry = max((stamps[-limit] + CALL_WINDOW - now
+                     for stamps, limit in ((cabinet, CABINET_CALLS), (key, KEY_CALLS), (tool, TOOL_CALLS))
+                     if len(stamps) >= limit), default=0)
+        if retry > 0:
+            return min(CALL_WINDOW, math.ceil(retry))
+        db.execute("INSERT INTO attempts VALUES(?,?)", (bucket, now))
+    return 0
 
 
 def key_connection(path):
@@ -147,7 +189,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value, timezone.utc).strftime('%d.%m.%Y %H:%M:%S UTC')
 
 
-def render_section(store, csrf, origin):
+def render_section(store, csrf, origin, *, can_create=True):
     """Return the owner settings fragment; no credential is recovered here."""
     request_id = secrets.token_urlsafe(16)
     endpoint = _escape(origin.rstrip('/') + '/mcp')
@@ -160,7 +202,8 @@ def render_section(store, csrf, origin):
         '<p class="settings-help">Тип подключения: Streamable HTTP. Ссылка без ключа не даёт доступ.</p></div>'
         '<p>Добавьте адрес при настройке коннектора. Если откроется страница SIDZEN, введите созданный ключ и разрешите доступ.</p>'
         '<details class="settings-details"><summary>Подключение через заголовок</summary>'
-        '<p>Если приложение поддерживает ручную настройку заголовков, передайте <code>Authorization: Bearer КЛЮЧ</code>.</p></details></div>'
+        '<p>Если приложение поддерживает ручную настройку заголовков, передайте <code>Authorization: Bearer КЛЮЧ</code>.</p></details></div>')
+    content += ((
         '<form class="settings-form" method="post" action="/settings/mcp/create">'
         '<input type="hidden" name="csrf" value="'+_escape(csrf)+'"><input type="hidden" name="request_id" value="'+_escape(request_id)+'">'
         '<div class="settings-field"><label for="external-mcp-name">Название приложения</label>'
@@ -170,7 +213,8 @@ def render_section(store, csrf, origin):
         '<option value="avito">Авито</option><option value="all">Ozon, Wildberries и Авито</option>'+options+'</select></div>'
         '<p class="settings-help">Полный каталог может содержать данные заказов, документы и сведения о покупателях. '
         'Запросы на изменение подтверждаются в разделе <a href="/settings/catalog">Операции маркетплейсов</a>.</p>'
-        '<button type="submit">Создать ключ</button></form></div>')
+        '<button type="submit">Создать ключ</button></form>') if can_create else
+        '<p class="settings-help">Для создания ключа войдите заново по ссылке из письма. Уже подключённые приложения продолжат работать.</p>') + '</div>'
     rows = store.list_active()
     if not rows:
         content += '<p class="settings-empty">Ключей для других ИИ пока нет.</p>'

@@ -280,17 +280,18 @@ class OAuthStore:
         grant=self.verify_access(token,resource)
         return grant[0] if grant else None
 
-    def verify_access(self,token,resource):
+    def verify_access(self,token,resource,*,include_client=False):
         if not isinstance(token,str) or not TOKEN_RE.fullmatch(token): return None
         with self.connect() as c:
-            row=c.execute('''SELECT t.key_id,t.scope FROM oauth_tokens t JOIN mcp_keys_for_access k ON k.public_id=t.key_id
+            row=c.execute('''SELECT t.key_id,t.scope,t.client FROM oauth_tokens t JOIN mcp_keys_for_access k ON k.public_id=t.key_id
                              WHERE t.access_hash=? AND t.access_expires>? AND t.resource=? AND k.revoked_at IS NULL''',(_hash(token),self.clock(),resource)).fetchone()
         if not row or row[1] not in (SCOPE,SCOPE+' offline_access',PROPOSE+' '+SCOPE,PROPOSE+' '+SCOPE+' offline_access'):
             return None
         access=external_keys.access_for_key(row[0])
         if access=='catalog_operations' and PROPOSE not in row[1].split():
             access='catalog_read'
-        return row[0],access
+        # A refresh rotates the token but preserves the authenticated client.
+        return (row[0],access,row[2]) if include_client else (row[0],access)
 
 
 def handle(environ,start,store,keys,origin):

@@ -223,7 +223,7 @@ def advertising(provider, period, selector, wires):
             [],
             complete=False,
             status=report.get("status", "partial_ad_report"),
-            task_id=report.get("task_id"),
+            retry_after_seconds=report.get("retry_after_seconds"),
         )
     amounts = {}
     for row in selected:
@@ -730,7 +730,7 @@ def comparison(args, wires, mapping):
                 if provider == "wb"
                 else ozon_expansion.read("ozon_reviews", query, wire)
             )
-            metrics["ads"] = {k: ad.get(k) for k in ("status", "complete", "spend_by_currency", "task_id", "http_status", "retry_after_seconds")}
+            metrics["ads"] = {k: ad.get(k) for k in ("status", "complete", "spend_by_currency", "http_status", "retry_after_seconds")}
             metrics["reviews"] = {
                 k: review.get(k)
                 for k in ("complete", "mean_rating", "rating_scope", "status", "http_status", "retry_after_seconds")

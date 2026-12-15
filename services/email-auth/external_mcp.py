@@ -6,8 +6,11 @@ API itself. The transport supports 2026-07-28 and the 2025 Streamable HTTP
 versions; it returns JSON responses, not SSE streams, and never issues sessions.
 """
 import base64
+import hashlib
 import json
+import math
 import re
+import secrets
 from datetime import datetime, timezone
 
 import ozon_mcp
@@ -208,6 +211,37 @@ def _tool_error(name, code, retry_after_seconds=None, reason=None, diagnostic=No
     if reason is not None: details['reason']=reason
     return {'content':[{'type':'text','text':json.dumps(details, ensure_ascii=False)}], 'isError':True}
 
+
+def _unique_fields(fields):
+    value = dict(fields)
+    if len(value) != len(fields):
+        raise ValueError('Duplicate MCP field')
+    return value
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('Invalid MCP number')
+    return number
+
+
+def _audit(environ, key_id, operation, outcome, size):
+    """Only trusted operation/status enums and server metadata, never RPC IDs or payloads."""
+    stream = environ.get('wsgi.errors')
+    if stream is None:
+        return
+    try:
+        correlation = environ.get('portal.request_id')
+        if not isinstance(correlation, str) or not re.fullmatch('[a-f0-9]{32}', correlation):
+            correlation = secrets.token_hex(16)
+        event = dict(event='mcp_call', request_id=correlation, tool=operation, outcome=outcome,
+                     subject=hashlib.sha256(key_id.encode()).hexdigest()[:20], response_bytes=size)
+        stream.write(json.dumps(event, separators=(',', ':')) + '\n')
+    except Exception:
+        pass  # A log failure must never replay a proposal or affect its receipt.
+
+
 def handle(environ, start_response, authenticate, execute, expected_origin):
     """Authenticate every request and return the MCP WSGI response.
 
@@ -216,12 +250,17 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
     it may raise MCPToolError for public-safe failure codes. Per-key throttling,
     audit timestamps, credential selection, and host validation are caller duties.
     """
+    audited_tool = None
+    outcome = 'rejected'
+
     def reply(code, value=None, extra=()):
         payload = b'' if value is None else json.dumps(value, ensure_ascii=False,
                                                         allow_nan=False, separators=(',',':')).encode('utf-8')
         headers = [('Content-Type','application/json; charset=utf-8'),
                    ('Content-Length',str(len(payload))), ('Cache-Control','no-store'),
                    ('X-Content-Type-Options','nosniff')] + list(extra)
+        if audited_tool is not None:
+            _audit(environ, key_id, audited_tool, outcome, len(payload))
         start_response(code, headers)
         return [payload]
 
@@ -231,7 +270,7 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
         return reply(status, {'jsonrpc':'2.0','id':ident,'error':error})
 
     origin = environ.get('HTTP_ORIGIN')
-    if origin and origin != expected_origin:
+    if origin is not None and origin != expected_origin:
         return reply('403 Forbidden', {'error':'invalid_origin'})
     auth = environ.get('HTTP_AUTHORIZATION','')
     match = re.fullmatch(r'(?i:Bearer) (mcp_[A-Za-z0-9_-]{43})',auth)
@@ -263,7 +302,11 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
         raw = environ['wsgi.input'].read(length)
         if len(raw) != length: raise ValueError()
         def reject(_): raise ValueError()
-        message = json.loads(raw.decode('utf-8'), parse_constant=reject)
+        message = json.loads(raw.decode('utf-8'), parse_constant=reject,
+                             parse_float=_finite, object_pairs_hook=_unique_fields)
+        # Reject unpaired Unicode surrogates and unreasonably nested requests
+        # before dispatch, including unsupported-version error responses.
+        json.dumps(message, ensure_ascii=False, allow_nan=False).encode('utf-8')
         if length>MAX_BODY and (not isinstance(message,dict) or message.get('method')!='tools/call'
                 or not isinstance(message.get('params'),dict) or message['params'].get('name')!='market_api_propose'):
             raise ValueError()
@@ -345,12 +388,14 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
         if modern:
             result.update(ttlMs=0,cacheScope='private')
     elif method == 'tools/call':
+        audited_tool = 'unknown'
         name, args = params.get('name'), params.get('arguments',{})
         if not isinstance(name,str) or not (
                 _builtin_tool_allowed(access,name) or
                 name in market_catalog.available(access) or
                 (access in ('avito','all') and name in avito_mcp.PUBLIC_CONTRACTS)):
             return rpc_error(-32602,'Unknown tool',ident)
+        audited_tool = name
         try:
             if name in market_catalog.PUBLIC_TOOLS: market_catalog.validate(name,args)
             elif name in avito_mcp.PUBLIC_CONTRACTS: avito_mcp.validate(name,args)
@@ -360,6 +405,7 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
                 wb_mcp.validate_args(name,args)
                 if name == 'wb_prices' and 'nm_id' in args: raise ValueError()
         except (TypeError,ValueError):
+            outcome = 'invalid_arguments'
             result = _tool_error(name,'invalid_arguments')
         else:
             try:
@@ -374,9 +420,15 @@ def handle(environ, start_response, authenticate, execute, expected_origin):
                     result['isError']=True
                 if name in market_catalog.PUBLIC_TOOLS and data.get('status') in ('action_unavailable','provider_error'):
                     result['isError']=True
+                outcome = 'error' if result.get('isError') else 'ok'
+                if data.get('status') in ('pending','rate_limited','provider_timeout','provider_access_denied',
+                                         'action_unavailable','provider_error','unavailable'):
+                    outcome = data['status']
             except MCPToolError as exc:
+                outcome = exc.code
                 result = _tool_error(name,exc.code,exc.retry_after_seconds,exc.reason,getattr(exc,'diagnostic',None),exc.http_status)
             except Exception:
+                outcome = 'unavailable'
                 result = _tool_error(name,'unavailable')
     else:
         return rpc_error(-32601,'Method not found',ident,status='404 Not Found' if modern else '200 OK')

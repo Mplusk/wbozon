@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import time
@@ -21,10 +22,58 @@ MAX_BACKGROUND_SECONDS = 125
 MAX_JOBS = 4
 MAX_WORKERS = 2
 MIN_RETRY_SECONDS = 5
+DIRECT_OFFSET_REPORTS = frozenset(("wb_stocks", "wb_paid_storage", "wb_acceptance_report", "ozon_ads"))
 
 
 class InvalidTask(ValueError):
     pass
+
+
+def client_read(subject, name, args, creds, directory, dispatch):
+    """Expose opaque receipts, including for direct reads without a job worker.
+
+    Only the authenticated gateway supplies subject. Seller-level provider caching,
+    Retry-After and job creation deduplication remain shared across clients.
+    """
+    query = dict(args)
+    supplied = query.pop("task_id", None)
+    wire = None
+
+    def binding(params):
+        nonlocal wire
+        if wire is None:
+            wire = Wire("mcp-client-receipt", creds, directory, time.monotonic())
+        return _id([wire.scope, subject, name, params])
+
+    request = dict(query)
+    if "task_id" in args:
+        # Never import an unbound upstream ID or a legacy cabinet-wide receipt
+        # from a public client. A fresh request without task_id is safe.
+        if not isinstance(supplied, str) or not re.fullmatch(PREFIX + r"[0-9a-f]{32}", supplied):
+            raise InvalidTask("Invalid receipt")
+        key = _id([binding(query), supplied])
+        native = wire.cached(key)
+        if native is None:
+            raise InvalidTask("Unknown or expired receipt")
+        request["task_id"] = native.decode("utf-8")
+    result = dispatch(request)
+    native = result.get("task_id")
+    if not native:
+        return result
+    if not isinstance(native, str) or len(native) > 256:
+        raise finance_gate.ProviderResponseInvalid("Invalid report receipt")
+    scope = binding(query)
+    paged = name in DIRECT_OFFSET_REPORTS
+    identity = binding({k: v for k, v in query.items() if k != "offset"}) if paged else scope
+    receipt = PREFIX + _id([identity, native])[:32]
+    wire.store(_id([scope, receipt]), native.encode("utf-8"), 86400)
+    # Keep one receipt for the provider export. Only the server-issued next
+    # page is permitted in addition to the already confirmed requests.
+    cursor = result.get("next_cursor")
+    if paged and type(cursor) is int and cursor == query.get("offset", 0) + query.get("limit", 100):
+        next_scope = binding(dict(query, offset=cursor))
+        wire.store(_id([next_scope, receipt]), native.encode("utf-8"), 86400)
+    return dict(result, task_id=receipt)
 
 
 def _pending(name, task, reason, wait=5):
@@ -116,13 +165,15 @@ def _failure(name, exc, creds):
     return result
 
 
-def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=False):
+def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=False, subject=None):
     from expansion_gateway import _seller_mappings
     args = dict(args)
     supplied = args.pop("task_id", None)
     mappings = _seller_mappings(directory)
     wire = Wire("mcp-report", creds, directory, time.monotonic())
     scope = _id([wire.scope, "mcp-public-report-v2", name, args, mappings])
+    if subject is not None:
+        scope = _id([scope, "mcp-client-job-v1", subject])
     default_task = PREFIX + _id([scope, None])[:32]
 
     def lookup(label, token):

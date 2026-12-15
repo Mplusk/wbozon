@@ -106,7 +106,7 @@ def _version(store, card, first=None, last=None):
         return None, "cost_product_not_active", []
     if version["calculation"]["status"] != "calculated":
         return None, "cost_card_incomplete", version["calculation"].get("missing", [])
-    if last and any(row["effective_from"] > first for row in store.history(card["article"], first, last)):
+    if last and store.changed_after(card["article"], first, last):
         return None, "multiple_cost_versions", []
     return version, "calculated", []
 

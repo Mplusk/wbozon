@@ -115,8 +115,9 @@ def transmission(dispatch, arguments):
 
 
 class Store:
-    def __init__(self, portal):
+    def __init__(self, portal, *, subject=None):
         self.portal = portal
+        self.subject = subject
         self.path = str(portal.vault.path)+'.market-actions'
         fd = os.open(self.path,os.O_CREAT|os.O_RDWR|getattr(os,'O_NOFOLLOW',0),0o600)
         os.close(fd)
@@ -137,6 +138,14 @@ class Store:
 
     def event(self,db,pid,event):
         db.execute('INSERT INTO events(proposal,at,event) VALUES(?,?,?)',(pid,self.now(),event))
+
+    def require_client(self, db, pid):
+        # A browser owner needs the full journal. An external client may only
+        # read its own proposals, even when two OAuth clients share one key.
+        if self.subject is not None and not db.execute(
+                'SELECT 1 FROM events WHERE proposal=? AND event=?',
+                (pid, 'mcp_client:' + self.subject)).fetchone():
+            raise ActionError('Заявка недоступна этому приложению. Проверьте её в кабинете.')
 
     def encrypt(self,pid,kind,obj):
         nonce=secrets.token_bytes(12)
@@ -202,6 +211,7 @@ class Store:
             self.cleanup(db)
             old=db.execute('SELECT * FROM proposals WHERE key_id=? AND request_id=?',(key,args['request_id'])).fetchone()
             if old:
+                self.require_client(db,old['id'])
                 if old['fingerprint']!=identity:
                     raise ActionError('Этот request_id уже использован для других параметров.')
                 previous=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(old['id'],)).fetchone()
@@ -214,6 +224,7 @@ class Store:
                 raise ActionError('Владелец остановил запись.')
             if review_id is not None and (previous:=self.reply_reservation(db,review_id)):
                 if previous['key_id']==key and previous['fingerprint']==identity:
+                    self.require_client(db,previous['id'])
                     return self.receipt(previous)
                 raise ActionError('По этому отзыву уже есть заявка, ответ или результат, требующий сверки.')
             if db.execute("SELECT 1 FROM proposals WHERE fingerprint=? AND status IN ('pending','unknown')",(identity,)).fetchone():
@@ -240,6 +251,8 @@ class Store:
             if review_id is not None:
                 db.execute('INSERT OR REPLACE INTO ozon_review_replies VALUES(?,?)',(_version(review_id),pid))
             self.event(db,pid,'proposed')
+            if self.subject is not None:
+                self.event(db,pid,'mcp_client:'+self.subject)
             return self.receipt(db.execute('SELECT * FROM proposals WHERE id=?',(pid,)).fetchone())
 
     def checked_read(self,creds):
@@ -279,6 +292,7 @@ class Store:
             self.cleanup(db)
             old=db.execute('SELECT * FROM proposals WHERE key_id=? AND request_id=?',(key,args['request_id'])).fetchone()
             if old:
+                self.require_client(db,old['id'])
                 previous=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(old['id'],)).fetchone()
                 if not previous:
                     raise ActionError('Этот request_id уже использован для другого вида заявки.')
@@ -331,7 +345,36 @@ class Store:
             row=db.execute('SELECT * FROM proposals WHERE id=? AND key_id=?',(pid,key)).fetchone()
             if row is None:
                 raise ActionError('Запрос с таким идентификатором у этого ключа отсутствует.')
+            self.require_client(db,pid)
             return self.receipt(row)
+
+    def owns_wb_report(self, key, route, task, creds):
+        """Only an approved report for this key, endpoint and unchanged seller."""
+        if not market_transport.valid_task("wb", task):
+            return False
+        base = route["path"].split("/tasks/", 1)[0]
+        create = next((row for row in market_catalog.routes().values()
+                       if row["host"] == route["host"] and row["path"] == base
+                       and row["category"] == "write" and row["effect"] == "report_job"), None)
+        if create is None:
+            return False
+        slot, original, version = self.account(create)
+        if creds != original:
+            from market_history import claims
+            seller = claims(original.get("api_token")).get("sid")
+            if not seller or claims(creds.get("api_token")).get("sid") != seller:
+                return False
+        with self.db() as db:
+            rows = db.execute("""SELECT id,result FROM proposals WHERE key_id=? AND operation=?
+                AND slot=? AND version=? AND status='accepted' AND created>? AND result IS NOT NULL""",
+                (key, create["operation_id"], slot, version, self.now() - 86400))
+            for pid, blob in rows:
+                outcome = self.decrypt(pid, "result", blob)
+                data = (outcome.get("data") or {}).get("data") or {}
+                if data.get("taskId") == task:
+                    self.require_client(db,pid)
+                    return True
+        return False
 
     def check_checked(self,key,pid):
         import price_promo_ozon, price_promo_wb
@@ -340,6 +383,7 @@ class Store:
             proof=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
             if not row or not proof:
                 raise ActionError('Заявка не найдена или не относится к проверяемым ценам и акциям.')
+            self.require_client(db,pid)
             request=self.decrypt(pid,'checked-price',proof[0])['request']
             outcome=self.decrypt(pid,'result',row['result']) if row['result'] else {}
             row=dict(row)

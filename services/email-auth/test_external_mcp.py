@@ -132,6 +132,7 @@ class ExternalMCPTests(unittest.TestCase):
         out=self.request(self.rpc('tools/list'),auth=broken)
         self.assertEqual(out['status'],'503 Service Unavailable');self.assertNotIn('secret',json.dumps(out))
     def test_origin_and_transport_validation(self):
+        self.assertEqual(self.request(self.rpc('tools/list'),origin='')['status'],'403 Forbidden')
         self.assertEqual(self.request(self.rpc('tools/list'),origin='https://evil.example')['status'],'403 Forbidden')
         self.assertEqual(self.request(self.rpc('tools/list'),origin='https://3dprinta.shop')['status'],'200 OK')
         out=self.request(method='GET');self.assertEqual(out['status'],'405 Method Not Allowed')

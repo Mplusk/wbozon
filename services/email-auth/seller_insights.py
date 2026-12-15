@@ -11,7 +11,7 @@ import seller_views
 def snapshot(page):
     return {key: page[key] for key in (
         "status", "complete", "source_complete", "source_issues", "observed_at", "data_as_of",
-        "task_id", "retry_after_seconds", "next_cursor", "period_totals", "items", "missing_dates",
+        "retry_after_seconds", "next_cursor", "period_totals", "items", "missing_dates",
         "warehouse_scope", "closing_observed_stock", "stockout_days", "stockout_coverage_days", "match_status"
     ) if key in page}
 

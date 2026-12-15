@@ -1,7 +1,7 @@
 **
 !app.py
 !gunicorn.conf.py
-!requirements.txt
+!requirements-linux.txt
 !Dockerfile
 !portal.py
 !yandex_backup_admin.py

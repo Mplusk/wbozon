@@ -787,7 +787,7 @@ class Portal:
             return self.write_token_setup or (self.budget_vault_feature and self.budget_gateway.enabled())
         except Exception:
             return False
-    def read_gateway(self, operation, args, creds, *, include_avito=False):
+    def read_gateway(self, operation, args, creds, *, include_avito=False, report_subject=None):
         if operation in cost_catalog.TOOLS:
             market_specs.validate(operation, args)
             calculator = cost_catalog.Store(cost_catalog.database_path(self.vault.path))
@@ -808,7 +808,7 @@ class Portal:
                 account=accounts(self.vault,name)
                 if account or name in cost_catalog.TOOLS:
                     try:
-                        data=self.read_gateway(name,probe,account)
+                        data=self.read_gateway(name,probe,account,report_subject=report_subject)
                         detail={k:data.get(k) for k in ('status','complete','data_as_of','http_status','task_id',
                                                         'source','retry_after_seconds','refresh_status')}
                         if detail['status'] is None and isinstance(detail['complete'], bool):
@@ -862,6 +862,16 @@ class Portal:
                             if "api" in (str(item.get("header"))+" "+str(item.get("content"))).casefold()][:50]}
             if detail: report['probe']=detail
             return report
+        if report_subject is not None:
+            import report_jobs
+            try:
+                return report_jobs.client_read(report_subject, operation, args, creds, self.finance_gate_dir,
+                    lambda query: self._seller_read(operation, query, creds, report_subject))
+            except report_jobs.InvalidTask:
+                raise external_mcp.MCPToolError("invalid_arguments") from None
+        return self._seller_read(operation, args, creds, None)
+
+    def _seller_read(self, operation, args, creds, report_subject):
         cost_card, calculator = None, None
         if (isinstance(self.vault, Vault) and isinstance(args, dict)
                 and {"article", "offer_id", "vendor_code", "offer_ids", "vendor_codes"} & args.keys()):
@@ -874,7 +884,7 @@ class Portal:
                         return cost_integration.enrich(calculator, operation, args, cost_card, resolved)
                     return resolved
         try:
-            value=self._dispatch_read(operation,args,creds)
+            value=self._dispatch_read(operation,args,creds,report_subject=report_subject)
         except Exception as exc:
             status=('provider_timeout' if isinstance(exc,TimeoutError) else 'http_'+str(exc.code) if isinstance(exc,urllib.error.HTTPError)
                     else exc.reason if isinstance(exc,finance_gate.GateError)
@@ -909,7 +919,7 @@ class Portal:
         self._observe(operation, None, 'not_configured')
         return dict(status='not_configured', complete=False, data_as_of=None, http_status=None)
 
-    def _dispatch_read(self, operation, args, creds):
+    def _dispatch_read(self, operation, args, creds, *, report_subject=None):
         if operation not in finance_gate.FINANCE_OPERATIONS:
             if self.gateway is provider_read:
                 legacy_job = (operation in market_specs.FAST_SELLER_READS and
@@ -924,7 +934,7 @@ class Portal:
                                 finance_gate_dir=self.finance_gate_dir, report_mappings=snapshot,
                                 report_deadline=deadline),
                             observe=lambda status: self._observe(operation, creds, status),
-                            deadline_aware=True)
+                            deadline_aware=True,subject=report_subject)
                     except report_jobs.InvalidTask:
                         raise external_mcp.MCPToolError("invalid_arguments") from None
                 try:
@@ -975,6 +985,56 @@ class Portal:
                 'hourly_remaining':CHECK_GLOBAL_LIMIT-len(shared)}
 
     def __call__(self,e,start):
+        import ipaddress
+        # Forwarded identity is opt-in. Only a local, dedicated edge may
+        # supply its canonical address and correlation ID, never a browser.
+        e = dict(e)
+        edge = os.environ.get('PORTAL_TRUST_LOCAL_EDGE') == '1'
+        rid = ''
+        if edge and e.get('REMOTE_ADDR') in ('127.0.0.1','::1'):
+            try:
+                address = ipaddress.ip_address(e.get('HTTP_X_PORTAL_CLIENT',''))
+                if '%' not in str(address) and not address.is_unspecified:
+                    e['REMOTE_ADDR'] = str(address)
+                    rid = e.get('HTTP_X_REQUEST_ID','')
+            except ValueError:
+                pass
+        rid = rid if re.fullmatch('[a-f0-9]{32}',rid) else secrets.token_hex(16)
+        e['portal.request_id'] = rid
+        path = e.get('PATH_INFO','/')
+        group = ('login' if path.startswith('/auth/') else 'oauth' if path.startswith('/oauth/')
+                 else 'settings' if path.startswith('/settings') else 'api' if path.startswith('/api/')
+                 else 'mcp' if path == '/mcp' else 'logout' if path == '/logout' else 'web')
+        started = False
+        def secure_start(status,headers):
+            nonlocal started
+            headers = list(headers)
+            present = {key.lower() for key,_ in headers}
+            defaults = [('X-Request-ID',rid),('X-Frame-Options','DENY'),
+                        ('X-Content-Type-Options','nosniff'),('Cache-Control','no-store'),
+                        ('Strict-Transport-Security','max-age=15552000'),
+                        ('Permissions-Policy','camera=(), microphone=(), geolocation=()'),
+                        ('Referrer-Policy','strict-origin')]
+            headers.extend((k,v) for k,v in defaults if k.lower() not in present)
+            if 'wsgi.errors' in e and (status[0] in '45' or e.get('REQUEST_METHOD') == 'POST' or group=='settings'):
+                try:
+                    event = dict(event='portal_request',request_id=rid,section=group,status=int(status[:3]),
+                                 post=e.get('REQUEST_METHOD')=='POST')
+                    e['wsgi.errors'].write(json.dumps(event,separators=(',',':'))+'\n')
+                except Exception:
+                    pass
+            started=True
+            return start(status,headers)
+        try:
+            return self._route(e,secure_start)
+        except Exception:
+            if started:
+                raise
+            payload=b'{"error":"unavailable"}'
+            secure_start('503 Service Unavailable',[('Content-Type','application/json'),('Content-Length',str(len(payload)))])
+            return [payload]
+
+    def _route(self,e,start):
         path=e.get('PATH_INFO','/'); method=e.get('REQUEST_METHOD','GET')
         if path == '/internal/content-factory/catalog/refresh':
             import content_factory_catalog_endpoint
@@ -995,7 +1055,7 @@ class Portal:
             sid=self.login.cookies(e).get('__Host-sid','')
             if re.fullmatch(r'[A-Za-z0-9_-]{43}',sid):
                 with self.login.connect() as c:
-                    present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
+                    present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
         if path != CF_ANALYTICS_ACCOUNTS and path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
@@ -1148,33 +1208,41 @@ class Portal:
             return oauth_mcp.handle(e,start,self.oauth,self.external_keys,self.login.origin)
         if path=='/mcp':
             current_access=None
+            subject=None
             def authenticate(token):
-                nonlocal current_access
+                nonlocal current_access,subject
                 key_id=self.external_keys.check_token(token)
-                grant=(key_id,external_keys.access_for_key(key_id)) if key_id else self.oauth.verify_access(token,self.login.origin+'/mcp')
+                grant=((key_id,external_keys.access_for_key(key_id),None) if key_id else
+                       self.oauth.verify_access(token,self.login.origin+'/mcp',include_client=True))
                 if grant and self.external_keys.mark_used(grant[0],self.login.clock()):
                     current_access=grant[1]
-                    return grant
+                    subject=external_keys.report_subject(*grant)
+                    return grant[:2]
                 return None
             def execute(key_id,operation,args):
                 creds={}
                 try:
+                    allowed=external_mcp.TOOL_NAMES
+                    if current_access=="all": allowed=allowed.union(avito_mcp.PUBLIC_CONTRACTS)
+                    wait=external_keys.reserve_call(self.login,key_id,operation,args,allowed)
+                    if wait:
+                        raise external_mcp.MCPToolError('rate_limited',wait,'local_limiter')
                     if operation in market_catalog.PROPOSAL_TOOLS and not self.login.permit('external-mcp:'+key_id,30,60):
-                        raise external_mcp.MCPToolError('rate_limited')
+                        raise external_mcp.MCPToolError('rate_limited',60,'local_limiter')
                     if operation=='market_api_search':
                         return market_catalog.search(args)
                     if operation=='market_api_describe':
                         return market_catalog.describe(args['operation_id'])
                     if operation=='market_api_propose':
-                        return market_actions.Store(self).propose(key_id,args)
+                        return market_actions.Store(self,subject=subject).propose(key_id,args)
                     if operation=='market_price_promo_propose':
-                        return market_actions.Store(self).propose_checked(key_id,args)
+                        return market_actions.Store(self,subject=subject).propose_checked(key_id,args)
                     if operation=='market_price_promo_check':
-                        return market_actions.Store(self).check_checked(key_id,args['proposal_id'])
+                        return market_actions.Store(self,subject=subject).check_checked(key_id,args['proposal_id'])
                     if operation==ozon_review_reply.TOOL:
-                        return market_actions.Store(self).propose_review_reply(key_id,args)
+                        return market_actions.Store(self,subject=subject).propose_review_reply(key_id,args)
                     if operation=='market_api_status':
-                        return market_actions.Store(self).status(key_id,args['proposal_id'])
+                        return market_actions.Store(self,subject=subject).status(key_id,args['proposal_id'])
                     if operation=="mcp_health" and current_access=="all":
                         selected=args.get("tool_name")
                         if not selected or selected in avito_mcp.PUBLIC_CONTRACTS:
@@ -1185,7 +1253,7 @@ class Portal:
                                 avito_mcp.validate(selected,args["probe_arguments"])
                                 if account:
                                     from market_composites import observed
-                                    probe=observed(lambda:self.read_gateway(selected,args["probe_arguments"],account))
+                                    probe=observed(lambda:self.read_gateway(selected,args["probe_arguments"],account,report_subject=subject))
                                 else:
                                     probe=self._unconfigured_read(selected)
                             items=[dict(tool=n,category="Avito",**hist.check(account or None,n))
@@ -1195,18 +1263,24 @@ class Portal:
                                 if probe is not None:
                                     result["probe"]={k:probe.get(k) for k in ("status","complete","data_as_of","http_status")}
                             else:
-                                result=self.read_gateway(operation,args,{},include_avito=True)
+                                result=self.read_gateway(operation,args,{},include_avito=True,report_subject=subject)
                                 result["items"].extend(items);result["tool_count"]+=len(items)
                             return result
                     if operation=='mcp_health':
-                        return self.read_gateway(operation,args,{},include_avito=current_access=="all")
+                        return self.read_gateway(operation,args,{},include_avito=current_access=="all",report_subject=subject)
                     creds=(market_catalog.read_credentials(self.vault,market_catalog.routes()[args['operation_id']]) if operation=='market_api_read'
                        else self.vault.read('avito') if operation in avito_mcp.PUBLIC_CONTRACTS else
                        expansion_gateway.credentials(self.vault,operation,include_avito=current_access=="all"))
                     if not creds and operation not in cost_catalog.TOOLS and operation != "article_map":
                         self._unconfigured_read(operation)
                         raise external_mcp.MCPToolError('not_configured')
-                    return self.read_gateway(operation,args,creds)
+                    if operation=='market_api_read':
+                        route=market_catalog.routes()[args['operation_id']]
+                        if route['market']=='wb' and '/tasks/{task_id}/' in route['path']:
+                            task=args['input']['path']['task_id']
+                            if not market_actions.Store(self,subject=subject).owns_wb_report(key_id,route,task,creds):
+                                raise external_mcp.MCPToolError('invalid_arguments')
+                    return self.read_gateway(operation,args,creds,report_subject=subject)
                 except market_actions.ActionError as exc:
                     return {'status':'action_unavailable','reason':str(exc)}
                 except urllib.error.HTTPError as exc:
@@ -1299,6 +1373,14 @@ class Portal:
                 else: raise ValueError()
             except (ValueError,TypeError,UnicodeError): return reply({'error':'invalid_request'},'400 Bad Request',True)
             try:
+                report_subject=None
+                if source=='mcp':
+                    wait=external_keys.reserve_call(self.login,self.mcp_token_hash,op,args,external_mcp.TOOL_NAMES)
+                    if wait:
+                        record_bridge(op,'rate_limited')
+                        return reply({'error':'rate_limited','retry_after_seconds':wait},
+                                     '429 Too Many Requests',True,[('Retry-After',str(wait))])
+                    report_subject=external_keys.report_subject(self.mcp_token_hash,'bridge-read',None)
                 if op == "sync_cost_catalog":
                     import cost_sync
                     run_id = cost_sync.kick(self, scheduled=True)
@@ -1320,12 +1402,17 @@ class Portal:
                 if not creds and op not in cost_catalog.TOOLS | {"mcp_health", "article_map"}:
                     record_bridge(op,'not_configured')
                     return reply({'error':'not_configured'},'409 Conflict',True)
-                result=self.read_gateway(op,args,creds)
+                result=self.read_gateway(op,args,creds,report_subject=report_subject)
                 if op in market_specs.TOOLS and result.get('status')=='provider_access_denied':
                     record_bridge(op,'failed')
                     return reply(result,'403 Forbidden',True)
                 record_bridge(op,'ok')
                 return reply(result,json_response=True)
+            except external_mcp.MCPToolError as exc:
+                record_bridge(op,'failed')
+                if exc.code=='invalid_arguments':
+                    return reply({'error':'invalid_request'},'400 Bad Request',True)
+                return reply({'error':'read_failed'},'502 Bad Gateway',True)
             except urllib.error.HTTPError as exc:
                 record_bridge(op,'failed')
                 if exc.code in (401,403): return reply({'error':'provider_access_denied'},'403 Forbidden',True)
@@ -1367,7 +1454,7 @@ class Portal:
             with self.login.connect() as c:
                 if path in ('/settings/check','/settings/preview','/settings/wb-lookup'):
                     c.execute('PRAGMA busy_timeout=500')
-                session=c.execute('SELECT expires,csrf FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),now)).fetchone()
+                session=c.execute('SELECT expires,csrf FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),now)).fetchone()
         except sqlite3.Error:
             return reply('Сервис временно недоступен. Повторите позже. <a href="/settings">Настройки</a>','503 Service Unavailable')
         if not session: return reply('Войдите заново на главной странице.','401 Unauthorized')
@@ -2030,8 +2117,8 @@ class Portal:
                 if path=='/settings/mcp/create':
                     if set(form) not in ({'csrf','request_id','name'}, {'csrf','request_id','name','access'}): raise ValueError()
                     access=form.get('access','marketplaces')
-                    if access.startswith('catalog_') and session[0]-43200 < now-300:
-                        return reply('Для выдачи доступа к полному каталогу войдите заново по ссылке из письма.','403 Forbidden')
+                    if session[0]-43200 < now-300:
+                        return reply('Для создания ключа войдите заново по ссылке из письма.','403 Forbidden')
                     name=form['name'].strip()
                     _,token=self.external_keys.create(name,form['request_id'],now,access)
                     return reply(document('Ключ создан',external_keys.render_created(name,token,self.login.origin,access)))
@@ -2093,7 +2180,7 @@ class Portal:
                 try:
                     with self.login.connect() as c:
                         c.execute('PRAGMA busy_timeout=500')
-                        live=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.digest(sid),self.login.clock())).fetchone()
+                        live=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),self.login.clock())).fetchone()
                     unchanged=self.vault.version_matches(provider,version)
                 except Exception:
                     return reply('Не удалось проверить доступ к данным. Повторите позже. <a href="/settings">Настройки</a>','503 Service Unavailable')
@@ -2151,10 +2238,17 @@ class Portal:
         content+='<p class="intro">Подключите кабинеты Ozon, Wildberries и Авито. Для каждого кабинета используйте ключ с нужными правами чтения.</p>'
         content+='<p>Ключи хранятся зашифрованно и не отображаются после сохранения. Сохранение ключа не подтверждает его действительность и не подключает MCP автоматически.</p>'
         content+='<div class="steps" aria-label="Порядок подключения"><div class="step"><b><span>01</span>Добавьте ключ</b>Доступ только на чтение</div><div class="step"><b><span>02</span>Проверьте связь</b>Один безопасный запрос</div><div class="step"><b><span>03</span>Откройте данные</b>Первые товары и цены</div></div>'
-        content+='<div class="session-note"><p>Сохранить или заменить ключи Ozon, Wildberries и Авито можно в течение первых 5 минут после входа по письму. Затем выйдите и запросите новую ссылку. Ключи для подключения ИИ можно создавать и отзывать в течение всего сеанса.</p>'
+        content+='<div class="session-note"><p>Сохранить ключ маркетплейса или создать ключ для ИИ можно в первые 5 минут после входа. Отозвать ключ для ИИ можно в любое время.</p>'
         content+='<form method="post" action="/logout"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><button>Выйти для повторного входа</button></form></div>'
         if session[0]-43200 < now-300:
-            content+='<p role="status">Время для изменения ключей маркетплейсов истекло. Для их сохранения сначала выйдите и получите новую ссылку входа. Создание и отзыв ключей для ИИ по-прежнему доступны.</p>'
+            content+='<p role="status">Для сохранения новых ключей выйдите и получите новую ссылку входа. Отзыв ключей для ИИ доступен.</p>'
+        with self.login.connect() as c:
+            sessions=c.execute('SELECT hash,expires FROM sessions WHERE expires>? ORDER BY expires DESC LIMIT 100',(now,)).fetchall()
+        content+='<details class="details"><summary>Безопасность и активные сеансы</summary><p>Код из приложения-аутентификатора '+('включён' if self.login.totp_key else 'не подключён')+'.</p><ul>'
+        for digest,expires in sessions:
+            label='Текущий сеанс' if digest==self.login.session_hash(sid) else 'Другой сеанс'
+            content+='<li>'+label+' · до '+datetime.fromtimestamp(expires,timezone.utc).strftime('%d.%m.%Y %H:%M UTC')+'</li>'
+        content+='</ul><form method="post" action="/logout"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><input type="hidden" name="scope" value="all"><label><input type="checkbox" required name="confirm" value="yes"> Завершить все сеансы в браузерах и отменить неиспользованные ссылки входа. Ключи MCP останутся активными.</label><button class="secondary">Выйти на всех устройствах</button></form></details>'
         names={'ozon':'Ozon','wb':'Wildberries'}
         labels={'client_id':'Идентификатор продавца (Client ID)', 'api_key':'API-ключ Ozon', 'api_token':'API-токен Wildberries'}
         content+='<div class="market-grid">'
@@ -2246,7 +2340,7 @@ class Portal:
             content+='<p>Не удалось загрузить сведения об обращениях к API кабинета.</p>'
         content+='<p>Показаны последние завершённые обращения к API кабинета с момента включения учёта. MCP определяется по отдельному ключу доступа и появится здесь, только если интеграция использует этот API; проверки и просмотр в кабинете не учитываются. Это не проверка текущего подключения MCP. <a href="/settings">Обновить сведения</a>.</p></div></section>'
         try:
-            content+=external_keys.render_section(self.external_keys,session[1],self.login.origin)
+            content+=external_keys.render_section(self.external_keys,session[1],self.login.origin,can_create=session[0]-43200 >= now-300)
         except (sqlite3.Error,ValueError,TypeError,OverflowError,OSError):
             content+='<p>Не удалось загрузить ключи для других ИИ. Повторите позже.</p>'
         try:
@@ -2268,7 +2362,8 @@ def file_smtp_mailer(recipient, link):
 
 def create_portal():
     # Production file mounts are configured by the operator, never by request input.
-    login=LoginApp(os.environ['DATABASE_PATH'],secret_file('SESSION_SECRET_FILE'),os.environ.get('BASE_URL','https://3dprinta.shop'),mailer=file_smtp_mailer)
+    seed=secret_file('PORTAL_TOTP_FILE',True) if 'PORTAL_TOTP_FILE' in os.environ else None
+    login=LoginApp(os.environ['DATABASE_PATH'],secret_file('SESSION_SECRET_FILE'),os.environ.get('BASE_URL','https://3dprinta.shop'),mailer=file_smtp_mailer,totp_key=seed)
     vault=Vault(os.environ['VAULT_PATH'],secret_file('VAULT_KEY_FILE',True))
     mcp_hash=secret_file('MCP_READ_TOKEN_HASH_FILE') if 'MCP_READ_TOKEN_HASH_FILE' in os.environ else None
     import content_factory_gateway_config

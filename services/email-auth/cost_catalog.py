@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -31,6 +32,12 @@ REFERENCES = {
 }
 DEFAULTS = {"electricity_per_kwh": None, "defect_percent": None, "labor_per_hour": "0"}
 TOOLS = frozenset(("cost_card", "cost_list", "cost_history", "cost_inbox"))
+CSV_IMPORT_BYTES = 220_000  # Matches the browser's file picker.
+CSV_IMPORT_ROWS = 200
+CSV_EXPORT_BYTES = 4 * 1024 * 1024
+CSV_EXPORT_ROWS = 5_000
+CSV_SECONDS = 10
+CSV_PREFIXES = ("=", "+", "-", "@", "＝", "＋", "－", "＠", "'", "\ufeff")
 
 
 def database_path(vault_path):
@@ -63,7 +70,7 @@ def effective(value):
 
 
 def text(value, *, required=False, maximum=200):
-    if not isinstance(value, str) or len(value) > maximum or any(ord(ch) < 32 for ch in value):
+    if not isinstance(value, str) or len(value) > maximum or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
         raise CatalogError("Проверьте текстовые поля.")
     value = value.strip()
     if required and not value:
@@ -236,7 +243,11 @@ def dependencies(card):
 
 
 def display(value):
-    return format(Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+    amount = Decimal(value)
+    with localcontext() as ctx:
+        # Two decimal places and a possible carry across an integer boundary.
+        ctx.prec = max(ctx.prec, amount.adjusted() + 4)
+        return format(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
 
 
 def _validate_purchase_quantities(card, refs):
@@ -322,6 +333,71 @@ def calculate(card, refs):
                                for key, weight in sorted(grams.items())])
 
 
+def _csv_id(ident):
+    # Also quote a leading apostrophe, so e.g. '=abc and =abc never collapse to the same ID.
+    return "'" + ident if ident.startswith(CSV_PREFIXES) else ident
+
+
+def _csv_object(pairs):
+    data = {}
+    for key, value in pairs:
+        if isinstance(value, str):
+            value.encode("utf-8")  # Reject unpaired Unicode escapes before validation or rendering.
+        if key in data or key in {"owner", "actor", "role", "account", "account_id", "revision", "calculation"}:
+            raise CatalogError("В CSV повторяется поле или передано служебное поле.")
+        if key in {"active", "configured", "marking_required"} and type(value) is not bool:
+            raise CatalogError("Для признаков в CSV укажите true или false.")
+        data[key] = value
+    return data
+
+
+def _bad_constant(_):
+    raise CatalogError("В CSV допустимы только конечные числа.")
+
+
+def _csv_rows(source):
+    if not isinstance(source, str) or len(source.encode("utf-8")) > CSV_IMPORT_BYTES:
+        raise CatalogError(f"Допустимый размер CSV — до {CSV_IMPORT_BYTES} байт.")
+    rows = {}
+    try:
+        sheet = csv.reader(io.StringIO(source.removeprefix("\ufeff"), newline=""), strict=True)
+        if next(sheet, None) != ["kind", "id", "data"]:
+            raise CatalogError("Используйте заголовки CSV kind,id,data.")
+        for line in sheet:
+            if not line:
+                continue
+            if len(rows) >= CSV_IMPORT_ROWS:
+                raise CatalogError(f"В одном файле допускается до {CSV_IMPORT_ROWS} строк.")
+            if len(line) != 3:
+                raise CatalogError("В каждой строке CSV должно быть три столбца.")
+            kind, ident, raw = line
+            if ident.startswith("'") and ident[1:].startswith(CSV_PREFIXES):
+                ident = ident[1:]
+            if text(ident, required=True, maximum=128) != ident:
+                raise CatalogError("Уберите пробелы по краям кода в CSV.")
+            if (kind, ident) in rows:
+                raise CatalogError("В CSV повторяется код товара или позиции справочника.")
+            data = json.loads(raw, object_pairs_hook=_csv_object, parse_float=Decimal, parse_constant=_bad_constant)
+            if not isinstance(data, dict):
+                raise CatalogError("Данные в столбце data должны быть объектом.")
+            if kind == "product":
+                if data.get("article") != ident:
+                    raise CatalogError("Код товара в CSV должен совпадать с внутренним артикулом в data.")
+            elif kind == "settings":
+                if ident != "default" or data.get("currency", "RUB") != "RUB":
+                    raise CatalogError("Для общих настроек допустимы код default и валюта RUB.")
+            elif kind not in REFERENCES:
+                raise CatalogError("Неизвестный вид записи CSV.")
+            rows[kind, ident] = data
+    except CatalogError:
+        raise
+    except (csv.Error, ValueError, RecursionError, ArithmeticError):
+        raise CatalogError("Проверьте структуру CSV и формат JSON в столбце data.") from None
+    if not rows:
+        raise CatalogError("В CSV нет данных.")
+    return rows
+
+
 class Store:
     @staticmethod
     def exists(path):
@@ -387,7 +463,7 @@ class Store:
                 refs[kind, ident] = json.loads(row["data"])
         return refs
 
-    def _version(self, conn, card, day, reason, *, require_ready=False):
+    def _version(self, conn, card, day, reason, actor, *, require_ready=False):
         refs = self._refs_at(conn, card, day)
         calculation = calculate(card, refs)
         if require_ready and calculation["status"] == "incomplete":
@@ -396,7 +472,7 @@ class Store:
             if blockers:
                 raise ProductNotReady(blockers)
             _validate_purchase_quantities(card, refs)
-        snapshot = {"product": card, "calculation": calculation,
+        snapshot = {"product": card, "calculation": calculation, "actor": actor,
                     "references": [dict(kind=kind, id=ident, values=value)
                                    for (kind, ident), value in sorted(refs.items())]}
         return conn.execute("INSERT INTO cost_versions(article,effective,at,reason,snapshot) VALUES(?,?,?,?,?)",
@@ -415,7 +491,7 @@ class Store:
             for link in json.loads(row["data"])["links"]:
                 if any((link["marketplace"], f, link[f]) in entries for f in ("code", "marketplace_id")):
                     raise CatalogError("Код площадки уже привязан к другому внутреннему артикулу.")
-        version = self._version(conn, card, day, "product_saved", require_ready=card["status"] == "active")
+        version = self._version(conn, card, day, "product_saved", actor, require_ready=card["status"] == "active")
         conn.execute("""INSERT INTO cost_products VALUES(?,?,?) ON CONFLICT(article)
             DO UPDATE SET data=excluded.data,revision=excluded.revision""", (card["article"], _json(card), revision + 1))
         self.audit(conn, actor, "product", card["article"], "saved", sorted(k for k in card if card[k] != old.get(k)))
@@ -429,7 +505,7 @@ class Store:
                 conn.execute("DELETE FROM cost_form_drafts WHERE id=? AND kind='product' AND target=?", (draft_id, draft_target))
             return version
 
-    def _save_reference(self, conn, kind, ident, value, day, actor):
+    def _save_reference(self, conn, kind, ident, value, day, actor, *, defer=None):
         ident = "default" if kind == "settings" else text(ident, required=True, maximum=128)
         data = reference(kind, value)
         previous = conn.execute("SELECT data FROM cost_references WHERE kind=? AND id=?", (kind, ident)).fetchone()
@@ -458,25 +534,40 @@ class Store:
         if code_only:
             return
         conn.execute("INSERT INTO cost_reference_versions(kind,ref,effective,data) VALUES(?,?,?,?)", (kind, ident, day, encoded))
-        for row in conn.execute("SELECT article,data FROM cost_products").fetchall():
-            card = json.loads(row["data"])
-            earlier = conn.execute("""SELECT snapshot FROM cost_versions WHERE article=? AND effective<=?
-                ORDER BY effective DESC,id DESC LIMIT 1""", (card["article"], day)).fetchone()
-            if earlier:
-                old_card = json.loads(earlier["snapshot"])["product"]
-                if (kind, ident) in dependencies(old_card):
-                    self._version(conn, old_card, day, f"{kind}/{ident}")
-            later = conn.execute("""SELECT a.effective,a.snapshot FROM cost_versions a WHERE article=? AND effective>? AND id=(
-                SELECT MAX(b.id) FROM cost_versions b WHERE b.article=a.article AND b.effective=a.effective) ORDER BY effective""",
-                (card["article"], day)).fetchall()
-            for version in later:
-                old_card = json.loads(version["snapshot"])["product"]
-                if (kind, ident) in dependencies(old_card):
-                    self._version(conn, old_card, version["effective"], f"{kind}/{ident}")
+        if defer is not None:
+            defer.add((kind, ident))
+        else:
+            self._reprice(conn, day, actor, {(kind, ident)}, f"{kind}/{ident}")
 
-    def save_reference(self, kind, ident, value, day, actor="owner", *, create=False, draft_id=None, draft_target=""):
+    def _reprice(self, conn, day, actor, changed, reason, *, replacing=frozenset()):
+        for row in conn.execute("SELECT article FROM cost_products"):
+            article = row["article"]
+            earlier = conn.execute("""SELECT snapshot FROM cost_versions WHERE article=? AND effective<=?
+                ORDER BY effective DESC,id DESC LIMIT 1""", (article, day)).fetchone()
+            if earlier and article not in replacing:
+                old_card = json.loads(earlier["snapshot"])["product"]
+                if changed.intersection(dependencies(old_card)):
+                    self._version(conn, old_card, day, reason, actor)
+            # Freeze only the IDs, not every full historical snapshot in memory.
+            later = conn.execute("""SELECT MAX(id) AS id,effective FROM cost_versions
+                WHERE article=? AND effective>? GROUP BY effective ORDER BY effective""",
+                (article, day)).fetchall()
+            for version in later:
+                snapshot = conn.execute("SELECT snapshot FROM cost_versions WHERE id=?", (version["id"],)).fetchone()
+                old_card = json.loads(snapshot["snapshot"])["product"]
+                if changed.intersection(dependencies(old_card)):
+                    self._version(conn, old_card, version["effective"], reason, actor)
+
+    def save_reference(self, kind, ident, value, day, actor="owner", *, create=False, draft_id=None, draft_target="",
+                       expected=None):
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if expected is not None and (not create or kind == "settings"):
+                current = conn.execute("""SELECT COALESCE(MAX(id), 0) FROM cost_audit
+                    WHERE entity=? AND reference=? AND action='saved'""",
+                    (kind, "default" if kind == "settings" else ident)).fetchone()[0]
+                if current != expected:
+                    raise CatalogError("Позиция справочника уже изменилась. Откройте её заново и сравните с черновиком.")
             if create and kind != "settings":
                 ident = text(ident, required=True, maximum=128)
                 value = dict(value, code=ident)
@@ -514,14 +605,19 @@ class Store:
 
     def references(self):
         with self.connect() as conn:
-            rows = conn.execute("""SELECT r.*, (SELECT v.effective FROM cost_reference_versions v
+            rows = conn.execute("""SELECT r.*, COALESCE(a.revision,0) AS revision,
+                    (SELECT v.effective FROM cost_reference_versions v
                     WHERE v.kind=r.kind AND v.ref=r.id ORDER BY v.id DESC LIMIT 1) AS effective_from
-                FROM cost_references r ORDER BY r.kind,r.id""")
+                FROM cost_references r LEFT JOIN (
+                    SELECT entity, reference, MAX(id) AS revision FROM cost_audit WHERE action='saved'
+                    GROUP BY entity,reference
+                ) a ON a.entity=r.kind AND a.reference=r.id ORDER BY r.kind,r.id""")
             items = []
             for row in rows:
                 value = json.loads(row["data"])
                 value.setdefault("code", row["id"])
-                items.append(dict(value, id=row["id"], kind=row["kind"], effective_from=row["effective_from"]))
+                items.append(dict(value, id=row["id"], kind=row["kind"], effective_from=row["effective_from"],
+                                  revision=row["revision"]))
             return items
 
     def products(self):
@@ -574,12 +670,35 @@ class Store:
                 ORDER BY effective DESC,id DESC""", (article, first, last)).fetchall()
         return [self._output(row) for row in rows]
 
+    def history_page(self, article, first, last, offset, limit):
+        if not 1 <= limit <= 100 or offset < 0:
+            raise CatalogError("Проверьте размер страницы.")
+        with self.connect() as conn:
+            conn.execute("BEGIN")
+            total = conn.execute("""SELECT COUNT(*) FROM cost_versions WHERE article=? AND effective BETWEEN ? AND ?""",
+                                 (article, first, last)).fetchone()[0]
+            rows = conn.execute("""SELECT * FROM cost_versions WHERE article=? AND effective BETWEEN ? AND ?
+                ORDER BY effective DESC,id DESC LIMIT ? OFFSET ?""", (article, first, last, limit, offset))
+            return [self._output(row) for row in rows], total
+
+    def history_comparison(self, article, first_id, second_id):
+        with self.connect() as conn:
+            choices = list(conn.execute(
+                "SELECT id,effective FROM cost_versions WHERE article=? ORDER BY effective DESC,id DESC", (article,)))
+            match = {str(i): json.loads(snapshot) for i, snapshot in conn.execute(
+                "SELECT id,snapshot FROM cost_versions WHERE article=? AND id IN (?,?)", (article, first_id, second_id))}
+        return choices, match
+
+    def changed_after(self, article, first, last):
+        with self.connect() as conn:
+            return conn.execute("""SELECT 1 FROM cost_versions WHERE article=? AND effective>? AND effective<=? LIMIT 1""",
+                                (article, first, last)).fetchone() is not None
+
     def uniform(self, article, first, last):
         version = self.at(article, first, redact_exact=False)
         if not version or version["product"]["status"] != "active" or version["calculation"]["status"] != "calculated":
             return None
-        versions = [row for row in self.history(article, first, last) if row["effective_from"] > first]
-        if versions:
+        if self.changed_after(article, first, last):
             return None
         return version
 
@@ -609,40 +728,66 @@ class Store:
             return [dict(r, fields=json.loads(r["fields"])) for r in
                     conn.execute("SELECT * FROM cost_audit ORDER BY id DESC LIMIT ?", (limit,))]
 
-    def csv_export(self):
-        output = io.StringIO()
-        sheet = csv.writer(output)
-        sheet.writerow(("kind", "id", "data"))
-        for row in self.references():
-            kind, ident = row.pop("kind"), row.pop("id")
-            row.pop("effective_from")
-            sheet.writerow((kind, "'" + ident if ident.startswith(("=", "+", "-", "@")) else ident, _json(row)))
-        for row in self.products():
-            row.pop("revision")
-            ident = row["article"]
-            sheet.writerow(("product", "'" + ident if ident.startswith(("=", "+", "-", "@")) else ident, _json(row)))
-        return output.getvalue()
-
-    def csv_import(self, source, actor):
-        sheet = csv.DictReader(io.StringIO(source.lstrip("\ufeff")))
-        if sheet.fieldnames != ["kind", "id", "data"]:
-            raise CatalogError("Используйте заголовки CSV kind,id,data.")
-        rows = list(sheet)
-        if not rows or len(rows) > 200:
-            raise CatalogError("В одном файле должно быть от 1 до 200 строк.")
+    def catalog_revision(self):
         with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for row in sorted(rows, key=lambda item: item["kind"] == "product"):
-                data = json.loads(row["data"])
-                if not isinstance(data, dict):
-                    raise CatalogError("Данные в столбце data должны быть объектом.")
-                if row["kind"] == "product":
-                    self._save_product(conn, data, today(), actor)
-                else:
-                    ident = row["id"]
-                    if ident.startswith(("'=", "'+", "'-", "'@")):
-                        ident = ident[1:]
-                    self._save_reference(conn, row["kind"], ident, data, today(), actor)
+            return conn.execute("SELECT COALESCE(MAX(id),0) FROM cost_audit WHERE action='saved'").fetchone()[0]
+
+    @contextmanager
+    def _csv_transaction(self, *, write):
+        deadline = time.monotonic() + CSV_SECONDS
+        message = "Обработка CSV заняла слишком много времени. Изменения не применены."
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            conn.set_progress_handler(lambda: time.monotonic() >= deadline, 2000)
+            try:
+                yield conn
+                if time.monotonic() >= deadline:
+                    raise CatalogError(message)
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                    raise CatalogError(message) from None
+                raise
+            finally:
+                conn.set_progress_handler(None, 0)
+
+    def csv_export(self):
+        output = io.BytesIO()
+        with io.TextIOWrapper(output, encoding="utf-8", newline="", write_through=True) as stream:
+            sheet = csv.writer(stream, quoting=csv.QUOTE_ALL)
+            sheet.writerow(("kind", "id", "data"))
+            with self._csv_transaction(write=False) as conn:
+                rows = conn.execute("""SELECT kind,id,data FROM cost_references
+                    UNION ALL SELECT 'product',article,data FROM cost_products""")
+                for count, (kind, ident, raw) in enumerate(rows, 1):
+                    if kind != "product":
+                        data = json.loads(raw)
+                        data.setdefault("code", ident)
+                        raw = _json(data)
+                    sheet.writerow((kind, _csv_id(ident), raw))
+                    if count > CSV_EXPORT_ROWS or output.tell() > CSV_EXPORT_BYTES:
+                        raise CatalogError("Каталог превышает лимит выгрузки CSV. Файл не создан.")
+            return output.getvalue().decode("utf-8")
+
+    def csv_import(self, source, actor, *, expected=None):
+        rows = _csv_rows(source)
+        day = today()
+        with self._csv_transaction(write=True) as conn:
+            if expected is not None:
+                current = conn.execute("SELECT COALESCE(MAX(id),0) FROM cost_audit WHERE action='saved'").fetchone()[0]
+                if current != expected:
+                    raise CatalogError("Каталог изменился. Сверьте данные с новой выгрузкой и повторите импорт.")
+            changed = set()
+            for (kind, ident), data in rows.items():
+                if kind != "product":
+                    self._save_reference(conn, kind, ident, data, day, actor, defer=changed)
+            if changed:
+                # Never save combinations of prices from a partially processed file.
+                replacing = {ident for kind, ident in rows if kind == "product"}
+                self._reprice(conn, day, actor, changed, "csv_import", replacing=replacing)
+            for (kind, _), data in rows.items():
+                if kind == "product":
+                    self._save_product(conn, data, day, actor)
+            self.audit(conn, actor, "csv", "", "imported", [str(len(rows))])
         return len(rows)
 
 
@@ -679,7 +824,11 @@ def read(store, name, args):
             return result([version] if version else [], internal_article=row["article"],
                           status=version["product"]["status"] if version else "no_effective_version",
                           read_only=True, untrusted_data=True)
-        items = store.history(row["article"], args.get("date_from", ""), args.get("date_to", "9999-12-31"))
+        offset, limit = args.get("offset", 0), args.get("limit", 50)
+        items, total = store.history_page(row["article"], args.get("date_from", ""), args.get("date_to", "9999-12-31"),
+                                          offset, limit)
+        end = offset + len(items)
+        return result(items, end if end < total else None, total_items=total, read_only=True, untrusted_data=True)
     offset, limit = args.get("offset", 0), args.get("limit", 50)
     end = offset + limit
     return result(items[offset:end], end if end < len(items) else None,

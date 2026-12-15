@@ -182,11 +182,13 @@ class KeyAccess(unittest.TestCase):
         page = self.request()["body"]
         self.assertIn("Последняя проверка",page)
         self.assertNotIn(saved["client_secret"],page)
-        self.now += 301
-        self.assertTrue(self.request(method="POST",data=saved)["status"].startswith("403"))
         created = self.request("/settings/mcp/create","POST",{"csrf":self.csrf,"request_id":secrets.token_urlsafe(16),
                                                               "name":"Avito reader","access":"avito"})
         self.assertEqual(created["status"],"200 OK")
+        self.now += 301
+        self.assertTrue(self.request(method="POST",data=saved)["status"].startswith("403"))
+        self.assertTrue(self.request("/settings/mcp/create","POST",{"csrf":self.csrf,"request_id":secrets.token_urlsafe(16),
+                                 "name":"Another reader","access":"avito"})["status"].startswith("403"))
         token = re.search(r'mcp_[A-Za-z0-9_-]{43}',created["body"]).group()
         response = self.rpc(token,"tools/call",name="avito_get_user_info_self",arguments={})
         self.assertEqual(json.loads(response["result"]["content"][0]["text"])["data"], {"id":38})

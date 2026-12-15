@@ -1,5 +1,8 @@
+import csv
 import gc
 import io
+import json
+import re
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
@@ -253,6 +256,134 @@ class CalculatorTests(unittest.TestCase):
         self.assertEqual(new.resolve("3000030")["article"], "300030")
         self.assertIsNotNone(new.at("300030", None)["calculation"]["amount"])
 
+    @staticmethod
+    def _csv(*rows):
+        source = io.StringIO()
+        writer = csv.writer(source)
+        writer.writerow(["kind", "id", "data"])
+        for kind, code, payload in rows:
+            writer.writerow([kind, code, payload if isinstance(payload, str) else json.dumps(payload)])
+        return source.getvalue()
+
+    def test_csv_formula_prefixes_and_quoted_ids_roundtrip(self):
+        ids = ["=item", "+item", "-item", "@item", "＝item", "'=item", "'@item", "'text", "＠item", "id,;1"]
+        for ident in ids:
+            self.store.save_product({"article": ident, "name": 'Товар; "проба", +текст'}, "2026-09-10")
+        self.store.save_reference("component", "=id", {"name": "@компонент", "price": "8.75"}, "2026-09-10")
+        exported = self.store.csv_export()
+        sheet = list(csv.reader(io.StringIO(exported), strict=True))
+        for line in sheet:
+            self.assertEqual(len(line), 3)
+            self.assertFalse(any(cell.startswith(("=", "+", "-", "@", "＝", "＠")) for cell in line))
+        copy = cost_catalog.Store(Path(self.folder.name) / "quoted.sqlite")
+        copy.csv_import("\ufeff" + exported, "owner")
+        self.assertEqual({row["article"] for row in copy.products()}, set(ids) | {"300030"})
+        self.assertIn("=id", {row["id"] for row in copy.references()})
+
+    def test_csv_invalid_structure_or_values_never_partially_apply(self):
+        first = ("material", "black", {"name": "Changed", "price_per_kg": 123})
+        before = self.store.csv_export(), self.store.journal(), self.store.history("300030")
+        for payload in [
+                self._csv(first, first),
+                self._csv(first, ("product", "item", {"name": "Name", "article": "wrong"})),
+                self._csv(first, ("component", "x", '{"name":"X","price":3,"price":4}')),
+                self._csv(first, ("component", "x", '{"name":"X","price":NaN}')),
+                self._csv(first, ("product", "x", {"name": "X", "article": "x", "owner": "new"})),
+                self._csv(first, ("product", "x", {"name": "X", "article": "x", "package": {"configured": "true"}})),
+                self._csv(first, ("product", "x", {"name": "X", "article": "x", "other": "-1"})),
+                self._csv(first, ("settings", "default", {"currency": "USD"})),
+                self._csv(first, ("product", "x", "[" * 1500 + "]" * 1500)),
+                self._csv(first) + "component,missing\n",
+                self._csv(first) + "component,extra,{},extra\n",
+                self._csv(first) + 'product,"unterminated',
+                self._csv(first) + "a" * cost_catalog.CSV_IMPORT_BYTES,
+                self._csv(*(("component", str(i), {"name": "X", "price": i}) for i in range(201))),
+        ]:
+            with self.subTest(payload=payload[-80:]), self.assertRaises(cost_catalog.CatalogError):
+                self.store.csv_import(payload, "owner")
+            self.assertEqual((self.store.csv_export(), self.store.journal(), self.store.history("300030")), before)
+
+    def test_csv_budget_and_concurrent_changes_roll_back(self):
+        payload = self._csv(("material", "black", {"name": "Changed", "price_per_kg": 123}))
+        revision = self.store.catalog_revision()
+        self.store.save_product({"article": "new", "name": "New"}, "2026-09-15")
+        before = self.store.csv_export(), self.store.journal(), self.store.history("300030")
+        with self.assertRaisesRegex(cost_catalog.CatalogError, "Каталог изменился"):
+            self.store.csv_import(payload, "owner", expected=revision)
+        with patch.object(cost_catalog, "CSV_SECONDS", 0), self.assertRaisesRegex(cost_catalog.CatalogError, "времени"):
+            self.store.csv_import(payload, "owner")
+        for limit in ("CSV_EXPORT_ROWS", "CSV_EXPORT_BYTES"):
+            with patch.object(cost_catalog, limit, 1), self.assertRaisesRegex(cost_catalog.CatalogError, "лимит"):
+                self.store.csv_export()
+        self.assertEqual((self.store.csv_export(), self.store.journal(), self.store.history("300030")), before)
+
+    def test_csv_multiple_price_changes_create_only_final_snapshot(self):
+        payload = self._csv(("material", "black", '{"name":"Black","price_per_kg":123.4567890123456789}'),
+                            ("material", "white", {"name": "White", "price_per_kg": 234}))
+        with patch.object(cost_catalog, "today", return_value="2026-09-16"):
+            self.store.csv_import(payload, "owner", expected=self.store.catalog_revision())
+        version, initial = self.store.history("300030")
+        self.assertEqual(initial["version"], self.initial)
+        self.assertEqual((version["actor"], version["reason"]), ("owner", "csv_import"))
+        prices = {r["id"]: r["values"]["price_per_kg"] for r in version["references"] if r["kind"] == "material"}
+        self.assertEqual(prices, {"black": "123.4567890123456789", "white": "234"})
+        self.assertEqual(self.store.journal()[0]["action"], "imported")
+
+    def test_mixed_import_has_no_transient_product_and_price_combination(self):
+        card = self.store.resolve("300030")
+        card.pop("revision",None)
+        card["parts"][0]["hours"] = "3.25"
+        payload = self._csv(("material", "black", {"name": "Black", "price_per_kg": 123}),
+                            ("product", "300030", card))
+        with patch.object(cost_catalog, "today", return_value="2026-09-11"):
+            self.store.csv_import(payload, "owner")
+        version, initial = self.store.history("300030")
+        self.assertEqual(initial["version"], self.initial)
+        self.assertEqual(version["product"]["parts"][0]["hours"], "3.25")
+        self.assertEqual(next(r["values"]["price_per_kg"] for r in version["references"]
+                              if r["id"]=="black"),"123")
+
+    def test_history_pages_do_not_load_unrelated_snapshots(self):
+        card = self.store.resolve("300030")
+        self.store.save_product(dict(card, name="Second"), "2026-09-02")
+        latest = self.store.save_product(dict(card, name="Third"), "2026-09-03")
+        other = self.store.save_product(dict(article="second", name="Other"), "2026-09-03")
+        args = {"article": "300030", "offset": 1, "limit": 1}
+        with patch.object(self.store, "history", side_effect=AssertionError("full history loaded")):
+            page = cost_catalog.read(self.store, "cost_history", args)
+            self.assertEqual((page["total_items"], page["next_cursor"]), (3, 2))
+            self.assertEqual([x["product"]["name"] for x in page["items"]], ["Second"])
+            self.assertIsNone(self.store.uniform("300030", "2026-09-01", "2026-09-03"))
+            self.assertIsNotNone(self.store.uniform("300030", "2026-09-02", "2026-09-02"))
+            self.assertIn("Статья", calculator_ui._history(
+                self.store, "300030", {"a": str(self.initial), "b": str(latest)}))
+            self.assertNotIn("Статья", calculator_ui._history(
+                self.store, "300030", {"a": str(self.initial), "b": str(other)}))
+
+    def test_partial_margin_is_marked_as_estimate(self):
+        row = {"marketplace": "wb", "currency": "RUB", "sold_units": 1,
+               "net_after_expenses": {"amount": 55, "complete": False}}
+        cost_integration.enrich(self.store, "unit_economics", {"month": "2026-09"},
+                                self.store.resolve("300030"), {"items": [row]})
+        with patch.object(cost_catalog, "today", return_value="2026-10-10"):
+            self.assertIn("Оценка ·", calculator_ui._product_list(self.store, {}))
+
+    def test_cost_ranges_rounding_and_currency_guard(self):
+        for raw in ("-1", "NaN", "Infinity", "0", "1e90", True):
+            with self.subTest(raw=raw), self.assertRaises(cost_catalog.CatalogError):
+                cost_catalog.number(raw, positive=True)
+        self.assertEqual(cost_catalog.display("1.005"), "1.01")
+        self.assertEqual(cost_catalog.display("-1.005"), "-1.01")
+        self.assertEqual(cost_catalog.display("0"), "0.00")
+        self.assertEqual(cost_catalog.display("9" * 35 + ".995"), "1" + "0" * 35 + ".00")
+        for currency, units, expected in (("USD", 1, "settlement_currency_mismatch"), ("RUB", 0, "no_sold_units")):
+            row = {"marketplace": "wb", "currency": currency, "sold_units": units,
+                   "net_after_expenses": {"amount": 55, "complete": True}}
+            result = cost_integration.enrich(self.store, "unit_economics", {"month": "2026-09"},
+                                             self.store.resolve("300030"), {"items": [row]})
+            self.assertEqual(result["items"][0]["margin_status"], expected)
+            self.assertIsNone(result["items"][0]["margin_per_unit"])
+
     def test_reference_code_edit_keeps_links_and_effective_costs(self):
         material = dict(name="Test black PLA", type="PLA", color="black", price_per_kg=1450)
         previous = self.store.at("300030", "2026-09-30")
@@ -336,6 +467,58 @@ class CalculatorTests(unittest.TestCase):
 
         return call, sid, csrf
 
+    def test_csv_requires_owner_and_limits_transfers_without_logging_data(self):
+        call, sid, csrf = self._owner_portal()
+        cookie, origin = "__Host-sid=" + sid, "https://test.example"
+        export, upload = "tab=calculator&view=export", "tab=calculator&view=import"
+        self.assertEqual(call(query=export)[0], "401 Unauthorized")
+        status, page, _ = call(cookie=cookie, query=upload)
+        self.assertEqual(status, "200 OK")
+        initial = re.search(r'name="catalog_revision" value="(\d+)"', page)[1]
+        payload = self._csv(("component", "new", {"name": "New item", "price": 25}))
+        fields = {"csrf": csrf, "action": "import", "csv": payload, "catalog_revision": initial}
+        self.assertEqual(call("POST", cookie, origin, dict(fields, csrf="wrong"), upload)[0], "403 Forbidden")
+        self.assertEqual(call("POST", cookie, origin, fields, upload)[0], "303 See Other")
+        for _ in range(4):
+            stale = call("POST", cookie, origin, fields, upload)
+            self.assertEqual(stale[0], "400 Bad Request")
+            self.assertIn("Каталог изменился", stale[1])
+        blocked = call("POST", cookie, origin, fields, upload)
+        self.assertEqual((blocked[0], blocked[2]["Retry-After"]), ("429 Too Many Requests", "60"))
+        for _ in range(10):
+            status, data, headers = call(cookie=cookie, query=export)
+            self.assertEqual(status, "200 OK")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertIn("New item", data)
+        blocked = call(cookie=cookie, query=export)
+        self.assertEqual((blocked[0], blocked[2]["Retry-After"]), ("429 Too Many Requests", "60"))
+        self.assertEqual(self.store.journal()[0]["action"], "exported")
+        self.assertNotIn("New item", str(self.store.journal()))
+
+    def test_reference_form_keeps_stale_revision_on_draft_and_detects_code_only_changes(self):
+        call, sid, csrf = self._owner_portal()
+        cookie, origin = "__Host-sid=" + sid, "https://test.example"
+        query = "tab=calculator&view=references&kind=material&id=black"
+        _, page, _ = call(cookie=cookie, query=query)
+        revision = re.search(r'name="ref_revision" value="(\d+)"', page)[1]
+        fields = {"csrf": csrf, "action": "save_reference", "kind": "material", "fixed_id": "black",
+                  "ref_id": "black", "ref_name": "My material", "active": "1", "material_type": "PETG",
+                  "price_per_kg": "925", "effective": "2026-09-10", "ref_revision": revision}
+        row = next(r for r in self.store.references() if r["id"] == "black")
+        self.store.save_reference("material", "black", dict(row, code="new-code"), "2026-09-10", expected=int(revision))
+        for _ in range(2):
+            status, _, headers = call("POST", cookie, origin, fields, query)
+            self.assertEqual(status, "303 See Other")
+            draft_query = urlsplit(headers["Location"]).query
+            fields["draft_id"] = parse_qs(draft_query)["draft"][0]
+            _, page, _ = call(cookie=cookie, query=draft_query)
+            self.assertIn("Позиция справочника уже изменилась", page)
+            self.assertIn('name="ref_name" value="My material"', page)
+            self.assertIn(f'name="ref_revision" value="{revision}"', page)
+        saved = next(r for r in self.store.references() if r["id"] == "black")
+        self.assertEqual((saved["code"], saved["price_per_kg"]), ("new-code", "1450"))
+        self.assertEqual(len(self.store.history("300030")), 1)
+
     def test_browser_owner_session_and_origin_are_required(self):
         call, sid, csrf = self._owner_portal()
         with self.store.connect() as conn:
@@ -364,6 +547,7 @@ class CalculatorTests(unittest.TestCase):
         self.assertIn('value="cable" selected>Кабель · м', call(cookie="__Host-sid=" + sid,
                       query="tab=calculator&view=card&article=draft-1")[1])
         edit_material = {"csrf": csrf, "action": "save_reference", "kind": "material", "fixed_id": "black",
+                         "ref_revision": str(next(r["revision"] for r in self.store.references() if r["id"] == "black")),
                          "ref_id": "PETG-NEW", "ref_name": "Тестовый PETG", "active": "1", "price_per_kg": "885",
                          "material_type": "PETG", "color": "Оранжевый", "supplier": "Тестовый поставщик",
                          "effective": "2026-11-01"}
@@ -609,6 +793,7 @@ class CalculatorTests(unittest.TestCase):
                   "price_per_kg": "не число", "color": "new", "color_new": "Фисташковый",
                   "supplier": "Тестовый поставщик", "effective": "2026-11-24"}
         old = next(item for item in self.store.references() if item["id"] == "black")
+        fields["ref_revision"] = str(old["revision"])
         status, _, headers = call("POST", cookie, origin, fields, query)
         self.assertEqual(status, "303 See Other")
         draft_query = urlsplit(headers["Location"]).query
