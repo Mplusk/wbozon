@@ -50,6 +50,17 @@ READ_RECOVERY_MODULES = {
     'market_cooldown.py': ('4fd7b3ba5337908a472f6bc11ad396ca75d8dafccad91ae0cd4e8b22867cb8f9',
                            '7e4ea222380116314eb121d200eff7a9a57e752f2479f10b3956e8e19dfcd58e'),
 }
+# Reviewed WAF retry release, following the currently deployed security release.
+# No cooldown storage format changes. The independent replays below still test
+# known and unknown 429s, crashes, credential rotation and both directions.
+WAF_RETRY_PARENT = '724c79392b5b5f5ff3b0bb694361f0b7db33ee9aebb411c16a823992c8236096'
+WAF_RETRY_CANDIDATE = '87cb16624f139bc8cdb983cfbd10bb5b8254445e936e6f0f7350191377b8d36f'
+WAF_RETRY_MODULES = {
+    'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
+                        '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),
+    'market_cooldown.py': ('7e4ea222380116314eb121d200eff7a9a57e752f2479f10b3956e8e19dfcd58e',
+                           '51b2662f0fc5e56af379b0aec610fa4501da9f04ad6879b371faa94a7aa677c2'),
+}
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
     'ozon_stocks_analytics', 'ozon_turnover', 'ozon_delivery_time',
@@ -107,7 +118,10 @@ def assert_next_sources(deployed, candidate, candidate_ref, root, expected_paren
     modules = {name: tuple(hashlib.sha256((service / name).read_bytes()).hexdigest()
                            for service in (deployed, candidate)) for name in READ_RECOVERY_MODULES}
     if any(old != new for old, new in modules.values()):
-        if old_hash != READ_RECOVERY_PARENT or modules != READ_RECOVERY_MODULES:
+        historic = old_hash == READ_RECOVERY_PARENT and modules == READ_RECOVERY_MODULES
+        waf_retry = (old_hash == WAF_RETRY_PARENT and new_hash == WAF_RETRY_CANDIDATE and
+                     modules == WAF_RETRY_MODULES)
+        if not (historic or waf_retry):
             raise AssertionError('next candidate changed unreviewed shared cooldown modules')
     return old_hash, new_hash
 
