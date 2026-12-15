@@ -1,6 +1,7 @@
 """Local integration prototype. Browser sessions never authenticate the read API."""
 import contextvars
 import market_cooldown
+import retry_policy
 import hashlib, json, math, os, re, sys, urllib.request, urllib.error
 import threading, time
 from datetime import datetime, timezone
@@ -501,13 +502,14 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
 def _finance_read_with_retry(root, creds, read, deadline, *, allow_retry=True):
     """One bounded retry only after a known short 429 and the shared cooldown."""
     def attempt():
-        return finance_gate.run(root,creds.get('client_id'),read,(creds.get('api_key'),),read_recovery=True)
+        with retry_policy.scheduled_dispatch():
+            return finance_gate.run(root,creds.get('client_id'),read,(creds.get('api_key'),),read_recovery=True)
     try:
         return attempt()
     except urllib.error.HTTPError as exc:
         delay=getattr(exc,'retry_after_seconds',None)
         source=getattr(exc,'retry_after_source',None)
-        wait=max(1,delay) if type(delay) is int else None
+        wait=retry_policy.next_delay(0,max(1,delay),maximum=2) if type(delay) is int else None
         if (not allow_retry or exc.code != 429 or source not in ('delta_seconds','http_date') or
                 wait is None or wait > 2 or deadline-time.monotonic() < wait+3):
             raise
