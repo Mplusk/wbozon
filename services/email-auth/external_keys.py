@@ -17,11 +17,13 @@ CABINET_CALLS = 480
 KEY_CALLS = 180
 TOOL_CALLS = 60
 TOKEN_PATTERN = re.compile(r'mcp_[A-Za-z0-9_-]{43}\Z')
-ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp)_)?[0-9a-f]{24}\Z')
+ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp|rv)_)?[0-9a-f]{24}\Z')
 ACCESS_LABELS = {'marketplaces': 'Ozon и Wildberries', 'avito': 'Авито', 'all': 'Ozon, Wildberries и Авито',
                  'catalog_read':'Полный каталог Ozon и WB · чтение',
-                 'catalog_operations':'Полный каталог Ozon и WB · чтение и запросы на изменение'}
-PREFIXES = {'marketplaces':'','avito':'av_','all':'all_','catalog_read':'cr_','catalog_operations':'cp_'}
+                 'catalog_operations':'Полный каталог Ozon и WB · чтение и запросы на изменение',
+                 'catalog_reviews':'Отзывы Ozon · чтение и отправка ответов через MCP'}
+PREFIXES = {'marketplaces':'','avito':'av_','all':'all_','catalog_read':'cr_','catalog_operations':'cp_',
+            'catalog_reviews':'rv_'}
 REQUEST_PATTERN = re.compile(r'[A-Za-z0-9_-]{22}\Z')
 KEY_COLUMNS = 'public_id,token_hash,name,created_at,revoked_at,last_used_at,request_hash'
 
@@ -212,7 +214,9 @@ def render_section(store, csrf, origin, *, can_create=True):
         '<select id="mcp-account-access" name="access"><option value="marketplaces">Ozon и Wildberries</option>'
         '<option value="avito">Авито</option><option value="all">Ozon, Wildberries и Авито</option>'+options+'</select></div>'
         '<p class="settings-help">Полный каталог может содержать данные заказов, документы и сведения о покупателях. '
-        'Запросы на изменение подтверждаются в разделе <a href="/settings/catalog">Операции маркетплейсов</a>.</p>'
+        'Запросы полного каталога подтверждаются в разделе <a href="/settings/catalog">Операции маркетплейсов</a>. '
+        'Отдельный ключ «Отзывы Ozon» позволяет приложению публиковать ответы после предпросмотра '
+        'и подтверждения в самом приложении. Выдавайте его только доверенному клиенту.</p>'
         '<button type="submit">Создать ключ</button></form>') if can_create else
         '<p class="settings-help">Для создания ключа войдите заново по ссылке из письма. Уже подключённые приложения продолжат работать.</p>') + '</div>'
     rows = store.list_active()

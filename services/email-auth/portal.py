@@ -555,9 +555,10 @@ def _provider_worker():
                 if request['operation']=='market_api_propose':
                     import market_actions
                     gate=market_actions.transmission(request.get('dispatch'),request['args'])
-                with gate:
+                with gate as confirmed_review:
                     return market_catalog.transfer(request['operation'],request['args'],request['creds'],
-                                                   request['finance_gate_dir'],request['deadline_monotonic'])
+                                                   request['finance_gate_dir'],request['deadline_monotonic'],
+                                                   confirmed_review=confirmed_review is True)
             if request['operation'].startswith('avito_'):
                 import avito_mcp
                 return avito_mcp.read(request['operation'], request['args'], request['creds'],
@@ -1243,6 +1244,8 @@ class Portal:
                         return market_actions.Store(self,subject=subject).check_checked(key_id,args['proposal_id'])
                     if operation==ozon_review_reply.TOOL:
                         return market_actions.Store(self,subject=subject).propose_review_reply(key_id,args)
+                    if operation==ozon_review_reply.CONFIRM_TOOL:
+                        return market_actions.Store(self,subject=subject).review_reply(key_id,args)
                     if operation=='market_api_status':
                         return market_actions.Store(self,subject=subject).status(key_id,args['proposal_id'])
                     if operation=="mcp_health" and current_access=="all":

@@ -967,6 +967,12 @@ def read(name, args, request):
         offset, limit = args.get("offset", 0), min(args.get("limit", 50), 100)
         return result(items[offset:offset+limit], offset+limit if offset+limit < len(items) else None,
                       total=len(items), cursor_parameter="offset", warehouse_preview_limit=3 if args.get("mode")!="details" else None)
+    if name == "ozon_review_info":
+        return result([ozon_review_reply.review_info(request, args["review_id"])])
+    if name == "ozon_review_comments":
+        comments, cursor = ozon_review_reply.comment_page(
+            request, args["review_id"], args.get("offset",0), args.get("limit",50))
+        return result(comments,cursor,review_id=args["review_id"],cursor_parameter="offset")
     if name == "ozon_reviews":
         start = (
             date.fromisoformat(args["date_from"]) - timedelta(days=1)
@@ -1001,26 +1007,28 @@ def read(name, args, request):
                 raise ValueError("Missing review date")
             day = datetime.fromisoformat(stamp).astimezone(timezone.utc).date().isoformat()
             if args["date_from"] <= day <= args["date_to"]:
-                sku = r.get("sku")
-                data.append(
-                    dict(
-                        select(r, "id sku rating text status published_at"),
-                        review_id=r["id"] if ozon_review_reply.valid_id(r.get("id")) else None,
-                        sku_exact=str(sku) if type(sku) in (str,int) else None,
-                        seller_reply_present=None,
-                        article=args.get("article"),
-                        nm_id=None,
-                    )
-                )
+                data.append(ozon_review_reply.review_row(r,args.get("article")))
         rated = [r["rating"] for r in data if type(r["rating"]) is int and 1 <= r["rating"] <= 5]
         cursor, done = _page(raw, args.get("cursor"))
         if len(reviews)>requested:
             cursor,done=reviews[requested-1]["id"],False
         counts=request("POST",BASE+"/v2/review/count",ttl=300) if args.get("include_count") else None
         if args.get("include_seller_reply"):
+            permitted = None
+            checked = False
             for review in data[:3]:
                 if review["review_id"] is not None:
-                    review["seller_reply_present"] = ozon_review_reply.seller_reply_present(request, review["review_id"])
+                    review["seller_reply_present"] = ozon_review_reply.seller_reply_present(
+                        request,review["review_id"],review.get("comments_amount"))
+                    if review["seller_reply_present"] is False and review["cannot_reply_reason"] == "comment_check_unavailable":
+                        if not checked:
+                            checked = True
+                            try:
+                                permitted = ozon_review_reply.check_permission(request)
+                            except ozon_review_reply.READ_ERRORS as exc:
+                                review.update(ozon_review_reply.error_metadata(exc))
+                        review["create_method_allowed"] = permitted
+                    ozon_review_reply.eligibility(review)
         return result(
             data,
             cursor,

@@ -57,6 +57,8 @@ CASES = {
     "ozon_ads": dict(WINDOW, campaign_ids=[12]),
     "wb_feedbacks": wb.PERIOD,
     "ozon_reviews": WINDOW,
+    "ozon_review_info": {"review_id":"fixture-id"},
+    "ozon_review_comments": {"review_id":"fixture-id"},
     "ozon_rating": {},
     "supply_plan": plan.ARGS,
 }
@@ -142,6 +144,8 @@ def report_routes():
             },
             "/v1/cluster/list": {"clusters": []},
             "/v2/review/list": {"reviews": [], "has_next": False},
+            "/v2/review/info": {"id":"fixture-id","text":"","photos":[],"videos":[]},
+            "/v1/review/comment/list": {"comments":[],"offset":0},
             "/v1/rating/summary": {"groups": []},
             "/api/v1/supplies": [{"supplyID": 77, "createDate": day}],
             "/api/v1/supplies/77": {"quantity": 5, "acceptedQuantity": 4},

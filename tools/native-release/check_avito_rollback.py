@@ -44,7 +44,9 @@ def admission(service, work, phase, state):
         challenge = base64.urlsafe_b64encode(hashlib.sha256(state['verifier'].encode()).digest()).rstrip(b'=').decode()
         ticket, nonce, _, _ = oauth.begin(dict(client_id=state['client'], redirect_uri=REDIRECT,
             response_type='code', code_challenge=challenge, code_challenge_method='S256',
-            state='fixture', scope='mcp:read mcp:propose' if key_id.startswith('cp_') else 'mcp:read', resource=RESOURCE), RESOURCE)
+            state='fixture', scope=('mcp:read mcp:propose' if key_id.startswith('cp_') else
+                                    'mcp:read mcp:review-reply' if key_id.startswith('rv_') else 'mcp:read'),
+            resource=RESOURCE), RESOURCE)
         return oauth.approve(ticket, nonce, key_id)[0]
 
     def redeem(code):
@@ -71,8 +73,12 @@ def admission(service, work, phase, state):
     if phase in ('legacy','rollback'):
         assert marketplaces == legacy
     if phase == 'issue':
+        import external_keys
         state['scoped'] = {}
-        for access in (('catalog_read','catalog_operations') if state.get('catalog') else ('avito','all')):
+        accesses=['catalog_read','catalog_operations'] if state.get('catalog') else ['avito','all']
+        if state.get('catalog') and 'catalog_reviews' in external_keys.ACCESS_LABELS:
+            accesses.append('catalog_reviews')
+        for access in accesses:
             key_id, bearer = keys.create(access,secrets.token_urlsafe(16),NOW,access)
             state['scoped'][access] = [key_id,bearer,redeem(code_for(key_id)),code_for(key_id)]
     for access, (key_id,bearer,tokens,unused) in state.get('scoped',{}).items():
@@ -92,6 +98,12 @@ def admission(service, work, phase, state):
                 if 'ozon_reply_to_review' in market_catalog.PUBLIC_TOOLS:
                     expected.add('ozon_reviews')
                     assert ('ozon_reply_to_review' in expected) == (access == 'catalog_operations')
+                if 'ozon_review_reply' in market_catalog.PUBLIC_TOOLS:
+                    expected.update(('ozon_review_info','ozon_review_comments'))
+                    assert ('ozon_review_reply' in expected) == (access == 'catalog_reviews')
+                    if access == 'catalog_reviews':
+                        assert expected == {'ozon_reviews','ozon_review_info','ozon_review_comments',
+                                            'ozon_review_reply','market_api_status'}
             else:
                 import avito_mcp
                 expected = set(getattr(avito_mcp,'PUBLIC_CONTRACTS',avito_mcp.CONTRACTS)) | (marketplaces if access == 'all' else set())

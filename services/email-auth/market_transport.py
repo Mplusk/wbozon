@@ -75,6 +75,8 @@ SELLER_READS = frozenset(
         "/v1/cluster/list",
         "/v2/cluster/list",
         "/v2/review/list",
+        "/v2/review/info",
+        "/v1/roles",
         "/v2/review/count",
         "/v1/review/comment/list",
         "/v1/rating/summary",

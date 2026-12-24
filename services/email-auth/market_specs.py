@@ -50,6 +50,7 @@ FIELDS = {
     "states": array(TEXT, 12),
     "report_scope": choices("unanswered", "answered", "archive"),
     "review_status": choices("ALL","NEW","VIEWED","PROCESSED"),
+    "review_id": {"type":"string","maxLength":128,"pattern":r"^\S+$"},
     "include_count": {"type":"boolean"},
     "include_seller_reply": {"type":"boolean"},
     "task_id": TEXT,
@@ -204,10 +205,18 @@ TOOLS = {
     ),
     "ozon_reviews": (
         "Отзывы и оценки Ozon по периоду и SKU. include_seller_reply проверяет ответы продавца у первых трёх "
-        "отзывов страницы. null означает, что признак не подтверждён. Требуется доступ к управлению отзывами.",
+        "отзывов страницы. null означает, что признак не подтверждён. Для проверки can_reply используйте "
+        "ozon_review_info с точным review_id. Оценки без текста и медиа комментировать нельзя.",
         "date_from date_to sku article limit cursor review_status include_count include_seller_reply",
         "date_from date_to",
     ),
+    "ozon_review_info": (
+        "Подробности отзыва Ozon с фото и видео, ответ продавца и проверка возможности ответа. "
+        "Только чтение. Не подбирайте отправление по SKU для связи с покупателем.", "review_id", "review_id"),
+    "ozon_review_comments": (
+        "Комментарии к отзыву Ozon от старых к новым. is_owner указывает на продавца, moderation_status "
+        "показывает статус публикации. Для продолжения передайте next_cursor как offset.",
+        "review_id limit offset", "review_id"),
     "ozon_rating": ("Текущие группы рейтингов продавца Ozon и индекс локализации по датам.", "", ""),
     "supply_plan": (
         "План по складам и кластерам с учётом срока доставки и страхового запаса. Отправления одного заказа Ozon объединяются по номеру. min_batch_units — минимальная партия в штуках, по умолчанию 2. Для поставок по одной штуке укажите 1.",

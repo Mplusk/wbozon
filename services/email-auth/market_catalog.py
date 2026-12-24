@@ -40,6 +40,15 @@ PUBLIC_TOOLS = {
         ['market','action','input','request_id']),
     'market_price_promo_check': ('Проверяет состояние товара после заявки. Совпадение текущего состояния не доказывает, что его вызвала эта заявка; недоступные или неполные данные остаются неизвестными.',
         {'proposal_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}}, ['proposal_id']),
+    ozon_review_reply.CONFIRM_TOOL: (
+        'Без confirm_token проверяет отзыв и возвращает предпросмотр без публикации. Покажите товар, отзыв, '
+        'точный текст и флаг обработки пользователю. Только после отдельного явного подтверждения повторите '
+        'вызов с теми же параметрами и одноразовым confirm_token. Никогда не подтверждайте автоматически. '
+        'При изменении текста нужен новый предпросмотр. Публикацию подтверждает только publication_status=published.',
+        {'review_id':{'type':'string','minLength':1,'maxLength':ozon_review_reply.MAX_ID},
+         'text':{'type':'string','minLength':1,'maxLength':ozon_review_reply.MAX_TEXT},
+         'mark_review_as_processed':{'type':'boolean','default':False},
+         'confirm_token':{'type':'string','minLength':1,'maxLength':128}}, ['review_id','text']),
     ozon_review_reply.TOOL: (
         'После явной команды на отправку создаёт заявку с точным review_id и текстом ответа Ozon. '
         'Покажите черновик в чате до вызова. Передайте владельцу approval_url для подтверждения в кабинете. '
@@ -48,7 +57,8 @@ PUBLIC_TOOLS = {
          'text':{'type':'string','minLength':1,'maxLength':ozon_review_reply.MAX_TEXT}}, ['review_id','text']),
 }
 READ_TOOLS = frozenset(('market_api_search','market_api_describe','market_api_read'))
-PROPOSAL_TOOLS = frozenset(('market_api_propose','market_price_promo_propose',ozon_review_reply.TOOL))
+PROPOSAL_TOOLS = frozenset(('market_api_propose','market_price_promo_propose',ozon_review_reply.TOOL,
+                            ozon_review_reply.CONFIRM_TOOL))
 MAX_BYTES = 360 * 1024
 ROUTES = Path(__file__).with_name('market_routes.jsonl')
 DIGITAL_HOST = 'devapi-digital.wildberries.ru'
@@ -106,7 +116,9 @@ def find_route(operation_id):
 
 def available(access):
     if access=='catalog_operations':
-        return PUBLIC_TOOLS.keys()
+        return PUBLIC_TOOLS.keys() - {ozon_review_reply.CONFIRM_TOOL}
+    if access=='catalog_reviews':
+        return (ozon_review_reply.CONFIRM_TOOL,'market_api_status')
     return READ_TOOLS if access=='catalog_read' else ()
 
 
@@ -200,7 +212,7 @@ def _media(spec, inputs):
     return media
 
 
-def validate_inputs(row, inputs):
+def validate_inputs(row, inputs, *, confirmed_review=False):
     spec = row['contract']
     if not isinstance(inputs,dict) or inputs.keys()-{'path','query','body','header','media_type','files'} or set(spec['required'])-inputs.keys():
         raise ValueError('Invalid request fields')
@@ -233,7 +245,9 @@ def validate_inputs(row, inputs):
         _check(inputs['body'],spec['media'][media],spec['definitions'])
     if ozon_review_reply.is_reply_route(row):
         body = inputs['body']
-        if body.keys() - {'review_id','text','mark_review_as_processed'} or body.get('mark_review_as_processed',False) is not False:
+        flag = body.get('mark_review_as_processed',False)
+        if (body.keys() - {'review_id','text','mark_review_as_processed'} or type(flag) is not bool
+                or (flag and not confirmed_review)):
             raise ValueError('Only a direct reply without a review status change is supported')
         ozon_review_reply.validate(body['review_id'],body['text'])
 
@@ -247,11 +261,13 @@ def normalized(row, inputs):
     return [row['market'],row['host'],row['method'],row.get('official_path',row['path']),result]
 
 
-def validate(tool, arguments):
+def validate(tool, arguments, *, confirmed_review=False):
     _,fields,required = PUBLIC_TOOLS[tool]
     _check(arguments,{'type':'object','properties':fields,'required':required,'additionalProperties':False},{})
-    if tool == ozon_review_reply.TOOL:
+    if tool in (ozon_review_reply.TOOL,ozon_review_reply.CONFIRM_TOOL):
         ozon_review_reply.validate(arguments['review_id'],arguments['text'])
+        if type(arguments.get('mark_review_as_processed',False)) is not bool:
+            raise ValueError('Invalid review flag')
     for name in ('proposal_id','request_id'):
         if name in arguments and not re.fullmatch(fields[name]['pattern'],arguments[name]):
             raise ValueError('Invalid reference')
@@ -263,7 +279,7 @@ def validate(tool, arguments):
     if tool in ('market_api_read','market_api_propose'):
         if row['category'] != ('read' if tool=='market_api_read' else 'write'):
             raise ValueError('Operation not allowed in this mode')
-        validate_inputs(row,arguments['input'])
+        validate_inputs(row,arguments['input'],confirmed_review=confirmed_review)
 
 
 def _wb_access_requirements(row):
@@ -370,12 +386,12 @@ def _multipart(body,schema,defs,files):
     return b''.join(parts)+b'--'+boundary.encode()+b'--\r\n', 'multipart/form-data; boundary='+boundary
 
 
-def build_request(row, inputs, credentials):
+def build_request(row, inputs, credentials, *, confirmed_review=False):
     digital = row['market']=='wb' and row['host']==DIGITAL_HOST
     if not (digital or (row['market']=='ozon' and row['host']==market_transport.SELLER) or
             (row['market']=='wb' and row['host'] in WB_SELLER_HOSTS)):
         raise ValueError('Unrecognised seller credential destination')
-    validate_inputs(row,inputs)
+    validate_inputs(row,inputs,confirmed_review=confirmed_review)
     path = row.get('official_path',row['path'])
     for key,value in inputs.get('path',{}).items():
         # Digital returns a volume-relative file path, for example vol19/924/.../content.
@@ -429,15 +445,16 @@ def build_request(row, inputs, credentials):
     return urllib.request.Request(url,data=data,method=row['method'],headers=headers)
 
 
-def transfer(tool, arguments, creds, directory, deadline, *, csv_download=False):
-    validate(tool,arguments)
+def transfer(tool, arguments, creds, directory, deadline, *, csv_download=False, confirmed_review=False):
+    validate(tool,arguments,confirmed_review=confirmed_review)
     row = find_route(arguments['operation_id'])
     inputs = arguments['input']
     if csv_download and (tool != 'market_api_read' or row['operation_id'] != 'wb_get_api_nm_report_downloads_file_downloadid'):
         raise ValueError('Unexpected report download')
     if tool == 'market_api_propose' and ozon_review_reply.is_reply_route(row):
         wire = market_transport.Wire('ozon',creds,directory,deadline)
-        body = dict(inputs['body'],mark_review_as_processed=False)
+        body = dict(inputs['body'])
+        body.setdefault('mark_review_as_processed',False)
 
         def comments(method,url,**params):
             data = wire(method,url,**params)
@@ -448,13 +465,14 @@ def transfer(tool, arguments, creds, directory, deadline, *, csv_download=False)
         def submit():
             # Leave time for a fresh comment read even when the create socket times out.
             create_deadline = min(deadline - 5,time.monotonic() + 4)
-            return _transfer(tool,row,dict(inputs,body=body),creds,directory,create_deadline)
+            return _transfer(tool,row,dict(inputs,body=body),creds,directory,create_deadline,
+                             confirmed_review=confirmed_review)
 
         return ozon_review_reply.publish(comments,submit,body['review_id'],body['text'])
     return _transfer(tool,row,inputs,creds,directory,deadline,csv_download=csv_download)
 
 
-def _transfer(tool, row, inputs, creds, directory, deadline, *, csv_download=False):
+def _transfer(tool, row, inputs, creds, directory, deadline, *, csv_download=False, confirmed_review=False):
     restricted_read = tool == 'market_api_read' and row['operation_id'] in WB_READ_REQUIREMENTS
 
     def access_denied(issue):
@@ -463,7 +481,7 @@ def _transfer(tool, row, inputs, creds, directory, deadline, *, csv_download=Fal
 
     if restricted_read and (issue := wb_read_access_issue(row, creds)):
         return access_denied(issue)
-    request = build_request(row,inputs,creds)
+    request = build_request(row,inputs,creds,confirmed_review=confirmed_review)
     wire = market_transport.Wire(row['market'],creds,directory,deadline)
     if csv_download:
         cache_key = wire._key('GET', request.full_url, None, None)

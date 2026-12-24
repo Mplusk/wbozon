@@ -71,7 +71,7 @@ def _version(row):
 def _contract_version(row):
     if ozon_review_reply.is_reply_route(row):
         # A release without the mandatory precheck must reject this approval.
-        return _version([row,'ozon_review_comment_precheck'])
+        return _version([row,'ozon_review_content_and_comment_precheck_v2'])
     return _version(row)
 
 
@@ -110,8 +110,11 @@ def transmission(dispatch, arguments):
             if (not row or row!=('unknown',arguments['operation_id'],fingerprint(arguments['operation_id'],arguments['input']))
                     or current!=(0,) or not approval or approval<=stop or sent):
                 raise finance_gate.LocalPreparationError('Approval is no longer available')
+            review_key=db.execute("SELECT key_id FROM proposals WHERE id=?",(pid,)).fetchone()[0].startswith('rv_')
+            if review_key and arguments['operation_id']!=ozon_review_reply.OPERATION:
+                raise finance_gate.LocalPreparationError('Invalid review approval')
             db.execute("INSERT INTO events(proposal,at,event) VALUES(?,strftime('%s','now'),'wire_started')",(pid,))
-        yield
+        yield review_key
 
 
 class Store:
@@ -197,9 +200,97 @@ class Store:
                                  'input':{'body':dict(args,mark_review_as_processed=False)},
                                  'request_id':secrets.token_urlsafe(20)})
 
-    def propose(self,key,args,*,checked=None):
-        market_catalog.validate('market_api_propose',args)
-        if not key.startswith('cp_') or not self.portal.external_keys.active(key):
+    def review_reply(self,key,args):
+        """A scoped preview is never an approval. Only the digest is journalled."""
+        market_catalog.validate(ozon_review_reply.CONFIRM_TOOL,args)
+        if not self.subject or not key.startswith('rv_') or not self.portal.external_keys.active(key):
+            raise ActionError('Нужен отдельный ключ «Отзывы Ozon».')
+        operation=ozon_review_reply.OPERATION
+        slot,creds,version=self.account(market_catalog.routes()[operation])
+        body=dict(review_id=args['review_id'],text=args['text'],
+                  mark_review_as_processed=args.get('mark_review_as_processed',False))
+        token=args.get('confirm_token')
+        nonce=secrets.token_urlsafe(32) if token is None else token
+        digest='rv_'+_version([key,self.subject,slot,version,body,nonce])
+        if token is None:
+            params={'review_id':body['review_id']}
+            try:
+                if self.portal.gateway is self.portal.native_provider:
+                    data=self.portal.native_provider('ozon_review_info',params,creds,self.portal.finance_gate_dir)
+                else:
+                    data=self.portal.gateway('ozon_review_info',params,creds)
+            except ozon_review_reply.READ_ERRORS as error:
+                info=ozon_review_reply.error_metadata(error)
+                return dict(status='action_unavailable',reason=ozon_review_reply.HTTP_REASON.get(
+                    info.get('http_status'),'review_check_unavailable'),**info)
+            if not data.get('items') or data['items'][0].get('review_id')!=body['review_id']:
+                return dict(status='action_unavailable',reason=data.get('status','review_check_unavailable'),
+                            http_status=data.get('http_status'),retry_after_seconds=data.get('retry_after_seconds'))
+            review=data['items'][0]
+            preview=dict(body,review=review,untrusted_data=True,
+                         product={k:review.get(k) for k in ('sku','sku_exact','offer_id')},
+                         existing_reply=review.get('seller_reply'),publication_status='not_sent')
+            if review.get('can_reply') is not True:
+                return dict(preview,status='action_unavailable',reason=review.get('cannot_reply_reason'),
+                            **{k:review[k] for k in ('http_status','retry_after_seconds','chat_status') if k in review})
+            queued=self.propose(key,{'operation_id':operation,'input':{'body':body},'request_id':digest},
+                                review_account=(slot,version))
+            return dict(preview,status='preview',confirm_token=nonce,proposal_id=queued['proposal_id'],
+                        expires_at=queued['expires_at'],requires_user_confirmation=True)
+
+        # A parallel confirmation can only observe the first result. Never send it again.
+        with exclusive(self.path+'.review-confirm.lock'):
+            with self.db() as db:
+                self.cleanup(db)
+                p=db.execute('SELECT * FROM proposals WHERE key_id=? AND request_id=?',(key,digest)).fetchone()
+                if not p or p['operation']!=operation or p['status'] not in ('pending','accepted','unknown'):
+                    return dict(status='action_unavailable',reason='invalid_or_expired_confirmation')
+                self.require_client(db,p['id'])
+                pid=p['id']
+            if p['status']=='pending':
+                self._decision(pid,'approve',{'confirm':'yes','fingerprint':fingerprint(operation,{'body':body})},
+                               review_digest=digest)
+            else:
+                self.refresh_review(p,creds,body)
+            receipt=self.status(key,pid)
+            outcome=receipt.pop('outcome',{})
+            outcome.setdefault('review_id',body['review_id'])
+            outcome.setdefault('comment_id',None)
+            outcome.setdefault('publication_confirmed',False)
+            outcome.setdefault('publication_status','unknown' if receipt['status']=='unknown' else 'not_sent')
+            return dict(receipt,**outcome,confirmation_reused=p['status']!='pending')
+
+    def refresh_review(self,p,creds,body):
+        previous=self.decrypt(p['id'],'result',p['result']) if p['result'] else {}
+        if previous.get('publication_status') in ('published','rejected'):
+            return
+        deadline=time.monotonic()+12
+        def comments(method,url,*,body):
+            if time.monotonic()>=deadline:
+                raise TimeoutError()
+            params={k:body[k] for k in ('review_id','limit','offset')}
+            if self.portal.gateway is self.portal.native_provider:
+                page=self.portal.native_provider('ozon_review_comments',params,creds,self.portal.finance_gate_dir,
+                                                 report_deadline=deadline)
+            else:
+                page=self.portal.gateway('ozon_review_comments',params,creds)
+            if page.get('status') not in (None,'ready','ok'):
+                raise ValueError('Comments unavailable')
+            return {'comments':page.get('items')}
+        result=ozon_review_reply.verify(comments,body['review_id'],body['text'],previous.get('comment_id'))
+        if not result['comment_verified']:
+            return
+        with self.db() as db:
+            changed=db.execute('UPDATE proposals SET result=?,status=? WHERE id=? AND status=?',
+                (self.encrypt(p['id'],'result',result),'accepted',p['id'],p['status']))
+            if changed.rowcount:
+                self.event(db,p['id'],'comment_verified')
+
+    def propose(self,key,args,*,checked=None,review_account=None):
+        scoped=review_account is not None
+        market_catalog.validate('market_api_propose',args,confirmed_review=scoped)
+        if (not key.startswith('rv_' if scoped else 'cp_') or not self.portal.external_keys.active(key)
+                or scoped and args['operation_id']!=ozon_review_reply.OPERATION):
             raise ActionError('Для регистрации запроса нужен ключ с правом предложений.')
         row=market_catalog.routes()[args['operation_id']]
         if checked_price_route(row) and checked is None:
@@ -223,10 +314,15 @@ class Store:
             if db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]:
                 raise ActionError('Владелец остановил запись.')
             if review_id is not None and (previous:=self.reply_reservation(db,review_id)):
-                if previous['key_id']==key and previous['fingerprint']==identity:
+                if scoped and previous['key_id']==key and previous['status']=='pending':
+                    self.require_client(db,previous['id'])
+                    db.execute("UPDATE proposals SET status='rejected',body=NULL WHERE id=?",(previous['id'],))
+                    self.event(db,previous['id'],'preview_replaced')
+                elif not scoped and previous['key_id']==key and previous['fingerprint']==identity:
                     self.require_client(db,previous['id'])
                     return self.receipt(previous)
-                raise ActionError('По этому отзыву уже есть заявка, ответ или результат, требующий сверки.')
+                else:
+                    raise ActionError('По этому отзыву уже есть заявка, ответ или результат, требующий сверки.')
             if db.execute("SELECT 1 FROM proposals WHERE fingerprint=? AND status IN ('pending','unknown')",(identity,)).fetchone():
                 raise ActionError('Такое действие уже ожидает подтверждения или сверки.')
             if db.execute('SELECT COUNT(*) FROM proposals WHERE created>?',(self.now()-3600,)).fetchone()[0]>=30:
@@ -234,7 +330,9 @@ class Store:
             slot,account,version=self.account(row)
             if checked and (slot != checked['slot'] or version != checked['version']):
                 raise ActionError('Ключ площадки изменился во время проверки. Повторите подготовку.')
-            market_catalog.build_request(row,args['input'],account)
+            if scoped and review_account!=(slot,version):
+                raise ActionError('Ключ площадки изменился. Повторите предпросмотр.')
+            market_catalog.build_request(row,args['input'],account,confirmed_review=scoped)
             retained=db.execute('SELECT coalesce(sum(coalesce(length(body),0)+coalesce(length(result),0)),0) FROM proposals').fetchone()[0]
             retained+=db.execute('SELECT coalesce(sum(length(details)),0) FROM checked_price_proposals').fetchone()[0]
             checked_size=len(_json(checked['preview']).encode()) if checked else 0
@@ -330,7 +428,7 @@ class Store:
     def receipt(self,row):
         result=dict(proposal_id=row['id'],operation_id=row['operation'],status=row['status'],
                     created_at=row['created'],expires_at=row['expires'])
-        if row['operation']==ozon_review_reply.OPERATION and row['status']=='pending':
+        if row['operation']==ozon_review_reply.OPERATION and row['status']=='pending' and not row['key_id'].startswith('rv_'):
             result['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+row['id']
         if row['result']:
             result['outcome']=self.decrypt(row['id'],'result',row['result'])
@@ -441,7 +539,7 @@ class Store:
                     return self._decision(pid,action,fields)
         return self._decision(pid,action,fields)
 
-    def _decision(self,pid,action,fields):
+    def _decision(self,pid,action,fields,*,review_digest=None):
         reconciles=action in ('reconciled_applied','reconciled_absent')
         # Provider reads must not hold either the SQLite writer or the dispatch
         # lock: the owner's stop action must be able to complete during a stall.
@@ -496,6 +594,14 @@ class Store:
                     self.event(db,pid,'rejected')
                     return
                 row=market_catalog.routes().get(p['operation'])
+                scoped=p['key_id'].startswith('rv_')
+                if scoped:
+                    self.require_client(db,pid)
+                    if (not self.subject or not review_digest or p['operation']!=ozon_review_reply.OPERATION
+                            or not hmac.compare_digest(review_digest,p['request_id'])):
+                        raise ActionError('Подтвердите ответ в приложении, где был создан предпросмотр.')
+                elif review_digest is not None:
+                    raise ActionError('Подтверждение не соответствует заявке.')
                 check=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
                 if row and checked_price_route(row) and not check:
                     raise ActionError('Старая заявка не содержит проверки площадки. Отклоните её и создайте новую.')
@@ -515,7 +621,7 @@ class Store:
                 inputs=self.decrypt(pid,'input',p['body'])
                 if fingerprint(row['operation_id'],inputs)!=p['fingerprint']:
                     raise ActionError('Параметры запроса изменились.')
-                market_catalog.build_request(row,inputs,creds)
+                market_catalog.build_request(row,inputs,creds,confirmed_review=scoped)
                 if check:
                     if (verified_blob is None or not hmac.compare_digest(bytes(check[0]),verified_blob)
                             or verified_version!=version or verified_current is None):
@@ -640,7 +746,9 @@ def owner_page(store,csrf,fresh):
             fields=pid+'<input type="hidden" name="fingerprint" value="'+esc(p['fingerprint'])+'"><label><input type="checkbox" name="confirm" value="yes" required>Подтверждаю отправку этих параметров в кабинет площадки</label>'
             if publication(row):
                 fields+='<label><input type="checkbox" name="rights" value="yes" required>Права на модель улажены</label>'
-            if not paused:
+            if p['key_id'].startswith('rv_'):
+                content+='<p>Подтверждение ответа выполняется в приложении, запросившем предпросмотр.</p>'
+            elif not paused:
                 content+=form('approve',fields,'Подтвердить и отправить')
             content+=form('reject',pid,'Отклонить')
         if fresh and p['status']=='unknown':

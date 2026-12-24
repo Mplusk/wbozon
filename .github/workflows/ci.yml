@@ -230,7 +230,7 @@ jobs:
     needs: [email-auth, marketplace-egress, security]
     runs-on: ubuntu-24.04
     # Exercise each admitted transition and same-release recovery under systemd.
-    timeout-minutes: 110
+    timeout-minutes: 145
     outputs:
       artifact_id: ${{ steps.native_artifact.outputs.artifact-id }}
       artifact_attempt: ${{ github.run_attempt }}
@@ -534,6 +534,9 @@ jobs:
           security_active="$RUNNER_TEMP/security-active/service"
           mkdir -p "$security_active"
           git -c core.autocrlf=false archive c69c7cafb388ef8c3ab86217b51a0dd0d67fa379:services/email-auth | tar -x -C "$security_active"
+          waf_active="$RUNNER_TEMP/waf-active/service"
+          mkdir -p "$waf_active"
+          git -c core.autocrlf=false archive e0fdb604ae7ada8ed83732feda3d0ba9d33a0f6f:services/email-auth | tar -x -C "$waf_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -585,6 +588,7 @@ jobs:
             --successor d7167fd61fe538b71d2e61efebf01776396a781b "$inbox_active" \
             --successor b97dc1226e49a1c32f09178c8c42da7225c05ba3 "$search_active" \
             --successor c69c7cafb388ef8c3ab86217b51a0dd0d67fa379 "$security_active" \
+            --successor e0fdb604ae7ada8ed83732feda3d0ba9d33a0f6f "$waf_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -730,7 +734,9 @@ jobs:
           check_pair "$inbox_active" "$search_active"
           security_active="$RUNNER_TEMP/security-active/service"
           check_pair "$search_active" "$security_active"
-          check_pair "$security_active" "$packaged"
+          waf_active="$RUNNER_TEMP/waf-active/service"
+          check_pair "$security_active" "$waf_active"
+          check_pair "$waf_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

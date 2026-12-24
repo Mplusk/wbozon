@@ -101,6 +101,8 @@ MARKET_REPORT_SUCCESSORS = (
     '724c79392b5b5f5ff3b0bb694361f0b7db33ee9aebb411c16a823992c8236096',
     # Owner WAF dashboard and bounded retry protection for marketplace reads.
     '87cb16624f139bc8cdb983cfbd10bb5b8254445e936e6f0f7350191377b8d36f',
+    # Scoped Ozon review previews and single-use reply confirmations.
+    'b6a5e03b429df62ace10b6fb8be8e518d7c39e59fc7939d207a81988a4dace8a',
 )
 
 

@@ -38,6 +38,7 @@ VERIFIER_RE = re.compile(r'[A-Za-z0-9._~-]{43,128}\Z')
 CLIENT_RE = re.compile(r'client_[A-Za-z0-9_-]{32}\Z')
 SCOPE = 'mcp:read'
 PROPOSE = 'mcp:propose'
+REPLY = 'mcp:review-reply'
 PENDING_TTL = 15 * 60
 MAX_PENDING_COOKIES = 8
 _LOG = logging.getLogger('sidzen.oauth')
@@ -176,7 +177,7 @@ class OAuthStore:
         if not isinstance(scope,str) or len(scope)>128: raise OAuthError('invalid_scope')
         requested=scope.split()
         if not requested: requested=[SCOPE]
-        if SCOPE not in requested or len(set(requested))!=len(requested) or any(x not in (SCOPE,PROPOSE,'offline_access') for x in requested):
+        if SCOPE not in requested or len(set(requested))!=len(requested) or any(x not in (SCOPE,PROPOSE,REPLY,'offline_access') for x in requested):
             raise OAuthError('invalid_scope')
         scope=' '.join(sorted(requested))
         with self.connect() as c:
@@ -218,6 +219,8 @@ class OAuthStore:
             scope=row[4]
             if external_keys.access_for_key(key_id)!='catalog_operations':
                 scope=' '.join(k for k in scope.split() if k!=PROPOSE)
+            if external_keys.access_for_key(key_id)!='catalog_reviews':
+                scope=' '.join(k for k in scope.split() if k!=REPLY)
             c.execute('INSERT INTO oauth_codes VALUES(?,?,?,?,?,?,?,?)',(_hash(code),row[0],row[1],row[3],scope,row[5],key_id,now+60))
         return code,row[1],row[2]
 
@@ -285,11 +288,14 @@ class OAuthStore:
         with self.connect() as c:
             row=c.execute('''SELECT t.key_id,t.scope,t.client FROM oauth_tokens t JOIN mcp_keys_for_access k ON k.public_id=t.key_id
                              WHERE t.access_hash=? AND t.access_expires>? AND t.resource=? AND k.revoked_at IS NULL''',(_hash(token),self.clock(),resource)).fetchone()
-        if not row or row[1] not in (SCOPE,SCOPE+' offline_access',PROPOSE+' '+SCOPE,PROPOSE+' '+SCOPE+' offline_access'):
+        if not row or row[1] not in (SCOPE,SCOPE+' offline_access',PROPOSE+' '+SCOPE,PROPOSE+' '+SCOPE+' offline_access',
+                                     SCOPE+' '+REPLY,SCOPE+' '+REPLY+' offline_access'):
             return None
         access=external_keys.access_for_key(row[0])
         if access=='catalog_operations' and PROPOSE not in row[1].split():
             access='catalog_read'
+        if access=='catalog_reviews' and REPLY not in row[1].split():
+            access='reviews_read'
         # A refresh rotates the token but preserves the authenticated client.
         return (row[0],access,row[2]) if include_client else (row[0],access)
 
@@ -323,14 +329,14 @@ def handle(environ,start,store,keys,origin):
         except ValueError: raise OAuthError('invalid_request') from None
     try:
         if path in ('/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp') and method=='GET':
-            return reply('200 OK',{'resource':resource,'authorization_servers':[origin],'scopes_supported':[SCOPE,PROPOSE],
+            return reply('200 OK',{'resource':resource,'authorization_servers':[origin],'scopes_supported':[SCOPE,PROPOSE,REPLY],
                 'bearer_methods_supported':['header']})
         if path=='/.well-known/oauth-authorization-server' and method=='GET':
             return reply('200 OK',{'issuer':origin,'authorization_endpoint':origin+'/oauth/authorize',
                 'token_endpoint':origin+'/oauth/token','registration_endpoint':origin+'/oauth/register',
                 'response_types_supported':['code'],'grant_types_supported':['authorization_code','refresh_token'],
                 'token_endpoint_auth_methods_supported':['none'],
-                'code_challenge_methods_supported':['S256'],'scopes_supported':[SCOPE,PROPOSE,'offline_access'],
+                'code_challenge_methods_supported':['S256'],'scopes_supported':[SCOPE,PROPOSE,REPLY,'offline_access'],
                 'client_id_metadata_document_supported':True,'authorization_response_iss_parameter_supported':True})
         if path=='/oauth/register' and method=='POST':
             try: data=json.loads(read_body('application/json'))
@@ -342,7 +348,8 @@ def handle(environ,start,store,keys,origin):
             ticket,nonce,platform,name=store.begin(params(raw),resource)
             page=('<main id="content"><h1>Подключить '+html.escape(platform)+'</h1><p>Приложение '
                 +html.escape(name)+' запрашивает чтение площадок, выбранных для вашего ключа MCP. Для ключа Авито это объявления, заказы, статистика и переписка. '
-                'Полный каталог может содержать документы и данные покупателей. Право mcp:propose позволяет направить запрос на изменение. Каждую отправку отдельно подтверждает владелец в кабинете.</p><form method="post" action="/oauth/authorize">'
+                'Полный каталог может содержать документы и данные покупателей. Право mcp:propose позволяет направить запрос на изменение. Каждую отправку отдельно подтверждает владелец в кабинете. '
+                'С ключом «Отзывы Ozon» право mcp:review-reply позволяет приложению публиковать ответы и по вашему выбору отмечать отзыв обработанным. Подтверждение выполняется в приложении.</p><form method="post" action="/oauth/authorize">'
                 '<input type="hidden" name="csrf" value="'+nonce+'"><input type="hidden" name="ticket" value="'+ticket+'"><label for="mcp-key">Ключ MCP из кабинета</label>'
                 '<input id="mcp-key" type="password" name="key" required autocomplete="off" maxlength="47">'
                 '<button>Разрешить доступ</button></form><p><a href="/settings">Открыть настройки ключей</a></p></main>')

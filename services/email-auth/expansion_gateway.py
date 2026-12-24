@@ -192,7 +192,7 @@ def _wb_identity(wire, article=None, nm=None):
 def _enrich(name, args, data, request):
     if not data.get("items"):
         return
-    if name not in ("ozon_ads", "ozon_sku_daily", "ozon_reviews", "wb_ads", "wb_acceptance_report"):
+    if name not in ("ozon_ads", "ozon_sku_daily", "ozon_reviews", "ozon_review_info", "wb_ads", "wb_acceptance_report"):
         return
     try:
         if name.startswith("wb_"):
@@ -960,7 +960,7 @@ def execute(name, args, creds, directory, deadline):
                         "Ozon Performance"
                         if p == "performance"
                         else "Управление отзывами или Premium Pro"
-                        if name == "ozon_reviews"
+                        if name.startswith("ozon_review")
                         else "Ozon Seller API"
                     )
                 )
@@ -970,7 +970,7 @@ def execute(name, args, creds, directory, deadline):
                     status="provider_access_denied",
                     http_status=exc.code,
                     required_category=getattr(exc, "required_category", category),
-                    **({"required_subscription":"Управление отзывами или Premium Pro"} if name=="ozon_reviews" else {}),
+                    **({"required_subscription":"Управление отзывами или Premium Pro"} if name.startswith("ozon_review") else {}),
                     message="Проверьте доступ текущего ключа к категории "
                     + str(getattr(exc, "required_category", category) or "WB API"),
                 )
