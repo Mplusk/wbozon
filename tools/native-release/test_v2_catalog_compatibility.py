@@ -16,6 +16,19 @@ class CatalogTransitionTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'disappeared'):
             rollback.check_v2_tool_transition(self.base | rollback.OZON_MARKING_TOOLS, self.base)
 
+    def test_review_reads_are_atomic_and_never_grant_write(self):
+        updated = self.base | {'ozon_review_info', 'ozon_review_comments'}
+        rollback.check_v2_tool_transition(self.base, updated)
+        rollback.check_v2_tool_transition(updated, updated)
+        for missing in ('ozon_review_info', 'ozon_review_comments'):
+            with self.assertRaisesRegex(AssertionError, 'two review reads'):
+                rollback.check_v2_tool_transition(self.base, updated - {missing})
+        for before in (self.base, updated):
+            with self.assertRaises(AssertionError):
+                rollback.check_v2_tool_transition(before, updated | {'ozon_review_reply'})
+        with self.assertRaisesRegex(AssertionError, 'disappeared'):
+            rollback.check_v2_tool_transition(updated, self.base)
+
     def test_unreviewed_addition_and_partial_calculator_are_rejected(self):
         with self.assertRaisesRegex(AssertionError, 'unexpected'):
             rollback.check_v2_tool_transition(self.base, self.base | {'unreviewed_tool'})
