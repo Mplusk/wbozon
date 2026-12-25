@@ -33,6 +33,7 @@
 !price_promo_ozon.py
 !price_promo_wb.py
 !ozon_review_reply.py
+!ozon_review_inbox.py
 !ozon_development.py
 !ozon_supply_prepare.py
 !ozon_card_actions.py
