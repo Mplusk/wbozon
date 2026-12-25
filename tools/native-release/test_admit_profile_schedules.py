@@ -40,9 +40,7 @@ SUPPLY_ADDITION = (b'    # Read-only Ozon FBO supply preview and draft slot look
     + ("    '" + SUPPLY_INVENTORY + "',\n").encode('ascii'))
 PROMOTION_ADDITION = (b'    # Read-only Ozon promotion preview.\n'
     + ("    '" + PROMOTION_INVENTORY + "',\n").encode('ascii'))
-REALIZATION_ADDITION = (b'    # Read-only realization reports, Ozon chats and customer questions.\n'
-    + ("    '" + REALIZATION_INVENTORY + "',\n").encode('ascii'))
-CARGO_ADDITION = (b'    # Read-only Ozon FBO cargo structure.\n'
+CARGO_ADDITION = (b'    # Read-only Ozon customer views and FBO cargo structure.\n'
     + ("    '" + CARGO_INVENTORY + "',\n").encode('ascii'))
 
 
@@ -53,7 +51,7 @@ def analytics_controller():
                 .replace(SEARCH_ADDITION, b'', 1).replace(SECURITY_ADDITION, b'', 1)
                 .replace(WAF_ADDITION, b'', 1).replace(REVIEWS_ADDITION, b'', 1)
                 .replace(DEVELOPMENT_ADDITION, b'', 1).replace(SUPPLY_ADDITION, b'', 1)
-                .replace(PROMOTION_ADDITION, b'', 1).replace(REALIZATION_ADDITION, b'', 1)
+                .replace(PROMOTION_ADDITION, b'', 1)
                 .replace(CARGO_ADDITION, b'', 1))
     if (current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
@@ -65,7 +63,6 @@ def analytics_controller():
             or current.count(DEVELOPMENT_ADDITION) != 1
             or current.count(SUPPLY_ADDITION) != 1
             or current.count(PROMOTION_ADDITION) != 1
-            or current.count(REALIZATION_ADDITION) != 1
             or current.count(CARGO_ADDITION) != 1
             or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA):
         raise AssertionError('Unexpected Ozon controller')
@@ -171,16 +168,13 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(SUPPLY_INVENTORY, PROMOTION_INVENTORY), (PROMOTION_INVENTORY, SUPPLY_INVENTORY)]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
-        for src, dst in [(PROMOTION_INVENTORY, REALIZATION_INVENTORY), (REALIZATION_INVENTORY, PROMOTION_INVENTORY)]:
+        for src, dst in [(PROMOTION_INVENTORY, CARGO_INVENTORY), (CARGO_INVENTORY, PROMOTION_INVENTORY)]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
-        for src, dst in [(REALIZATION_INVENTORY, CARGO_INVENTORY), (CARGO_INVENTORY, REALIZATION_INVENTORY)]:
-            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
-                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
-        with patch.object(cd, 'market_inventory', side_effect=[PROMOTION_INVENTORY, CARGO_INVENTORY]):
+        with patch.object(cd, 'market_inventory', side_effect=[PROMOTION_INVENTORY, REALIZATION_INVENTORY]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
-        with patch.object(cd, 'market_inventory', side_effect=[SUPPLY_INVENTORY, REALIZATION_INVENTORY]):
+        with patch.object(cd, 'market_inventory', side_effect=[SUPPLY_INVENTORY, CARGO_INVENTORY]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
         with patch.object(cd, 'market_inventory', side_effect=[DEVELOPMENT_INVENTORY, PROMOTION_INVENTORY]):

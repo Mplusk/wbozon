@@ -520,13 +520,10 @@ def check_v2_tool_transition(before_names, after_names):
             or removed not in (frozenset(), SELLER_GROUPS)):
         raise AssertionError('previous marketplace tools disappeared')
     additions = after_names - before_names
-    if additions & OZON_CARGO_READ:
-        if additions != OZON_CARGO_READ or removed:
-            raise AssertionError('unexpected Ozon cargo read transition')
-        return
-    if additions & OZON_REALIZATION_REPORTS:
-        if additions != OZON_REALIZATION_REPORTS or removed:
-            raise AssertionError('unexpected Ozon customer and finance reads transition')
+    if additions & (OZON_CARGO_READ | OZON_REALIZATION_REPORTS):
+        if additions not in (OZON_CARGO_READ, OZON_REALIZATION_REPORTS,
+                             OZON_CARGO_READ | OZON_REALIZATION_REPORTS) or removed:
+            raise AssertionError('unexpected Ozon customer and cargo reads transition')
         return
     if additions & OZON_PROMOTION_PREVIEW:
         if additions != OZON_PROMOTION_PREVIEW or removed:

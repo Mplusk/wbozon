@@ -58,6 +58,18 @@ class CatalogTransitionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             rollback.check_v2_tool_transition(before, after | {'unreviewed_tool'})
 
+    def test_customer_and_cargo_can_be_released_together_without_partial_sets(self):
+        before = self.base | rollback.OZON_PROMOTION_PREVIEW
+        added = rollback.OZON_REALIZATION_REPORTS | rollback.OZON_CARGO_READ
+        after = before | added
+        rollback.check_v2_tool_transition(before, after)
+        rollback.check_v2_tool_transition(after, after)
+        for missing in rollback.OZON_REALIZATION_REPORTS:
+            with self.assertRaises(AssertionError):
+                rollback.check_v2_tool_transition(before, after - {missing})
+        with self.assertRaises(AssertionError):
+            rollback.check_v2_tool_transition(before, after | {'unreviewed_tool'})
+
     def test_existing_group_transition_rules_remain_enforced(self):
         before = self.base | rollback.SELLER_GROUPS
         after = self.base | rollback.V3_SELLER_VIEWS | rollback.OZON_MARKING_TOOLS

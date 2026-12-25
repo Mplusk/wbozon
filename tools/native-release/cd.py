@@ -109,9 +109,7 @@ MARKET_REPORT_SUCCESSORS = (
     'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55cd3ac',
     # Read-only Ozon promotion preview.
     '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a33b5a13a',
-    # Read-only realization reports, Ozon chats and customer questions.
-    '9816b1ae6aa8c89194c470e20a5dbb5bc3748fa32df1a89bfd7c22f41cbd4e58',
-    # Read-only Ozon FBO cargo structure.
+    # Read-only Ozon customer views and FBO cargo structure.
     'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7',
 )
 
