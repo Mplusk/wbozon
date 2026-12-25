@@ -65,15 +65,20 @@ def inbox(args, creds, directory, deadline):
         if args.get("question_cursor"):
             body["last_id"] = safe._opaque(args["question_cursor"], creds.get("api_key"))
         data, stamp = dev.fetch("ozon_post_v1_question_list", body, creds, directory, deadline)
-        if not isinstance(data, dict) or type(data.get("has_next")) is not bool:
-            raise ValueError("Invalid question pagination")
+        if not isinstance(data, dict):
+            raise ValueError("Invalid question list")
         rows = ozon_details._items(data.get("questions"), body["limit"])
         result["data_as_of"] = stamp
-        if data["has_next"]:
-            cursor = safe._opaque(data.get("last_id"), creds.get("api_key"))
-            if cursor == body.get("last_id"):
-                raise ValueError("Repeated question cursor")
-            result["next_cursor"] = cursor
+        if type(data.get("has_next")) is not bool:
+            result["source_issues"].append({"source":LIST_SOURCE,"status":"question_pagination_unknown"})
+        elif data["has_next"]:
+            try:
+                cursor = safe._opaque(data.get("last_id"), creds.get("api_key"))
+                if cursor == body.get("last_id"):
+                    raise ValueError("Repeated question cursor")
+                result["next_cursor"] = cursor
+            except ValueError:
+                result["source_issues"].append({"source":LIST_SOURCE,"status":"question_cursor_invalid_or_repeated"})
         seen = set()
         for row in rows:
             try:
@@ -92,7 +97,10 @@ def inbox(args, creds, directory, deadline):
                 if not first <= actual <= last:
                     result["source_issues"].append({"source":LIST_SOURCE,"status":"question_outside_requested_period"})
                     continue
-            (result["items"] if q["answers_count"] == 0 else result["unknown_seller_answer_items"]).append(q)
+            else:
+                q["answer_evidence"] = "question_period_unverified"
+            (result["items"] if q["answers_count"] == 0 and q["published_at"] else
+             result["unknown_seller_answer_items"]).append(q)
         if result["unknown_seller_answer_items"]:
             result["source_issues"].append({"source":LIST_SOURCE,"status":"seller_answer_identity_unknown",
                                             "count":len(result["unknown_seller_answer_items"])})

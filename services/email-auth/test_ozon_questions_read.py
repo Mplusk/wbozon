@@ -79,7 +79,19 @@ class OzonQuestionReadTests(unittest.TestCase):
         self.assertEqual(value["provisional_dates"],["2026-12-25","2026-12-26"])
         self.assertIn("duplicate_question_id",[x["status"] for x in value["source_issues"]])
         value=self.run_tool("ozon_questions_unanswered",date_from="2026-12-20",date_to="2026-12-22",question_cursor="q-1")
-        self.assertEqual(value["status"],"provider_response_invalid")
+        self.assertEqual(value["status"],"partial")
+        self.assertEqual(len(value["items"]),1)
+        self.assertIn("question_cursor_invalid_or_repeated",[i["status"] for i in value["source_issues"]])
+        self.assertFalse(value["complete"])
+
+    def test_missing_pagination_and_unknown_period_preserve_data_as_unverified(self):
+        row=question()
+        row["published_at"]=None
+        self.data["ozon_post_v1_question_list"]={"questions":[row]}
+        value=self.inbox()
+        self.assertEqual(value["items"],[])
+        self.assertEqual(value["unknown_seller_answer_items"][0]["answer_evidence"],"question_period_unverified")
+        self.assertIn("question_pagination_unknown",[i["status"] for i in value["source_issues"]])
         self.assertFalse(value["complete"])
 
     def test_403_and_429_are_not_empty_success(self):
