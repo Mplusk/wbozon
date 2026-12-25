@@ -767,6 +767,10 @@ def _summary(name, data):
 
 
 def execute(name, args, creds, directory, deadline):
+    if name == "ozon_realization_reports":
+        market_specs.validate(name, args)
+        import ozon_numbered_report_list
+        return ozon_numbered_report_list.read(args, creds, directory, deadline)
     if name == "ozon_review_inbox":
         market_specs.validate(name, args)
         import ozon_review_inbox

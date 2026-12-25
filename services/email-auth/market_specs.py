@@ -61,6 +61,7 @@ FIELDS = {
     "report_scope": choices("unanswered", "answered", "archive"),
     "review_status": choices("ALL","NEW","VIEWED","PROCESSED"),
     "review_id": {"type":"string","maxLength":128,"pattern":r"^\S+$"},
+    "report_kind": choices("both", "standard", "posting"),
     "inbox_cursor": {"type":"string","pattern":r"^orq_[0-9a-f]{32}$","maxLength":36},
     "action_id": ID,
     "promotion_action": choices("add", "remove"),
@@ -217,6 +218,11 @@ TOOLS = {
         "Одна страница товаров, запланированных к автодобавлению в указанную акцию Ozon и дату. "
         "Дата должна включать часовой пояс. offset передаётся для следующей страницы.",
         "action_id auto_add_date sku limit offset", "action_id auto_add_date"),
+    "ozon_realization_reports": (
+        "Номера отчётов реализации Ozon за период и отдельная страница статусов ранее "
+        "заказанных выгрузок. Номер документа и код выгрузки не отождествляются. "
+        "Не создаёт отчёты и не показывает ссылки на файлы.",
+        "date_from date_to report_kind page limit", "date_from date_to"),
     "ozon_promotion_preview": (
         "Проверенный предпросмотр добавления или исключения товара из акции Ozon. "
         "Показывает текущую цену, допустимый порог, все SKU и непроверенные последствия. "
