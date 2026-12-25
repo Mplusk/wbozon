@@ -549,6 +549,9 @@ jobs:
           ozon_promo_active="$RUNNER_TEMP/ozon-promotion-active/service"
           mkdir -p "$ozon_promo_active"
           git -c core.autocrlf=false archive 8ecca3a3a728c6f073ceae8bfda3c85e77cbbf9a:services/email-auth | tar -x -C "$ozon_promo_active"
+          ozon_customer_active="$RUNNER_TEMP/ozon-customer-active/service"
+          mkdir -p "$ozon_customer_active"
+          git -c core.autocrlf=false archive 23f0a321c543310acc52769bb6367beece904231:services/email-auth | tar -x -C "$ozon_customer_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -605,6 +608,7 @@ jobs:
             --successor dca361eb89a3507cff6c8965b2a6d8288c8fc86f "$ozon_p0_active" \
             --successor 8f4551b5f18da114ebf33b61418596e686085518 "$ozon_p1_active" \
             --successor 8ecca3a3a728c6f073ceae8bfda3c85e77cbbf9a "$ozon_promo_active" \
+            --successor 23f0a321c543310acc52769bb6367beece904231 "$ozon_customer_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -760,7 +764,9 @@ jobs:
           check_pair "$ozon_p0_active" "$ozon_p1_active"
           ozon_promo_active="$RUNNER_TEMP/ozon-promotion-active/service"
           check_pair "$ozon_p1_active" "$ozon_promo_active"
-          check_pair "$ozon_promo_active" "$packaged"
+          ozon_customer_active="$RUNNER_TEMP/ozon-customer-active/service"
+          check_pair "$ozon_promo_active" "$ozon_customer_active"
+          check_pair "$ozon_customer_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash
