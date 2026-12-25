@@ -100,10 +100,15 @@ def admission(service, work, phase, state):
                     assert ('ozon_reply_to_review' in expected) == (access == 'catalog_operations')
                 if 'ozon_review_reply' in market_catalog.PUBLIC_TOOLS:
                     expected.update(('ozon_review_info','ozon_review_comments'))
+                    if 'ozon_review_inbox' in market_specs.TOOLS:
+                        expected.add('ozon_review_inbox')
                     assert ('ozon_review_reply' in expected) == (access == 'catalog_reviews')
                     if access == 'catalog_reviews':
-                        assert expected == {'ozon_reviews','ozon_review_info','ozon_review_comments',
-                                            'ozon_review_reply','market_api_status'}
+                        review_expected = {'ozon_reviews','ozon_review_info','ozon_review_comments',
+                                           'ozon_review_reply','market_api_status'}
+                        if 'ozon_review_inbox' in market_specs.TOOLS:
+                            review_expected.add('ozon_review_inbox')
+                        assert expected == review_expected
                 if 'ozon_card_media_update' in market_catalog.PUBLIC_TOOLS and access in ('catalog_read','catalog_operations'):
                     expected.update(('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot',
                         'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',

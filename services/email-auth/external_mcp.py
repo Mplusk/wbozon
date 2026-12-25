@@ -164,7 +164,7 @@ TOOL_NAMES = frozenset(tool['name'] for tool in TOOLS)
 def _builtin_tool_allowed(access, name):
     return (access in ('marketplaces','all') and name in TOOL_NAMES or
             access in ('catalog_read','catalog_operations','catalog_reviews','reviews_read') and
-            name in ('ozon_reviews','ozon_review_info','ozon_review_comments') or
+            name in ('ozon_reviews','ozon_review_info','ozon_review_comments','ozon_review_inbox') or
             access in ('catalog_read','catalog_operations') and name in
             ('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot','ozon_price_history',
              'ozon_search_queries','ozon_search_market','ozon_funnel_daily','ozon_margin_guard','ozon_promotion_auto_add','ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search') or

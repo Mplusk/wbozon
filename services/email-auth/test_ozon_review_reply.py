@@ -154,7 +154,7 @@ class OzonReviewReplyTests(unittest.TestCase):
         write=self.oauth_token(raw,"mcp:read mcp:review-reply")
         listing={"jsonrpc":"2.0","id":1,"method":"tools/list"}
         tools={t["name"]:t for t in json.loads(self.mcp(listing,write)["body"])["result"]["tools"]}
-        self.assertEqual(set(tools),{"ozon_reviews","ozon_review_info","ozon_review_comments",
+        self.assertEqual(set(tools),{"ozon_reviews","ozon_review_info","ozon_review_comments","ozon_review_inbox",
                                      "market_api_status",replies.CONFIRM_TOOL})
         tool=tools[replies.CONFIRM_TOOL]
         self.assertFalse(tool["annotations"]["readOnlyHint"])

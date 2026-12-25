@@ -767,6 +767,10 @@ def _summary(name, data):
 
 
 def execute(name, args, creds, directory, deadline):
+    if name == "ozon_review_inbox":
+        market_specs.validate(name, args)
+        import ozon_review_inbox
+        return ozon_review_inbox.read(args, creds, directory, deadline)
     if name in ("ozon_supply_draft_preview","ozon_supply_draft_info","ozon_supply_slots_search"):
         market_specs.validate(name,args)
         import ozon_supply_prepare

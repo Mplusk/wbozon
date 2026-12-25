@@ -61,6 +61,7 @@ FIELDS = {
     "report_scope": choices("unanswered", "answered", "archive"),
     "review_status": choices("ALL","NEW","VIEWED","PROCESSED"),
     "review_id": {"type":"string","maxLength":128,"pattern":r"^\S+$"},
+    "inbox_cursor": {"type":"string","pattern":r"^orq_[0-9a-f]{32}$","maxLength":36},
     "action_id": ID,
     "auto_add_date": TEXT,
     "include_count": {"type":"boolean"},
@@ -277,6 +278,11 @@ TOOLS = {
         "Комментарии к отзыву Ozon от старых к новым. is_owner указывает на продавца, moderation_status "
         "показывает статус публикации. Для продолжения передайте next_cursor как offset.",
         "review_id limit offset", "review_id"),
+    "ozon_review_inbox": (
+        "Проверяет отзывы Ozon за период и комментарии продавца, не отправляя ответов. "
+        "Итог накапливается по страницам; передавайте next_cursor как inbox_cursor. "
+        "null означает непроверенный ответ. Оценки без текста и медиа исключаются из очереди ответов.",
+        "date_from date_to inbox_cursor limit", "date_from date_to"),
     "ozon_rating": ("Текущие группы рейтингов продавца Ozon и индекс локализации по датам.", "", ""),
     "supply_plan": (
         "План по складам и кластерам с учётом срока доставки и страхового запаса. Отправления одного заказа Ozon объединяются по номеру. min_batch_units — минимальная партия в штуках, по умолчанию 2. Для поставок по одной штуке укажите 1.",
@@ -328,6 +334,8 @@ def schema(name):
     props = {k: FIELDS[k] for k in (*keys.split(), "mode")}
     if name=="ozon_supply_draft_preview":
         props["supply_scheme"]=choices("DIRECT","CROSSDOCK")
+    if name=="ozon_review_inbox":
+        props["limit"]=integer(1,3)
     if name in RESUMABLE_READS:
         props["task_id"] = TEXT
     return props, required.split()
