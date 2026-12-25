@@ -189,6 +189,15 @@ class FboSlotsTests(unittest.TestCase):
         self.assertEqual(result["status"],"pending")
         self.assertFalse(result["complete"])
 
+    def test_draft_info_reports_errors_as_partial_even_when_provider_status_is_success(self):
+        self.info["errors"]=[{"error_reasons":["INVALID_VOLUME"],"message":"provider text"}]
+        result=preview.draft_info({"draft_id":"501"},{"client_id":"seller","api_key":"synthetic"},
+                                  self.temp.name,time.monotonic()+15)
+        self.assertEqual(result["status"],"partial")
+        self.assertEqual(result["error_reasons"],["INVALID_VOLUME"])
+        self.assertFalse(result["complete"])
+        self.assertNotIn("provider text",str(result))
+
     def test_confirmed_slots_do_not_create_or_book_anything(self):
         result=self.call()
         self.assertEqual(result["status"],"available")

@@ -352,7 +352,7 @@ def draft_info(args, creds, directory, deadline):
     rows.sort(key=lambda x:(int(x["macrolocal_cluster_id"]),int(x["storage_warehouse_id"])))
     offset,limit=args.get("offset",0),args.get("limit",50)
     cursor=offset+limit if offset+limit<len(rows) else None
-    return dev.public({"tool":"ozon_supply_draft_info","draft_id":str(draft),"status":"ready",
+    return dev.public({"tool":"ozon_supply_draft_info","draft_id":str(draft),"status":"partial" if errors else "ready",
             "provider_status":status,"error_reasons":sorted(set(problems)),"items":rows[offset:offset+limit],
             "total_warehouses":len(rows),"complete":not errors and cursor is None,"next_cursor":cursor,
             "source":"/v2/draft/create/info","data_as_of":stamp,"observed_at":market_history.utc(),
