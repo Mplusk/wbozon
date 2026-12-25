@@ -26,6 +26,17 @@ class CatalogTests(unittest.TestCase):
     request=test_portal.Tests.request
     mcp=test_external_mcp_integration.ExternalMCPIntegrationTests.mcp
 
+    def test_ozon_comment_read_requires_exactly_one_documented_selector(self):
+        row = catalog.find_route('ozon_list_comments')
+        self.assertEqual(row['effect'], 'pure_read')
+        self.assertEqual(row['contract_adjustments'], ['require_filter_in_sku_selector'])
+        for body in ({'review_id':'review-1','limit':20}, {'filter':{'sku':123},'limit':20}):
+            catalog.validate('market_api_read', {'operation_id':'ozon_list_comments','input':{'body':body}})
+        for body in ({'limit':20}, {'filter':{},'limit':20},
+                     {'review_id':'review-1','filter':{'sku':123},'limit':20}):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                catalog.validate('market_api_read', {'operation_id':'ozon_list_comments','input':{'body':body}})
+
     def key(self,access):
         return self.app.external_keys.create(access,secrets.token_urlsafe(16),self.now,access)
 

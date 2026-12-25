@@ -28,11 +28,7 @@ def _state_wire(creds, directory, deadline):
 
 
 def _comment_fetch(body, creds, directory, deadline):
-    # The provider's generic oneOf schema currently admits both alternatives
-    # for a review_id. This fixed read uses the established allowlisted wire.
-    wire = market_transport.Wire("ozon", creds, directory, deadline)
-    result = wire("POST", reviews.BASE + reviews.COMMENT_LIST, body=body)
-    return result, market_history.utc()
+    return dev.fetch("ozon_list_comments", body, creds, directory, deadline)
 
 
 def _media(raw, field):

@@ -132,6 +132,15 @@ def main():
                     # They are alternatives for the seller account, not exclusive JSON types.
                     limit = row['contract']['definitions']['TextLimit']
                     limit['anyOf'] = limit.pop('oneOf')
+                if row['operation_id']=='ozon_list_comments':
+                    # The vendor's second oneOf branch must require its filter;
+                    # otherwise a review_id also matches an absent filter.
+                    options = row['contract']['definitions']['v1CommentListRequest']['oneOf']
+                    if (len(options)!=2 or options[0].get('required')!=['review_id'] or
+                            options[1].get('properties',{}).get('filter',{}).get('required')!=['sku']):
+                        raise ValueError('Unexpected Ozon comment selector contract')
+                    options[1]['required'] = ['filter']
+                    row['contract_adjustments'] = ['require_filter_in_sku_selector']
                 row['schema_sha256'] = source['sha256']
             for replacement in row.get('replacement',[]):
                 target = by_id.get(replacement.get('operation_id'))
