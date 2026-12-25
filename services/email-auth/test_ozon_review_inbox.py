@@ -78,6 +78,9 @@ class ReviewInboxTests(unittest.TestCase):
         self.assertEqual(second["summary"]["unverified"], 1)
         self.assertIsNone(second["items"][0]["seller_reply_present"])
         self.assertEqual(second["items"][0]["source_issue"]["http_status"], 403)
+        self.assertEqual(second["source_issues"][0]["http_status"], 403)
+        self.assertEqual(second["coverage"], "partial_period")
+        self.assertEqual(second["timezone"], "UTC")
         self.assertIsNone(second["next_cursor"])
         self.assertTrue(second["untrusted_data"])
         self.assertNotIn("ozon_post_v1_review_comment_create", self.calls)
@@ -95,6 +98,8 @@ class ReviewInboxTests(unittest.TestCase):
         result = self.read()
         self.assertEqual(result["status"], "complete")
         self.assertTrue(result["complete"])
+        self.assertEqual(result["coverage"], "observed_period")
+        self.assertTrue(result["account_id"])
         self.assertEqual(result["summary"]["observed_reviews"], 3)
         self.assertIsNone(result["next_cursor"])
 

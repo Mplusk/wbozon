@@ -106,7 +106,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Ozon product observations and gated development proposals.
     '627c82fa42fef6ee3087c07806228561ad0c24b04ab7912d0c09ff7c932795ac',
     # Read-only Ozon FBO supply preview and draft slot lookup.
-    'a6c7a201cfa0fbebd3f46ccfe67307be07ad4c0cb149a6c4520fce42da8d68f6',
+    'af67dcfaa39ae8a097015b6630cdb626db28c25d4bbb09831fa56c7d25ce7fe5',
 )
 
 
