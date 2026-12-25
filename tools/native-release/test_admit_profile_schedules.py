@@ -16,6 +16,7 @@ REVIEWS_INVENTORY = 'b6a5e03b429df62ace10b6fb8be8e518d7c39e59fc7939d207a81988a4d
 DEVELOPMENT_INVENTORY = '627c82fa42fef6ee3087c07806228561ad0c24b04ab7912d0c09ff7c932795ac'
 SUPPLY_INVENTORY = 'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55cd3ac'
 PROMOTION_INVENTORY = '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a33b5a13a'
+REALIZATION_INVENTORY = 'fe24ae6eefc3ace9b5e65cfb8153d404f3954821cffa625b52805e032f84330b'
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
@@ -38,6 +39,8 @@ SUPPLY_ADDITION = (b'    # Read-only Ozon FBO supply preview and draft slot look
     + ("    '" + SUPPLY_INVENTORY + "',\n").encode('ascii'))
 PROMOTION_ADDITION = (b'    # Read-only Ozon promotion preview.\n'
     + ("    '" + PROMOTION_INVENTORY + "',\n").encode('ascii'))
+REALIZATION_ADDITION = (b'    # Read-only realization document numbers and export states.\n'
+    + ("    '" + REALIZATION_INVENTORY + "',\n").encode('ascii'))
 
 
 def analytics_controller():
@@ -47,7 +50,7 @@ def analytics_controller():
                 .replace(SEARCH_ADDITION, b'', 1).replace(SECURITY_ADDITION, b'', 1)
                 .replace(WAF_ADDITION, b'', 1).replace(REVIEWS_ADDITION, b'', 1)
                 .replace(DEVELOPMENT_ADDITION, b'', 1).replace(SUPPLY_ADDITION, b'', 1)
-                .replace(PROMOTION_ADDITION, b'', 1))
+                .replace(PROMOTION_ADDITION, b'', 1).replace(REALIZATION_ADDITION, b'', 1))
     if (current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
             or current.count(INBOX_ADDITION) != 1
@@ -58,6 +61,7 @@ def analytics_controller():
             or current.count(DEVELOPMENT_ADDITION) != 1
             or current.count(SUPPLY_ADDITION) != 1
             or current.count(PROMOTION_ADDITION) != 1
+            or current.count(REALIZATION_ADDITION) != 1
             or admission.digest(previous) != ANALYTICS_CONTROLLER_SHA):
         raise AssertionError('Unexpected Ozon controller')
     return previous
@@ -162,6 +166,12 @@ class AdmissionTests(unittest.TestCase):
         for src, dst in [(SUPPLY_INVENTORY, PROMOTION_INVENTORY), (PROMOTION_INVENTORY, SUPPLY_INVENTORY)]:
             with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
                 self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        for src, dst in [(PROMOTION_INVENTORY, REALIZATION_INVENTORY), (REALIZATION_INVENTORY, PROMOTION_INVENTORY)]:
+            with patch.object(cd, 'market_inventory', side_effect=[src, dst]):
+                self.assertEqual(cd.market_transition('old','new'), 'preserve_blocked_finance')
+        with patch.object(cd, 'market_inventory', side_effect=[SUPPLY_INVENTORY, REALIZATION_INVENTORY]):
+            with self.assertRaises(cd.ReleaseError):
+                cd.market_transition('old','new')
         with patch.object(cd, 'market_inventory', side_effect=[DEVELOPMENT_INVENTORY, PROMOTION_INVENTORY]):
             with self.assertRaises(cd.ReleaseError):
                 cd.market_transition('old','new')
