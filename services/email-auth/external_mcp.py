@@ -167,11 +167,11 @@ def _builtin_tool_allowed(access, name):
             name in ('ozon_reviews','ozon_review_info','ozon_review_comments','ozon_review_inbox') or
             access in ('catalog_read','catalog_operations') and name in
             ('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot','ozon_price_history',
-             'ozon_search_queries','ozon_search_market','ozon_funnel_daily','ozon_margin_guard','ozon_promotion_auto_add','ozon_promotion_preview','ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search','ozon_realization_reports','ozon_chat_inbox','ozon_chat_history','ozon_questions_unanswered','ozon_question_info') or
+             'ozon_search_queries','ozon_search_market','ozon_funnel_daily','ozon_margin_guard','ozon_promotion_auto_add','ozon_promotion_preview','ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search','ozon_supply_cargoes','ozon_realization_reports','ozon_chat_inbox','ozon_chat_history','ozon_questions_unanswered','ozon_question_info') or
             (access=='ozon_dev_read' or access in ('catalog_ozon_content','catalog_ozon_prices') and
              external_keys.ozon_development_write_enabled()) and name in
             ('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot','ozon_price_history',
-             'ozon_search_queries','ozon_search_market','ozon_funnel_daily','ozon_margin_guard','ozon_promotion_auto_add','ozon_promotion_preview','ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search'))
+             'ozon_search_queries','ozon_search_market','ozon_funnel_daily','ozon_margin_guard','ozon_promotion_auto_add','ozon_promotion_preview','ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search','ozon_supply_cargoes'))
 
 _ERRORS = {
     'not_configured':'Ключ маркетплейса не сохранён в кабинете.',

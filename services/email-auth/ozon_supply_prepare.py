@@ -1,5 +1,6 @@
 """Read-only preparation of an Ozon FBO shipment; no Ozon draft is created."""
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 
 import ozon_development as dev
 import ozon_details
@@ -39,6 +40,99 @@ def _dimensions(row):
             "weight_unit":weight_unit if grams is not None else None,
             "volume_litres":format(volume,"f"),
             "weight_grams":format(grams.quantize(Decimal("0.01"),rounding=ROUND_HALF_UP),"f") if grams is not None else None}
+
+
+def cargoes(args, creds, directory, deadline):
+    """Read one FBO supply's cargo structure without creating labels or cargoes."""
+    supply_id = _id(args["supply_id"])
+    offset, limit = args.get("offset", 0), args.get("limit", 50)
+    source = "/v1/cargoes/supplies/get"
+    result = {"tool":"ozon_supply_cargoes", "supply_id":supply_id, "items":[],
+              "complete":False, "next_offset":None, "source":source,
+              "observed_at":market_history.utc(), "data_as_of":None,
+              "account_id":market_history.scope("ozon",creds), "timezone":"UTC",
+              "read_only":True, "untrusted_data":True, "source_issues":[],
+              "cargo_content":"not_read", "labels_created":False}
+    secret = creds.get("api_key")
+
+    def opaque(value):
+        if value in (None, ""):
+            return None
+        value = ozon_details._text(value, 512, secret=secret)
+        if re.search(r"\s", value) or "://" in value:
+            raise ValueError("Invalid cargo identifier")
+        return value
+
+    try:
+        operation = "ozon_post_v1_cargoes_supplies_get"
+        route = dev.market_catalog.find_route(operation)
+        if not route or route.get("category") != "read" or route.get("effect") != "pure_read":
+            raise ValueError("Cargo route is not a verified read")
+        data, stamp = dev.fetch(operation, {"supply_ids":[supply_id]}, creds, directory, deadline)
+        result["data_as_of"] = stamp
+        found = ozon_details._items(data.get("supplies_cargoes"), 1)
+        missing = ozon_details._items(data.get("not_found_supply_ids"), 1)
+        missing = [_id(x, provider=True) for x in missing]
+        if any(x != supply_id for x in missing) or (found and missing):
+            raise ValueError("Supply identity conflict")
+        if missing:
+            result.update(status="supply_not_found", source_issues=[{"source":source,"status":"supply_not_found"}])
+            return result
+        if len(found) != 1 or not isinstance(found[0], dict) or _id(found[0].get("supply_id"), provider=True) != supply_id:
+            raise ValueError("Supply identity unavailable")
+        supply = found[0]
+        unassigned = ozon_details._items(supply.get("cargoes_without_transport_cargoes"), 10000)
+        transports = ozon_details._items(supply.get("transport_cargoes"), 10000)
+        result["supply_bundle_id"] = opaque(supply.get("bundle_id"))
+        rows, seen_cargoes, seen_transports = [], set(), set()
+
+        def add_cargo(row, transport_id=None):
+            if not isinstance(row,dict):
+                raise ValueError("Invalid cargo")
+            ident = _id(row.get("cargo_id"), provider=True)
+            if ident in seen_cargoes:
+                raise ValueError("Duplicate cargo identifier")
+            seen_cargoes.add(ident)
+            rows.append({"kind":"cargo", "cargo_id":ident, "transport_cargo_id":transport_id,
+                         "barcode":opaque(row.get("barcode")), "bundle_id":opaque(row.get("bundle_id"))})
+
+        for row in unassigned:
+            add_cargo(row)
+        for row in transports:
+            if not isinstance(row,dict):
+                raise ValueError("Invalid transport cargo")
+            ident = _id(row.get("transport_cargo_id"), provider=True)
+            if ident in seen_transports:
+                raise ValueError("Duplicate transport cargo identifier")
+            seen_transports.add(ident)
+            kind = opaque(row.get("type"))
+            if kind and not re.fullmatch(r"[A-Z_]{1,80}",kind):
+                raise ValueError("Invalid transport cargo type")
+            rows.append({"kind":"transport", "transport_cargo_id":ident, "type":kind,
+                         "bundle_id":opaque(row.get("bundle_id"))})
+            for cargo in ozon_details._items(row.get("cargoes"), 10000):
+                add_cargo(cargo, ident)
+            if len(rows) > 10000:
+                raise ValueError("Too many cargoes")
+        page = rows[offset:offset+limit]
+        next_offset = offset+limit if offset+limit < len(rows) else None
+        result.update(status="available" if not offset and next_offset is None else "partial",
+                      complete=not offset and next_offset is None,
+                      coverage="current_provider_response", next_offset=next_offset,
+                      pagination_snapshot=False, cargo_count=len(seen_cargoes),
+                      transport_cargo_count=len(seen_transports),
+                      unassigned_cargo_count=len(unassigned),
+                      items=[] if args.get("mode")=="summary" else page)
+        if args.get("mode")=="summary":
+            result.update(status="available", complete=True, next_offset=None)
+        return result
+    except dev.ERRORS as exc:
+        problem = dev.issue(source,exc)
+        result.update(status=problem["status"],source_issues=[problem])
+        for key in ("http_status","retry_after_seconds"):
+            if key in problem:
+                result[key] = problem[key]
+        return result
 
 
 def read(args, creds, directory, deadline):

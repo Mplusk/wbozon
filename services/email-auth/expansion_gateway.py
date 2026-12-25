@@ -785,12 +785,13 @@ def execute(name, args, creds, directory, deadline):
         market_specs.validate(name, args)
         import ozon_review_inbox
         return ozon_review_inbox.read(args, creds, directory, deadline)
-    if name in ("ozon_supply_draft_preview","ozon_supply_draft_info","ozon_supply_slots_search"):
+    if name in ("ozon_supply_draft_preview","ozon_supply_draft_info","ozon_supply_slots_search","ozon_supply_cargoes"):
         market_specs.validate(name,args)
         import ozon_supply_prepare
         method={"ozon_supply_draft_preview":ozon_supply_prepare.read,
                 "ozon_supply_draft_info":ozon_supply_prepare.draft_info,
-                "ozon_supply_slots_search":ozon_supply_prepare.slots}[name]
+                "ozon_supply_slots_search":ozon_supply_prepare.slots,
+                "ozon_supply_cargoes":ozon_supply_prepare.cargoes}[name]
         return method(args,creds,directory,deadline)
     if name == "ozon_funnel_daily":
         market_specs.validate(name, args)
