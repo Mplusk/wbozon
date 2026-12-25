@@ -109,8 +109,8 @@ MARKET_REPORT_SUCCESSORS = (
     'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55cd3ac',
     # Read-only Ozon promotion preview.
     '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a33b5a13a',
-    # Read-only realization reports and Ozon customer chats.
-    '53ade2ef7fa118f57940f96754667b1809ba3ebe89a21bd994c90789572843d9',
+    # Read-only realization reports, Ozon chats and customer questions.
+    '520480975a7062e0b1d5e159ea72633385691e4140c390248e668e705a6bd04e',
 )
 
 
