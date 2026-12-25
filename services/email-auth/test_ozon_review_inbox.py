@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import external_mcp
@@ -141,6 +142,15 @@ class ReviewInboxTests(unittest.TestCase):
                 {"reviews": [], "has_next": True}, "2026-12-25T14:00:00Z")):
             with self.assertRaises(ValueError):
                 self.read()
+
+    def test_future_days_are_not_reported_as_a_complete_empty_queue(self):
+        self.data = []
+        future = (datetime.now(timezone.utc).date()+timedelta(days=1)).isoformat()
+        result = self.read({"date_from":future,"date_to":future,"limit":1})
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["provisional_dates"], [future])
+        self.assertEqual(result["source_issues"][0]["status"], "future_dates_not_observable")
 
 
 if __name__ == "__main__":

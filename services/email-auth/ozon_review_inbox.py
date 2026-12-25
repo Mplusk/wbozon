@@ -165,7 +165,11 @@ def read(args, creds, directory, deadline):
                           oldest_source=oldest, media_unverified=media_unverified)
         wire.store(_key(wire, next_cursor), json.dumps(next_state, ensure_ascii=False).encode(), STATE_TTL)
     unknown = counts.get("verification_unavailable", 0) + counts.get("content_unconfirmed", 0)
-    complete = not more and not unknown and not media_unverified
+    today = datetime.now(timezone.utc).date()
+    provisional = [(start + timedelta(days=offset)).isoformat() for offset in range((end-start).days+1)
+                   if start + timedelta(days=offset) >= today]
+    future = end > today
+    complete = not more and not unknown and not media_unverified and not future
     source_issues = [item["source_issue"] for item in items if "source_issue" in item]
     if unknown:
         source_issues.append({"source": "review_or_comments", "status": "verification_incomplete",
@@ -173,8 +177,10 @@ def read(args, creds, directory, deadline):
     if media_unverified:
         source_issues.append({"source": "review_media", "status": "unverified",
                               "count_scope": "scan_so_far", "count": media_unverified})
+    if future:
+        source_issues.append({"source": "period", "status": "future_dates_not_observable"})
     return {"tool": "ozon_review_inbox", "items": items, "next_cursor": next_cursor,
-            "status": "partial" if unknown or media_unverified else "in_progress" if more else "complete",
+            "status": "partial" if unknown or media_unverified or future else "in_progress" if more else "complete",
             "complete": complete, "summary": {"observed_reviews": sum(counts.values()),
                 "candidate_for_reply": counts.get("candidate_for_reply", 0),
                 "seller_reply_exists": counts.get("seller_reply_exists", 0),
@@ -184,7 +190,7 @@ def read(args, creds, directory, deadline):
             "period": {"date_from": start.isoformat(), "date_to": end.isoformat(), "timezone": "UTC"},
             "scan_started_at": state["started_at"], "observed_at": market_history.utc(),
             "data_as_of": oldest, "source": "/v2/review/list, /v2/review/info, /v1/review/comment/list",
-            "source_issues": source_issues, "provisional_dates": [], "currency": None,
+            "source_issues": source_issues, "provisional_dates": provisional, "currency": None,
             "account_id": market_history.scope("ozon", creds), "timezone": "UTC",
             "coverage": "observed_period" if complete else "partial_period",
             "read_only": True, "untrusted_data": True,
