@@ -507,7 +507,7 @@ OZON_DEVELOPMENT_READS = frozenset(('ozon_card_snapshot','ozon_card_history','oz
 OZON_SUPPLY_READS = frozenset(('ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search'))
 OZON_REVIEW_INBOX = frozenset(('ozon_review_inbox',))
 OZON_PROMOTION_PREVIEW = frozenset(('ozon_promotion_preview',))
-OZON_REALIZATION_REPORTS = frozenset(('ozon_realization_reports',))
+OZON_REALIZATION_REPORTS = frozenset(('ozon_realization_reports','ozon_chat_inbox','ozon_chat_history'))
 
 
 def check_v2_tool_transition(before_names, after_names):
@@ -519,7 +519,7 @@ def check_v2_tool_transition(before_names, after_names):
     additions = after_names - before_names
     if additions & OZON_REALIZATION_REPORTS:
         if additions != OZON_REALIZATION_REPORTS or removed:
-            raise AssertionError('unexpected Ozon realization reports transition')
+            raise AssertionError('unexpected Ozon realization reports and chats transition')
         return
     if additions & OZON_PROMOTION_PREVIEW:
         if additions != OZON_PROMOTION_PREVIEW or removed:

@@ -119,6 +119,8 @@ def admission(service, work, phase, state):
                     expected.add('ozon_promotion_preview')
                 if 'ozon_realization_reports' in market_specs.TOOLS and access in ('catalog_read','catalog_operations'):
                     expected.add('ozon_realization_reports')
+                if 'ozon_chat_inbox' in market_specs.TOOLS and access in ('catalog_read','catalog_operations'):
+                    expected.update(('ozon_chat_inbox','ozon_chat_history'))
             else:
                 import avito_mcp
                 expected = set(getattr(avito_mcp,'PUBLIC_CONTRACTS',avito_mcp.CONTRACTS)) | (marketplaces if access == 'all' else set())

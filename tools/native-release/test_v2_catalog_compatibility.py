@@ -35,11 +35,14 @@ class CatalogTransitionTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'four tools together'):
             rollback.check_v2_tool_transition(self.base, self.base | {next(iter(rollback.CALCULATOR_TOOLS))})
 
-    def test_realization_list_is_a_separate_read_only_successor(self):
+    def test_realization_list_and_chats_are_a_separate_read_only_successor(self):
         before = self.base | rollback.OZON_PROMOTION_PREVIEW
         after = before | rollback.OZON_REALIZATION_REPORTS
         rollback.check_v2_tool_transition(before, after)
         rollback.check_v2_tool_transition(after, after)
+        for missing in rollback.OZON_REALIZATION_REPORTS:
+            with self.assertRaises(AssertionError):
+                rollback.check_v2_tool_transition(before, after - {missing})
         with self.assertRaises(AssertionError):
             rollback.check_v2_tool_transition(before, after | {'unreviewed_tool'})
         with self.assertRaises(AssertionError):

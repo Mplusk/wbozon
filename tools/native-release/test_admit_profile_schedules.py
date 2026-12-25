@@ -16,7 +16,7 @@ REVIEWS_INVENTORY = 'b6a5e03b429df62ace10b6fb8be8e518d7c39e59fc7939d207a81988a4d
 DEVELOPMENT_INVENTORY = '627c82fa42fef6ee3087c07806228561ad0c24b04ab7912d0c09ff7c932795ac'
 SUPPLY_INVENTORY = 'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55cd3ac'
 PROMOTION_INVENTORY = '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a33b5a13a'
-REALIZATION_INVENTORY = 'fe24ae6eefc3ace9b5e65cfb8153d404f3954821cffa625b52805e032f84330b'
+REALIZATION_INVENTORY = 'ed47c2541a2b8b2429207e735dce408d5659624c57855fe199f87bd288bb4d18'
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
@@ -39,7 +39,7 @@ SUPPLY_ADDITION = (b'    # Read-only Ozon FBO supply preview and draft slot look
     + ("    '" + SUPPLY_INVENTORY + "',\n").encode('ascii'))
 PROMOTION_ADDITION = (b'    # Read-only Ozon promotion preview.\n'
     + ("    '" + PROMOTION_INVENTORY + "',\n").encode('ascii'))
-REALIZATION_ADDITION = (b'    # Read-only realization document numbers and export states.\n'
+REALIZATION_ADDITION = (b'    # Read-only realization reports and Ozon customer chats.\n'
     + ("    '" + REALIZATION_INVENTORY + "',\n").encode('ascii'))
 
 
