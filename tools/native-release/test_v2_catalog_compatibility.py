@@ -48,6 +48,16 @@ class CatalogTransitionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             rollback.check_v2_tool_transition(after, before)
 
+    def test_cargo_read_is_a_separate_read_only_successor(self):
+        before = self.base | rollback.OZON_REALIZATION_REPORTS
+        after = before | rollback.OZON_CARGO_READ
+        rollback.check_v2_tool_transition(before, after)
+        rollback.check_v2_tool_transition(after, after)
+        with self.assertRaises(AssertionError):
+            rollback.check_v2_tool_transition(after, before)
+        with self.assertRaises(AssertionError):
+            rollback.check_v2_tool_transition(before, after | {'unreviewed_tool'})
+
     def test_existing_group_transition_rules_remain_enforced(self):
         before = self.base | rollback.SELLER_GROUPS
         after = self.base | rollback.V3_SELLER_VIEWS | rollback.OZON_MARKING_TOOLS
