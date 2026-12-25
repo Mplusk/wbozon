@@ -148,8 +148,10 @@ class OzonChatReadTests(unittest.TestCase):
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertTrue(external_mcp._builtin_tool_allowed("catalog_read", name))
             self.assertFalse(external_mcp._builtin_tool_allowed("reviews_read", name))
-        value = self.run_tool("ozon_chat_history", chat_id="buyer-1", from_message_id="18446744073709551616")
-        self.assertEqual(value["status"], "partial")
+        with self.assertRaises(ValueError):
+            self.run_tool("ozon_chat_history", chat_id="buyer-1", from_message_id="18446744073709551616")
+        with self.assertRaises(ValueError):
+            self.run_tool("ozon_chat_history", chat_id="https://example.invalid/id")
         self.assertFalse(self.calls)
         with self.assertRaises(ValueError):
             market_specs.validate("ozon_chat_history", {"chat_id":"buyer-1", "limit":51})

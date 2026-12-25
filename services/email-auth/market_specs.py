@@ -435,6 +435,12 @@ def validate(name, args):
             raise ValueError("Promotion identifiers must be exact JSON integers")
         if price_fields[0] and Decimal(args["promotion_price"]) <= 0:
             raise ValueError("Promotion price must be positive")
+    if name in ("ozon_chat_inbox", "ozon_chat_history"):
+        for field in ("chat_id", "chat_cursor"):
+            if field in args and (re.search(r"[\s?#&]", args[field]) or "://" in args[field]):
+                raise ValueError("Invalid chat identifier or cursor")
+        if "from_message_id" in args and int(args["from_message_id"]) > 18446744073709551615:
+            raise ValueError("Message identifier exceeds uint64")
     if name == "wb_funnel":
         if "cursor" in args and (not args.get("group_by") or "offset" in args):
             raise ValueError("Use a grouped funnel cursor without offset")
