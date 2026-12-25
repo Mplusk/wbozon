@@ -64,6 +64,9 @@ FIELDS = {
     "report_kind": choices("both", "standard", "posting"),
     "chat_id": {"type":"string", "minLength":1, "maxLength":128},
     "chat_cursor": {"type":"string", "minLength":1, "maxLength":256},
+    "question_id": {"type":"string", "minLength":1, "maxLength":128},
+    "question_cursor": {"type":"string", "minLength":1, "maxLength":256},
+    "answer_cursor": {"type":"string", "minLength":1, "maxLength":256},
     "from_message_id": {"type":"string", "pattern":r"^[1-9][0-9]{0,19}$", "maxLength":20},
     "unread_only": {"type":"boolean"},
     "inbox_cursor": {"type":"string","pattern":r"^orq_[0-9a-f]{32}$","maxLength":36},
@@ -222,6 +225,14 @@ TOOLS = {
         "Одна страница товаров, запланированных к автодобавлению в указанную акцию Ozon и дату. "
         "Дата должна включать часовой пояс. offset передаётся для следующей страницы.",
         "action_id auto_add_date sku limit offset", "action_id auto_add_date"),
+    "ozon_questions_unanswered": (
+        "Вопросы Ozon за период: отдельно кандидаты без ответов и вопросы, у которых "
+        "наличие ответа продавца неизвестно. Продолжайте по question_cursor; ничего не публикует.",
+        "date_from date_to question_cursor limit", "date_from date_to"),
+    "ozon_question_info": (
+        "Точный вопрос Ozon и одна страница ответов. Тип автора ответа не предполагается, "
+        "если площадка его не подтверждает. Продолжайте по answer_cursor; ничего не публикует.",
+        "question_id answer_cursor", "question_id"),
     "ozon_chat_inbox": (
         "Одна страница чатов с покупателями Ozon с точными идентификаторами; чаты с неподтверждённым "
         "типом показаны отдельно. Чтение не отмечает сообщения прочитанными.",
@@ -435,8 +446,8 @@ def validate(name, args):
             raise ValueError("Promotion identifiers must be exact JSON integers")
         if price_fields[0] and Decimal(args["promotion_price"]) <= 0:
             raise ValueError("Promotion price must be positive")
-    if name in ("ozon_chat_inbox", "ozon_chat_history"):
-        for field in ("chat_id", "chat_cursor"):
+    if name in ("ozon_chat_inbox", "ozon_chat_history", "ozon_questions_unanswered", "ozon_question_info"):
+        for field in ("chat_id", "chat_cursor", "question_id", "question_cursor", "answer_cursor"):
             if field in args and (re.search(r"[\s?#&]", args[field]) or "://" in args[field]):
                 raise ValueError("Invalid chat identifier or cursor")
         if "from_message_id" in args and int(args["from_message_id"]) > 18446744073709551615:

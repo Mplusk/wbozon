@@ -36,6 +36,7 @@
 !ozon_review_inbox.py
 !ozon_numbered_report_list.py
 !ozon_chat_read.py
+!ozon_questions_read.py
 !ozon_development.py
 !ozon_supply_prepare.py
 !ozon_card_actions.py

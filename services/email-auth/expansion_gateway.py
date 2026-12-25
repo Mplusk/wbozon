@@ -767,6 +767,11 @@ def _summary(name, data):
 
 
 def execute(name, args, creds, directory, deadline):
+    if name in ("ozon_questions_unanswered", "ozon_question_info"):
+        market_specs.validate(name, args)
+        import ozon_questions_read
+        return (ozon_questions_read.inbox if name == "ozon_questions_unanswered" else ozon_questions_read.info)(
+            args, creds, directory, deadline)
     if name in ("ozon_chat_inbox", "ozon_chat_history"):
         market_specs.validate(name, args)
         import ozon_chat_read
