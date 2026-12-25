@@ -46,7 +46,7 @@ class FboPreviewTests(unittest.TestCase):
         return preview.read(value,self.creds,self.temp.name,time.monotonic()+15)
 
     def test_catalog_exposes_the_new_tools_only_as_read_only(self):
-        for name in ("ozon_supply_draft_preview","ozon_supply_slots_search"):
+        for name in ("ozon_supply_draft_preview","ozon_supply_draft_info","ozon_supply_slots_search"):
             tool=next(tool for tool in external_mcp.TOOLS if tool["name"]==name)
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertTrue(external_mcp._builtin_tool_allowed("marketplaces",name))
@@ -170,6 +170,24 @@ class FboSlotsTests(unittest.TestCase):
         value=args or self.args
         market_specs.validate("ozon_supply_slots_search",value)
         return preview.slots(value,{"client_id":"seller","api_key":"synthetic"},self.temp.name,time.monotonic()+15)
+
+    def test_draft_info_lists_seller_scoped_warehouse_ids_without_addresses(self):
+        self.info["clusters"][0]["warehouses"][0]["storage_warehouse"]["address"]="private address"
+        result=preview.draft_info({"draft_id":"501"},{"client_id":"seller","api_key":"synthetic"},
+                                  self.temp.name,time.monotonic()+15)
+        self.assertEqual(result["status"],"ready")
+        self.assertEqual(result["items"][0]["macrolocal_cluster_id"],"10")
+        self.assertEqual(result["items"][0]["storage_warehouse_id"],"31")
+        self.assertNotIn("address",str(result))
+        self.assertFalse(result["technical_draft_created"])
+        self.assertEqual([c[0] for c in self.calls],["ozon_post_v2_draft_create_info"])
+
+    def test_draft_info_does_not_claim_pending_is_empty_or_ready(self):
+        self.info["status"]="IN_PROGRESS"
+        result=preview.draft_info({"draft_id":"501"},{"client_id":"seller","api_key":"synthetic"},
+                                  self.temp.name,time.monotonic()+15)
+        self.assertEqual(result["status"],"pending")
+        self.assertFalse(result["complete"])
 
     def test_confirmed_slots_do_not_create_or_book_anything(self):
         result=self.call()

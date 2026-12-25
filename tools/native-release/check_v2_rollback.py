@@ -504,7 +504,7 @@ OZON_REVIEW_READS = frozenset(('ozon_review_info', 'ozon_review_comments'))
 OZON_DEVELOPMENT_READS = frozenset(('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot',
     'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',
     'ozon_margin_guard','ozon_promotion_auto_add'))
-OZON_SUPPLY_READS = frozenset(('ozon_supply_draft_preview','ozon_supply_slots_search'))
+OZON_SUPPLY_READS = frozenset(('ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search'))
 
 
 def check_v2_tool_transition(before_names, after_names):
@@ -516,7 +516,7 @@ def check_v2_tool_transition(before_names, after_names):
     additions = after_names - before_names
     if additions & OZON_SUPPLY_READS:
         if additions != OZON_SUPPLY_READS or removed:
-            raise AssertionError('expected both Ozon supply reads together')
+            raise AssertionError('expected all Ozon supply reads together')
         return
     if additions & OZON_DEVELOPMENT_READS:
         if additions != OZON_DEVELOPMENT_READS or removed:

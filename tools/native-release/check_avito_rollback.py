@@ -109,7 +109,7 @@ def admission(service, work, phase, state):
                         'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',
                         'ozon_margin_guard','ozon_promotion_auto_add'))
                 if 'ozon_supply_draft_preview' in market_specs.TOOLS and access in ('catalog_read','catalog_operations'):
-                    expected.update(('ozon_supply_draft_preview','ozon_supply_slots_search'))
+                    expected.update(('ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search'))
             else:
                 import avito_mcp
                 expected = set(getattr(avito_mcp,'PUBLIC_CONTRACTS',avito_mcp.CONTRACTS)) | (marketplaces if access == 'all' else set())

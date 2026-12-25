@@ -293,3 +293,69 @@ def slots(args, creds, directory, deadline):
             "source":"/v2/draft/timeslot/info","data_as_of":min(stamp,stamp2),
             "observed_at":market_history.utc(),"account_id":market_history.scope("ozon",creds),
             "read_only":True,"technical_draft_created":False,"can_book":False}
+
+def draft_info(args, creds, directory, deadline):
+    """Summarize a seller-owned existing Ozon draft without making one."""
+    import re
+    draft=int(_id(args["draft_id"]))
+    raw,stamp=dev.fetch("ozon_post_v2_draft_create_info",{"draft_id":draft},creds,directory,deadline)
+    status=raw.get("status")
+    if status not in ("SUCCESS","IN_PROGRESS","FAILED","UNSPECIFIED"):
+        raise ValueError("Unknown provider draft status")
+    errors=raw.get("errors")
+    if errors is not None and not isinstance(errors,list):
+        raise ValueError("Invalid provider draft errors")
+    problems=[]
+    for entry in errors or []:
+        if not isinstance(entry,dict):
+            raise ValueError("Invalid provider draft error")
+        for reason in entry.get("error_reasons",[]) or []:
+            if isinstance(reason,str) and re.fullmatch(r"[A-Z0-9_]{1,100}",reason) and reason!="UNSPECIFIED":
+                problems.append(reason)
+    if status!="SUCCESS":
+        return {"tool":"ozon_supply_draft_info","draft_id":str(draft),
+                "status":"pending" if status=="IN_PROGRESS" else "draft_unavailable",
+                "provider_status":status,"error_reasons":sorted(set(problems)),
+                "items":[],"complete":False,"next_cursor":None,
+                "source":"/v2/draft/create/info","data_as_of":stamp,"observed_at":market_history.utc(),
+                "account_id":market_history.scope("ozon",creds),"read_only":True,"technical_draft_created":False}
+    clusters=raw.get("clusters")
+    if not isinstance(clusters,list) or not clusters:
+        raise ValueError("Draft clusters are unavailable")
+    rows=[]
+    seen=set()
+    for cluster in clusters:
+        if not isinstance(cluster,dict) or not isinstance(cluster.get("warehouses"),list):
+            raise ValueError("Invalid draft cluster")
+        cid=_id(cluster.get("macrolocal_cluster_id"),provider=True)
+        kind=cluster.get("supply_type")
+        if kind not in ("DIRECT","CROSSDOCK","MULTI_CLUSTER"):
+            raise ValueError("Draft supply type is unknown")
+        for entry in cluster["warehouses"]:
+            storage=entry.get("storage_warehouse") if isinstance(entry,dict) else None
+            if not isinstance(storage,dict):
+                raise ValueError("Invalid draft warehouse")
+            wid=_id(storage.get("warehouse_id"),provider=True)
+            if (cid,wid) in seen:
+                raise ValueError("Duplicate draft warehouse")
+            seen.add((cid,wid))
+            availability=entry.get("availability_status")
+            if not isinstance(availability,dict):
+                availability={}
+            def code(value):
+                return value if isinstance(value,str) and re.fullmatch(r"[A-Z0-9_]{1,100}",value) else None
+            rows.append({"macrolocal_cluster_id":cid,"cluster_name":cluster.get("cluster_name"),
+                         "supply_scheme":kind,"storage_warehouse_id":wid,"storage_warehouse_name":storage.get("name"),
+                         "availability_state":code(availability.get("state")),
+                         "invalid_reason":code(availability.get("invalid_reason")),
+                         "bundle_id":entry.get("bundle_id") if isinstance(entry.get("bundle_id"),str) else None})
+    rows.sort(key=lambda x:(int(x["macrolocal_cluster_id"]),int(x["storage_warehouse_id"])))
+    offset,limit=args.get("offset",0),args.get("limit",50)
+    cursor=offset+limit if offset+limit<len(rows) else None
+    return dev.public({"tool":"ozon_supply_draft_info","draft_id":str(draft),"status":"ready",
+            "provider_status":status,"error_reasons":sorted(set(problems)),"items":rows[offset:offset+limit],
+            "total_warehouses":len(rows),"complete":not errors and cursor is None,"next_cursor":cursor,
+            "source":"/v2/draft/create/info","data_as_of":stamp,"observed_at":market_history.utc(),
+            "account_id":market_history.scope("ozon",creds),"timezone":"UTC",
+            "source_issues":[{"source":"/v2/draft/create/info","status":"draft_has_errors"}] if errors else [],
+            "read_only":True,"technical_draft_created":False})
