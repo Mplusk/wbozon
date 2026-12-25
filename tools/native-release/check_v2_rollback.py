@@ -7,6 +7,7 @@ This check is not a systemd, network, production-data or provider API test.
 """
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -858,6 +859,29 @@ def check_cooldowns(python, old, new, root):
     print('PASS WB/Performance submission 429, unknown outcomes and confirmed task reuse', flush=True)
 
 
+def check_pairs(python, pairs, root):
+    """Run each isolated offline release pair with bounded concurrency."""
+    tasks = []
+    for index, (label, source, target, previous_is_v2) in enumerate(pairs):
+        pair_root = root / ('pair-' + str(index))
+        pair_root.mkdir(mode=0o700)
+        tasks.append((label, source, target, previous_is_v2, pair_root))
+
+    def check_one(task):
+        label, source, target, previous_is_v2, pair_root = task
+        print('Checking', label, flush=True)
+        check_state(python, source, target, pair_root, previous_is_v2=previous_is_v2)
+        check_finance(python, source, target, pair_root)
+        check_cooldowns(python, source, target, pair_root)
+        check_category_wire(python, source, target, pair_root)
+        print('PASS complete offline recovery pair', label, flush=True)
+
+    # Each pair uses its own directory and subprocesses; source releases remain read-only.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        for future in [workers.submit(check_one, task) for task in tasks]:
+            future.result()
+
+
 def main():
     if not __debug__:
         raise RuntimeError('acceptance checks must not run with Python optimization enabled')
@@ -912,15 +936,7 @@ def main():
         for path, digest in successors:
             pairs.append(('reviewed successor ' + digest[:12], prior, path, True))
             prior = path
-        for index, (label, source, target, previous_is_v2) in enumerate(pairs):
-            pair_root = root / ('pair-' + str(index))
-            pair_root.mkdir(mode=0o700)
-            print('Checking', label, flush=True)
-            check_state(python, source, target, pair_root, previous_is_v2=previous_is_v2)
-            print('PASS session, MCP key, auth/vault schemas, report data and encrypted v2 archive', flush=True)
-            check_finance(python, source, target, pair_root)
-            check_cooldowns(python, source, target, pair_root)
-            check_category_wire(python, source, target, pair_root)
+        check_pairs(python, pairs, root)
         if (service_digest(old), service_digest(new)) != (old_hash, new_hash):
             raise AssertionError('a tested service changed during the check')
         if following is not None and service_digest(following) != next_hash:
