@@ -94,6 +94,22 @@ class OzonQuestionReadTests(unittest.TestCase):
         self.assertIn("question_pagination_unknown",[i["status"] for i in value["source_issues"]])
         self.assertFalse(value["complete"])
 
+    def test_unverified_seller_answers_do_not_report_a_complete_list(self):
+        value=self.inbox()
+        self.assertEqual(value["status"],"partial")
+        self.assertFalse(value["complete"])
+        self.assertIn("seller_answers_not_individually_checked",
+                      [i["status"] for i in value["source_issues"]])
+
+    def test_empty_first_page_is_complete_but_later_page_is_not_full_coverage(self):
+        self.data["ozon_post_v1_question_list"]={"questions":[],"has_next":False,"last_id":""}
+        first=self.inbox()
+        self.assertEqual(first["status"],"available")
+        self.assertTrue(first["complete"])
+        later=self.inbox(question_cursor="previous-page")
+        self.assertEqual(later["status"],"partial")
+        self.assertFalse(later["complete"])
+
     def test_403_and_429_are_not_empty_success(self):
         for code in (403,429):
             self.data["ozon_post_v1_question_list"]=urllib.error.HTTPError("",code,"blocked",{"Retry-After":"31"},None)

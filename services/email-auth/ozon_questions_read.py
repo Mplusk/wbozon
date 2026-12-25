@@ -104,9 +104,14 @@ def inbox(args, creds, directory, deadline):
         if result["unknown_seller_answer_items"]:
             result["source_issues"].append({"source":LIST_SOURCE,"status":"seller_answer_identity_unknown",
                                             "count":len(result["unknown_seller_answer_items"])})
+        if result["items"]:
+            result["source_issues"].append({"source":ANSWER_SOURCE,"status":"seller_answers_not_individually_checked",
+                                            "count":len(result["items"])})
         result["page_counts"] = {"no_answers_observed":len(result["items"]),
                                  "seller_answer_unknown":len(result["unknown_seller_answer_items"])}
-        result["status"] = "partial" if (result["source_issues"] or result["next_cursor"] or provisional) else "available"
+        result["complete"] = not (result["source_issues"] or result["next_cursor"] or provisional
+                                  or args.get("question_cursor"))
+        result["status"] = "available" if result["complete"] else "partial"
         if args.get("mode") == "summary":
             result["items"], result["unknown_seller_answer_items"] = [], []
     except dev.ERRORS as exc:
