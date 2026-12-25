@@ -758,7 +758,9 @@ jobs:
           check_pair "$reviews_active" "$ozon_p0_active"
           ozon_p1_active="$RUNNER_TEMP/ozon-development-p1-active/service"
           check_pair "$ozon_p0_active" "$ozon_p1_active"
-          check_pair "$ozon_p1_active" "$packaged"
+          ozon_promo_active="$RUNNER_TEMP/ozon-promotion-active/service"
+          check_pair "$ozon_p1_active" "$ozon_promo_active"
+          check_pair "$ozon_promo_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash
