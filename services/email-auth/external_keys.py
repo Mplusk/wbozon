@@ -17,13 +17,19 @@ CABINET_CALLS = 480
 KEY_CALLS = 180
 TOOL_CALLS = 60
 TOKEN_PATTERN = re.compile(r'mcp_[A-Za-z0-9_-]{43}\Z')
-ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp|rv)_)?[0-9a-f]{24}\Z')
+ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp|rv|oc|op)_)?[0-9a-f]{24}\Z')
 ACCESS_LABELS = {'marketplaces': 'Ozon и Wildberries', 'avito': 'Авито', 'all': 'Ozon, Wildberries и Авито',
                  'catalog_read':'Полный каталог Ozon и WB · чтение',
                  'catalog_operations':'Полный каталог Ozon и WB · чтение и запросы на изменение',
-                 'catalog_reviews':'Отзывы Ozon · чтение и отправка ответов через MCP'}
+                 'catalog_reviews':'Отзывы Ozon · чтение и отправка ответов через MCP',
+                 'catalog_ozon_content':'Ozon · карточки и изображения',
+                 'catalog_ozon_prices':'Ozon · цены и акции'}
 PREFIXES = {'marketplaces':'','avito':'av_','all':'all_','catalog_read':'cr_','catalog_operations':'cp_',
-            'catalog_reviews':'rv_'}
+            'catalog_reviews':'rv_','catalog_ozon_content':'oc_','catalog_ozon_prices':'op_'}
+
+
+def ozon_development_write_enabled():
+    return os.environ.get('SIDZEN_OZON_DEVELOPMENT_WRITE') == '1'
 REQUEST_PATTERN = re.compile(r'[A-Za-z0-9_-]{22}\Z')
 KEY_COLUMNS = 'public_id,token_hash,name,created_at,revoked_at,last_used_at,request_hash'
 
@@ -132,6 +138,8 @@ class KeyStore:
             raise ValueError('Invalid key request')
         if access not in ACCESS_LABELS:
             raise ValueError('Invalid marketplace access')
+        if access in ('catalog_ozon_content','catalog_ozon_prices') and not ozon_development_write_enabled():
+            raise ValueError('Ozon development writes are disabled')
         token = 'mcp_' + secrets.token_urlsafe(32)
         key_id = PREFIXES[access] + secrets.token_hex(12)
         token_hash = hashlib.sha256(token.encode('ascii')).hexdigest()
@@ -195,7 +203,9 @@ def render_section(store, csrf, origin, *, can_create=True):
     """Return the owner settings fragment; no credential is recovered here."""
     request_id = secrets.token_urlsafe(16)
     endpoint = _escape(origin.rstrip('/') + '/mcp')
-    options = ''.join('<option value="'+k+'">'+_escape(v)+'</option>' for k,v in ACCESS_LABELS.items() if k.startswith('catalog_'))
+    options = ''.join('<option value="'+k+'">'+_escape(v)+'</option>' for k,v in ACCESS_LABELS.items()
+                      if k.startswith('catalog_') and
+                      (k not in ('catalog_ozon_content','catalog_ozon_prices') or ozon_development_write_enabled()))
     content = ('<section class="mcp-card settings-block" aria-labelledby="external-mcp-title">'
         '<header class="settings-heading"><div><h2 id="external-mcp-title">Подключение других ИИ</h2>'
         '<p>Подключайте Claude, Grok и ChatGPT с отдельным ключом для каждого приложения.</p></div></header>'
@@ -215,6 +225,7 @@ def render_section(store, csrf, origin, *, can_create=True):
         '<option value="avito">Авито</option><option value="all">Ozon, Wildberries и Авито</option>'+options+'</select></div>'
         '<p class="settings-help">Полный каталог может содержать данные заказов, документы и сведения о покупателях. '
         'Запросы полного каталога подтверждаются в разделе <a href="/settings/catalog">Операции маркетплейсов</a>. '
+        'Для карточек и цен Ozon можно выдать приложению отдельные права. Каждое изменение подтверждается в кабинете. '
         'Отдельный ключ «Отзывы Ozon» позволяет приложению публиковать ответы после предпросмотра '
         'и подтверждения в самом приложении. Выдавайте его только доверенному клиенту.</p>'
         '<button type="submit">Создать ключ</button></form>') if can_create else

@@ -1,9 +1,101 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
 import price_promo_ozon as preview
 
 
 class OzonPricePromotionPreviewTests(unittest.TestCase):
+    def test_scheduled_promotion_requires_checked_date_candidate_and_price(self):
+        date=(datetime.now(timezone.utc)+timedelta(days=2)).replace(microsecond=0).isoformat().replace('+00:00','Z')
+        scheduled=[]
+        def read(operation,inputs):
+            data={
+                'ozon_product_info_list':{'items':[{'id':41,'offer_id':'300221','name':'Lamp','sku':55,
+                    'sources':[{'sku':55,'source':'fbo'}]}]},
+                'ozon_prices_get':{'items':[{'product_id':41,'price':{'price':120,'currency_code':'RUB'}}]},
+                'ozon_get_available_promotions':{'result':[{'id':7,'auto_add_dates':[date]}]},
+                'ozon_post_v2_actions_auto_add_products_candidates':{'products':[{'id':41}], 'total':1},
+                'ozon_actions_candidates_v2':{'products':[{'id':41,'max_action_price':
+                    {'amount':'100','currency':'RUB'}}],'last_id':'','total':1},
+                'ozon_post_v2_actions_auto_add_products_list':{'products':scheduled,'total':len(scheduled)}}
+            return {'http_status':200,'data':data[operation]}
+        args={'action':'schedule_auto_add','product_id':'41','action_id':'7','auto_add_date':date,
+              'price':'90','currency':'RUB','require_identity':True,'allow_auto_schedule':True}
+        result=preview.verified_preview(read,**args)
+        self.assertEqual(result['operation_id'],'ozon_post_v2_actions_auto_add_products_update')
+        self.assertEqual(result['input']['body']['products'][0]['id'],41)
+        self.assertEqual(preview.check_application(read,**{k:v for k,v in args.items() if k not in
+                         ('require_identity','allow_auto_schedule')})['status'],'pending')
+        scheduled.append({'product_id':41,'action_price_to_auto_add':{'amount':'90','currency':'RUB'}})
+        self.assertEqual(preview.check_application(read,**{k:v for k,v in args.items() if k not in
+                         ('require_identity','allow_auto_schedule')})['status'],'matches_current')
+        removed=preview.verified_preview(read,action='schedule_auto_remove',product_id='41',action_id='7',
+                   auto_add_date=date,require_identity=True,allow_auto_schedule=True)
+        self.assertEqual(removed['operation_id'],'ozon_post_v2_actions_auto_add_products_delete')
+        for wrong in (dict(args,price='101'),dict(args,allow_auto_schedule=False),
+                      dict(args,auto_add_date='2020-01-01T00:00:00Z')):
+            with self.assertRaises(ValueError):
+                preview.verified_preview(read,**wrong)
+
+    def test_timer_preview_and_readback_require_explicit_scope(self):
+        expiry='2026-12-30T10:00:00Z'
+        def read(operation, inputs):
+            data = {
+                'ozon_product_info_list': {'items':[{'id':41,'offer_id':'300221','name':'Lamp','sku':55,
+                    'sources':[{'sku':55,'source':'fbo'}]}]},
+                'ozon_prices_get': {'items':[{'product_id':41,'price':{'price':2400,'currency_code':'RUB'}}]},
+                'ozon_post_v1_product_action_timer_status': {'statuses':[{'product_id':41,
+                    'min_price_for_auto_actions_enabled':True,'expired_at':expiry}]}}
+            return {'http_status':200,'data':data[operation]}
+        with self.assertRaises(ValueError):
+            preview.verified_preview(read,action='extend_min_price_timer',product_id='41')
+        proposal=preview.verified_preview(read,action='extend_min_price_timer',product_id='41',
+                                          require_identity=True,allow_timer=True)
+        self.assertEqual(proposal['operation_id'],'ozon_update_price_relevance_timer')
+        self.assertEqual(proposal['input']['body'],{'product_ids':['41']})
+        before=proposal['observations']['timer_before']
+        self.assertEqual(preview.check_application(read,action='extend_min_price_timer',
+                         product_id='41',timer_before=before)['status'],'pending')
+        expiry='2027-01-29T10:00:00Z'
+        after=preview.check_application(read,action='extend_min_price_timer',product_id='41',timer_before=before)
+        self.assertEqual(after['status'],'matches_current')
+        self.assertFalse(after['causality_confirmed'])
+
+    def test_remove_elastic_uses_checked_threshold_not_promo_code_deactivate(self):
+        def read(operation, inputs):
+            data = {
+                'ozon_prices_get': {'items':[{'product_id':41,'price':{'price':120,'currency_code':'RUB'}}]},
+                'ozon_get_available_promotions': {'result':[{'id':7,'is_voucher_action':False,
+                                                              'action_type':'ELASTIC_BOOSTING'}]},
+                'ozon_actions_products_v2': {'products':[{'id':41,'max_action_price':{'amount':'100','currency':'RUB'}}],
+                                               'last_id':'','total':1}}
+            return {'http_status':200,'data':data[operation]}
+        result=preview.verified_preview(read,action='remove',product_id='41',action_id='7',price='101',
+                                         currency='RUB',allow_threshold_removal=True)
+        self.assertEqual(result['operation_id'],'ozon_actions_products_update')
+        self.assertEqual(result['input']['body']['products'][0]['action_price']['amount'],'101')
+        self.assertFalse(result['impact_complete'])
+        self.assertEqual(result['profit_model']['status'],'unknown')
+        with self.assertRaises(ValueError):
+            preview.verified_preview(read,action='remove',product_id='41',action_id='7',price='99',
+                                     currency='RUB',allow_threshold_removal=True)
+        with self.assertRaises(ValueError):
+            preview.verified_preview(read,action='remove',product_id='41',action_id='7',price='101',currency='RUB')
+
+    def test_separate_price_scope_checks_all_product_identifiers(self):
+        def read(operation, inputs):
+            data = {
+                'ozon_product_info_list': {'items':[{'id':41,'offer_id':'300221','name':'Лампа','sku':55,
+                    'sources':[{'sku':55,'source':'fbo'}]}]},
+                'ozon_prices_get': {'items':[{'product_id':41,'price':{'price':2400,'currency_code':'RUB'}}]}}
+            return {'http_status':200,'data':data[operation]}
+        result=preview.verified_preview(read,action='set_seller_price',product_id='41',
+                                        price='2990',currency='RUB',require_identity=True)
+        self.assertEqual(result['targets'],[{'product_id':'41','offer_id':'300221','sku_candidates':['55']}])
+        self.assertEqual(result['observations']['current_seller_price'],2400)
+        self.assertEqual(result['profit_model']['status'],'unknown')
+        self.assertFalse(result['automatic_change'])
+
     def test_empty_repeated_cursor_only_terminates_with_stable_complete_total(self):
         rows = [
             {'products': [{'id': 41}, {'id': 42}], 'last_id': 'next', 'total': 2},

@@ -501,15 +501,22 @@ SELLER_GROUPS = frozenset(('ozon_fbo_reports', 'ozon_fbs_reports', 'ozon_price_a
 V3_SELLER_VIEWS = frozenset(('ozon_balance', 'ozon_buyout', 'ozon_card_quality', 'ozon_compensations', 'ozon_competitor_prices', 'ozon_fbs_errors', 'ozon_fbs_orders', 'ozon_fbs_stocks', 'ozon_market', 'ozon_promotions', 'ozon_questions', 'ozon_removals', 'ozon_supply_acts', 'ozon_supply_slots', 'ozon_wrong_volume', 'wb_balance', 'wb_card_issues', 'wb_claims', 'wb_funnel_history', 'wb_promotions', 'wb_questions', 'wb_seller_info', 'wb_stocks_history', 'wb_tariffs'))
 OZON_MARKING_TOOLS = frozenset(('ozon_product_marking',))
 OZON_REVIEW_READS = frozenset(('ozon_review_info', 'ozon_review_comments'))
+OZON_DEVELOPMENT_READS = frozenset(('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot',
+    'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',
+    'ozon_margin_guard','ozon_promotion_auto_add'))
 
 
 def check_v2_tool_transition(before_names, after_names):
     before_names, after_names = set(before_names), set(after_names)
     removed = before_names - after_names
-    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS) != 58
+    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS) != 58
             or removed not in (frozenset(), SELLER_GROUPS)):
         raise AssertionError('previous marketplace tools disappeared')
     additions = after_names - before_names
+    if additions & OZON_DEVELOPMENT_READS:
+        if additions != OZON_DEVELOPMENT_READS or removed:
+            raise AssertionError('expected all Ozon development reads together')
+        return
     if additions & OZON_REVIEW_READS:
         if additions != OZON_REVIEW_READS or removed:
             raise AssertionError('expected only the two review reads together')

@@ -40,6 +40,84 @@ PUBLIC_TOOLS = {
         ['market','action','input','request_id']),
     'market_price_promo_check': ('Проверяет состояние товара после заявки. Совпадение текущего состояния не доказывает, что его вызвала эта заявка; недоступные или неполные данные остаются неизвестными.',
         {'proposal_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}}, ['proposal_id']),
+    'ozon_card_media_update': (
+        'Готовит заявку на замену и порядок фотографий одного товара. Сначала получите ozon_card_snapshot '
+        'и укажите его revision. Проверьте точный состав и подтвердите заявку в кабинете. '
+        'Доступные HTTPS-изображения проверяются заново до отправки.',
+        {'article':{'type':'string','minLength':1,'maxLength':256},
+         'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'sku':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'expected_revision':{'type':'string','pattern':'^[0-9a-f]{64}$'},
+         'primary_image':{'type':'string','minLength':1,'maxLength':2048},
+         'images':{'type':'array','maxItems':29,'items':{'type':'string','minLength':1,'maxLength':2048}},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['expected_revision','primary_image','images','request_id']),
+    'ozon_card_attributes_update': (
+        'Готовит заявку на точечное обновление простых характеристик по справочнику категории. '
+        'Укажите revision снимка и подтвердите разницу в кабинете.',
+        {'article':{'type':'string','minLength':1,'maxLength':256},
+         'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'sku':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'expected_revision':{'type':'string','pattern':'^[0-9a-f]{64}$'},
+         'attributes':{'type':'array','minItems':1,'maxItems':50,'items':{'type':'object'}},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['expected_revision','attributes','request_id']),
+    'ozon_card_restore': (
+        'Готовит восстановление состава фотографий из сохранённой версии. Сверяет текущую revision. '
+        'Характеристики, цены и другие поля этот запрос не меняет. Требуется подтверждение в кабинете.',
+        {'article':{'type':'string','minLength':1,'maxLength':256},
+         'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'sku':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'expected_revision':{'type':'string','pattern':'^[0-9a-f]{64}$'},
+         'restore_revision':{'type':'string','pattern':'^[0-9a-f]{64}$'},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['expected_revision','restore_revision','request_id']),
+    'ozon_card_update_status': (
+        'Повторно проверяет состояние карточки и модерации после заявки. Совпадение текущих данных '
+        'не доказывает, что их изменила именно заявка.',
+        {'proposal_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}}, ['proposal_id']),
+    'ozon_price_update': (
+        'Готовит проверенные заявки на цену продавца для одного или нескольких товаров Ozon. '
+        'Цена каждого товара, SKU и риск изменения проверяются отдельно. Владелец подтверждает '
+        'каждую заявку в кабинете, результат проверяется через market_price_promo_check.',
+        {'items':{'type':'array','minItems':1,'maxItems':14,'items':{'type':'object',
+            'properties':{'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,15}$'},
+                          'price':{'type':'string','maxLength':15},'currency':{'type':'string','enum':['RUB']}},
+            'required':['product_id','price','currency'],'additionalProperties':False}},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},['items','request_id']),
+    'ozon_min_price_timer': (
+        'Готовит заявку на продление таймера минимальной цены одного товара. Условия и текущий срок '
+        'перепроверяются перед подтверждением владельца, итог сверяется через market_price_promo_check.',
+        {'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,15}$'},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},['product_id','request_id']),
+    'ozon_promotion_auto_add_update': (
+        'Готовит заявку на добавление или удаление товара из запланированного автодобавления в акцию. '
+        'Дата и условия перепроверяются у Ozon. Изменение предельной цены может затронуть другие акции. '
+        'Каждую заявку подтверждает владелец в кабинете.',
+        {'action':{'type':'string','enum':['add','remove']},
+         'product_id':{'type':'string','pattern':'^[1-9][0-9]{0,15}$'},
+         'action_id':{'type':'string','pattern':'^[1-9][0-9]{0,15}$'},
+         'auto_add_date':{'type':'string','maxLength':64},
+         'price':{'type':'string','maxLength':15},'currency':{'type':'string','enum':['RUB']},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['action','product_id','action_id','auto_add_date','request_id']),
+    'ozon_card_experiment_create': (
+        'Сохраняет локальный план последовательного сравнения одной карточки. '
+        'План не меняет Ozon и не является случайным A/B-тестом.',
+        {'sku':{'type':'string','pattern':'^[1-9][0-9]{0,18}$'},
+         'variant_b_image':{'type':'string','minLength':1,'maxLength':2048},
+         'a_from':{'type':'string','format':'date'},'a_to':{'type':'string','format':'date'},
+         'b_from':{'type':'string','format':'date'},'b_to':{'type':'string','format':'date'},
+         'primary_metric':{'type':'string','enum':['units_per_1000_impressions','units_per_1000_card_views',
+                                                   'cart_events_per_card_view']},
+         'minimum_card_views':{'type':'integer','minimum':1,'maximum':10000000},
+         'minimum_ordered_units':{'type':'integer','minimum':1,'maximum':1000000},
+         'request_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{16,80}$'}},
+        ['sku','variant_b_image','a_from','a_to','b_from','b_to','primary_metric','request_id']),
+    'ozon_card_experiment_measure': (
+        'Сравнивает наблюдаемые метрики сохранённого плана, проверяет снимки и недостающие условия. '
+        'При неполных данных или малой выборке возвращает inconclusive.',
+        {'experiment_id':{'type':'string','pattern':'^[0-9a-f]{32}$'}},['experiment_id']),
     ozon_review_reply.CONFIRM_TOOL: (
         'Без confirm_token проверяет отзыв и возвращает предпросмотр без публикации. Покажите товар, отзыв, '
         'точный текст и флаг обработки пользователю. Только после отдельного явного подтверждения повторите '
@@ -57,8 +135,12 @@ PUBLIC_TOOLS = {
          'text':{'type':'string','minLength':1,'maxLength':ozon_review_reply.MAX_TEXT}}, ['review_id','text']),
 }
 READ_TOOLS = frozenset(('market_api_search','market_api_describe','market_api_read'))
-PROPOSAL_TOOLS = frozenset(('market_api_propose','market_price_promo_propose',ozon_review_reply.TOOL,
+PROPOSAL_TOOLS = frozenset(('market_api_propose','market_price_promo_propose',
+                            'ozon_card_media_update','ozon_card_attributes_update','ozon_card_restore','ozon_price_update',
+                            'ozon_min_price_timer','ozon_promotion_auto_add_update',ozon_review_reply.TOOL,
                             ozon_review_reply.CONFIRM_TOOL))
+CARD_TOOLS = frozenset(('ozon_card_media_update','ozon_card_attributes_update','ozon_card_restore'))
+LOCAL_MUTATION_TOOLS = frozenset(('ozon_card_experiment_create',))
 MAX_BYTES = 360 * 1024
 ROUTES = Path(__file__).with_name('market_routes.jsonl')
 DIGITAL_HOST = 'devapi-digital.wildberries.ru'
@@ -116,9 +198,18 @@ def find_route(operation_id):
 
 def available(access):
     if access=='catalog_operations':
-        return PUBLIC_TOOLS.keys() - {ozon_review_reply.CONFIRM_TOOL}
+        return PUBLIC_TOOLS.keys() - {ozon_review_reply.CONFIRM_TOOL,'ozon_card_update_status',
+                                      'ozon_price_update','ozon_min_price_timer','ozon_card_experiment_measure',
+                                      'ozon_promotion_auto_add_update'} - CARD_TOOLS - LOCAL_MUTATION_TOOLS
     if access=='catalog_reviews':
         return (ozon_review_reply.CONFIRM_TOOL,'market_api_status')
+    import external_keys
+    if external_keys.ozon_development_write_enabled():
+        if access=='catalog_ozon_content':
+            return CARD_TOOLS | LOCAL_MUTATION_TOOLS | {'ozon_card_update_status','ozon_card_experiment_measure','market_api_status'}
+        if access=='catalog_ozon_prices':
+            return {'market_price_promo_propose','market_price_promo_check','market_api_status',
+                    'ozon_price_update','ozon_min_price_timer','ozon_promotion_auto_add_update'}
     return READ_TOOLS if access=='catalog_read' else ()
 
 
@@ -268,9 +359,17 @@ def validate(tool, arguments, *, confirmed_review=False):
         ozon_review_reply.validate(arguments['review_id'],arguments['text'])
         if type(arguments.get('mark_review_as_processed',False)) is not bool:
             raise ValueError('Invalid review flag')
+    if tool in CARD_TOOLS:
+        import ozon_card_actions
+        ozon_card_actions.selector(arguments)
+        for name in ('expected_revision','restore_revision'):
+            if name in arguments and not re.fullmatch(r'[0-9a-f]{64}',arguments[name]):
+                raise ValueError('Invalid revision')
     for name in ('proposal_id','request_id'):
         if name in arguments and not re.fullmatch(fields[name]['pattern'],arguments[name]):
             raise ValueError('Invalid reference')
+    if 'experiment_id' in arguments and not re.fullmatch(r'[0-9a-f]{32}',arguments['experiment_id']):
+        raise ValueError('Invalid experiment reference')
     if 'operation_id' not in arguments:
         return
     row = find_route(arguments['operation_id'])

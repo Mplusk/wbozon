@@ -1230,7 +1230,7 @@ class Portal:
                     wait=external_keys.reserve_call(self.login,key_id,operation,args,allowed)
                     if wait:
                         raise external_mcp.MCPToolError('rate_limited',wait,'local_limiter')
-                    if operation in market_catalog.PROPOSAL_TOOLS and not self.login.permit('external-mcp:'+key_id,30,60):
+                    if operation in market_catalog.PROPOSAL_TOOLS | market_catalog.LOCAL_MUTATION_TOOLS and not self.login.permit('external-mcp:'+key_id,30,60):
                         raise external_mcp.MCPToolError('rate_limited',60,'local_limiter')
                     if operation=='market_api_search':
                         return market_catalog.search(args)
@@ -1240,8 +1240,28 @@ class Portal:
                         return market_actions.Store(self,subject=subject).propose(key_id,args)
                     if operation=='market_price_promo_propose':
                         return market_actions.Store(self,subject=subject).propose_checked(key_id,args)
+                    if operation=='ozon_price_update':
+                        return market_actions.Store(self,subject=subject).propose_price_batch(key_id,args)
+                    if operation=='ozon_min_price_timer':
+                        return market_actions.Store(self,subject=subject).propose_checked(key_id,
+                            {'market':'ozon','action':'extend_min_price_timer',
+                             'input':{'product_id':args['product_id']},'request_id':args['request_id']})
+                    if operation=='ozon_promotion_auto_add_update':
+                        return market_actions.Store(self,subject=subject).propose_checked(key_id,
+                            {'market':'ozon','action':'schedule_auto_'+args['action'],
+                             'input':{k:v for k,v in args.items() if k not in ('action','request_id')},
+                             'request_id':args['request_id']})
                     if operation=='market_price_promo_check':
                         return market_actions.Store(self,subject=subject).check_checked(key_id,args['proposal_id'])
+                    if operation in market_catalog.CARD_TOOLS:
+                        action={'ozon_card_media_update':'media','ozon_card_attributes_update':'attributes',
+                                'ozon_card_restore':'restore'}[operation]
+                        return market_actions.Store(self,subject=subject).propose_card(key_id,args,action)
+                    if operation=='ozon_card_update_status':
+                        return market_actions.Store(self,subject=subject).check_card(key_id,args['proposal_id'])
+                    if operation in ('ozon_card_experiment_create','ozon_card_experiment_measure'):
+                        return market_actions.Store(self,subject=subject).card_experiment(
+                            key_id,args,'create' if operation.endswith('_create') else 'measure')
                     if operation==ozon_review_reply.TOOL:
                         return market_actions.Store(self,subject=subject).propose_review_reply(key_id,args)
                     if operation==ozon_review_reply.CONFIRM_TOOL:

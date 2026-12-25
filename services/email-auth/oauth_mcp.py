@@ -217,7 +217,7 @@ class OAuthStore:
             except sqlite3.IntegrityError: raise OAuthError('invalid_request') from None
             c.execute('DELETE FROM oauth_codes WHERE expires<=?',(now,))
             scope=row[4]
-            if external_keys.access_for_key(key_id)!='catalog_operations':
+            if external_keys.access_for_key(key_id) not in ('catalog_operations','catalog_ozon_content','catalog_ozon_prices'):
                 scope=' '.join(k for k in scope.split() if k!=PROPOSE)
             if external_keys.access_for_key(key_id)!='catalog_reviews':
                 scope=' '.join(k for k in scope.split() if k!=REPLY)
@@ -294,6 +294,8 @@ class OAuthStore:
         access=external_keys.access_for_key(row[0])
         if access=='catalog_operations' and PROPOSE not in row[1].split():
             access='catalog_read'
+        if access in ('catalog_ozon_content','catalog_ozon_prices') and PROPOSE not in row[1].split():
+            access='ozon_dev_read'
         if access=='catalog_reviews' and REPLY not in row[1].split():
             access='reviews_read'
         # A refresh rotates the token but preserves the authenticated client.
@@ -349,7 +351,8 @@ def handle(environ,start,store,keys,origin):
             page=('<main id="content"><h1>Подключить '+html.escape(platform)+'</h1><p>Приложение '
                 +html.escape(name)+' запрашивает чтение площадок, выбранных для вашего ключа MCP. Для ключа Авито это объявления, заказы, статистика и переписка. '
                 'Полный каталог может содержать документы и данные покупателей. Право mcp:propose позволяет направить запрос на изменение. Каждую отправку отдельно подтверждает владелец в кабинете. '
-                'С ключом «Отзывы Ozon» право mcp:review-reply позволяет приложению публиковать ответы и по вашему выбору отмечать отзыв обработанным. Подтверждение выполняется в приложении.</p><form method="post" action="/oauth/authorize">'
+                'С ключом «Отзывы Ozon» право mcp:review-reply позволяет приложению публиковать ответы и по вашему выбору отмечать отзыв обработанным. Подтверждение выполняется в приложении. '
+                'Раздельные ключи карточек и цен Ozon разрешают готовить заявки своей категории. Отправку каждой заявки подтверждает владелец в кабинете.</p><form method="post" action="/oauth/authorize">'
                 '<input type="hidden" name="csrf" value="'+nonce+'"><input type="hidden" name="ticket" value="'+ticket+'"><label for="mcp-key">Ключ MCP из кабинета</label>'
                 '<input id="mcp-key" type="password" name="key" required autocomplete="off" maxlength="47">'
                 '<button>Разрешить доступ</button></form><p><a href="/settings">Открыть настройки ключей</a></p></main>')

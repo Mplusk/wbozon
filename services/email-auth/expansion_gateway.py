@@ -767,6 +767,15 @@ def _summary(name, data):
 
 
 def execute(name, args, creds, directory, deadline):
+    if name == "ozon_funnel_daily":
+        market_specs.validate(name, args)
+        values = execute("ozon_sku_daily", dict(args,include_funnel=True), creds, directory, deadline)
+        values["tool"] = name
+        return values
+    import ozon_development
+    if name in ozon_development.TOOLS:
+        market_specs.validate(name, args)
+        return ozon_development.read(name,args,creds,directory,deadline)
     if name in market_specs.seller_views.VIEWS:
         return market_specs.seller_views.execute(name,args,creds,directory,deadline)
     if (name=="wb_retentions" and args.get("retention_type","all")!="penalty" or

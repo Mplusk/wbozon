@@ -104,6 +104,10 @@ def admission(service, work, phase, state):
                     if access == 'catalog_reviews':
                         assert expected == {'ozon_reviews','ozon_review_info','ozon_review_comments',
                                             'ozon_review_reply','market_api_status'}
+                if 'ozon_card_media_update' in market_catalog.PUBLIC_TOOLS and access in ('catalog_read','catalog_operations'):
+                    expected.update(('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot',
+                        'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',
+                        'ozon_margin_guard','ozon_promotion_auto_add'))
             else:
                 import avito_mcp
                 expected = set(getattr(avito_mcp,'PUBLIC_CONTRACTS',avito_mcp.CONTRACTS)) | (marketplaces if access == 'all' else set())

@@ -144,7 +144,11 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(catalog.routes()['wb_get_adv_start']['category'],'write')
         self.assertEqual(catalog.routes()['ozon_post_v1_fbp_order_direct_timeslot_edit']['category'],'write')
         for access,expected in [('marketplaces',set()),('avito',set()),('all',set()),
-                                ('catalog_read',set(catalog.READ_TOOLS)),('catalog_operations',set(catalog.PUBLIC_TOOLS)-{'ozon_review_reply'}),
+                                ('catalog_read',set(catalog.READ_TOOLS)),('catalog_operations',set(catalog.PUBLIC_TOOLS)-
+                                 {'ozon_review_reply','ozon_card_media_update','ozon_card_attributes_update',
+                                  'ozon_card_restore','ozon_card_update_status','ozon_price_update','ozon_min_price_timer',
+                                  'ozon_card_experiment_create','ozon_card_experiment_measure',
+                                  'ozon_promotion_auto_add_update'}),
                                 ('catalog_reviews',{'ozon_review_reply','market_api_status'})]:
             _,token=self.key(access)
             listed=json.loads(self.mcp({'jsonrpc':'2.0','id':1,'method':'tools/list'},token)['body'])

@@ -31,6 +31,7 @@ FIELDS = {
     "article": TEXT,
     "nm_id": ID,
     "sku": ID,
+    "product_id": ID,
     "skus": array(ID, 100),
     "offer_ids": array(TEXT, 100),
     "date_from": DATE,
@@ -51,6 +52,8 @@ FIELDS = {
     "report_scope": choices("unanswered", "answered", "archive"),
     "review_status": choices("ALL","NEW","VIEWED","PROCESSED"),
     "review_id": {"type":"string","maxLength":128,"pattern":r"^\S+$"},
+    "action_id": ID,
+    "auto_add_date": TEXT,
     "include_count": {"type":"boolean"},
     "include_seller_reply": {"type":"boolean"},
     "task_id": TEXT,
@@ -69,6 +72,7 @@ FIELDS = {
     "min_batch_units": integer(1, 100000),
     "month": {"type":"string", "pattern":r"^[0-9]{4}-(?:0[1-9]|1[0-2])$", "maxLength":7},
     "cost_per_unit": {"type":"string", "pattern":r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$", "maxLength":19},
+    "target_price": {"type":"string", "pattern":r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$", "maxLength":15},
     "currency": {"type":"string", "pattern":r"^[A-Z]{3}$", "maxLength":3},
     "previous_from": DATE, "previous_to": DATE,
     "query": TEXT, "nm_ids": array(ID, 50), "vendor_codes": array(TEXT, 50),
@@ -157,6 +161,40 @@ TOOLS = {
         "date_from date_to sku article offset limit include_funnel archive",
         "date_from date_to",
     ),
+    "ozon_funnel_daily": (
+        "Дневная воронка Ozon из ozon_sku_daily. Отсутствующие показатели и пропуски периода остаются неизвестными.",
+        "date_from date_to sku article offset limit archive", "date_from date_to"),
+    "ozon_card_snapshot": (
+        "Точный снимок одной карточки Ozon по артикулу, product_id или SKU. Возвращает характеристики, медиа, "
+        "упаковочные размеры, модерацию, источники и revision. Подписанные и приватные ссылки скрываются. "
+        "Неполный снимок нельзя считать основанием для полной замены товара.",
+        "article product_id sku", ""),
+    "ozon_card_history": (
+        "История сохранённых зашифрованных снимков карточки одного товара. Только фактические наблюдения.",
+        "article product_id sku date_from date_to limit offset", ""),
+    "ozon_price_snapshot": (
+        "Наблюдение цены продавца, комиссии, автоакций и таймера минимальной цены одного товара Ozon. "
+        "Цена покупателя и причина изменения не предполагаются.",
+        "article product_id sku", ""),
+    "ozon_price_history": (
+        "Зашифрованная история наблюдений цены одного товара. Источник изменения unknown без подтверждения Ozon.",
+        "article product_id sku date_from date_to limit offset", ""),
+    "ozon_search_queries": (
+        "Поисковые запросы собственного SKU из отдельного источника Ozon. mode=summary — итоги, "
+        "mode=details — запросы. offset — номер страницы с нуля. Не вычисляет CTR по разным показателям.",
+        "sku date_from date_to limit offset", "sku date_from date_to"),
+    "ozon_search_market": (
+        "Общерыночные поисковые запросы Ozon по тексту или популярности. Доступ может требовать Premium Pro. "
+        "Этот источник проверяется независимо от запросов собственного товара.",
+        "query limit offset", ""),
+    "ozon_promotion_auto_add": (
+        "Одна страница товаров, запланированных к автодобавлению в указанную акцию Ozon и дату. "
+        "Дата должна включать часовой пояс. offset передаётся для следующей страницы.",
+        "action_id auto_add_date sku limit offset", "action_id auto_add_date"),
+    "ozon_margin_guard": (
+        "Сравнение текущей цены продавца с заданной целью в рублях. Причина отклонения и прибыль неизвестны, "
+        "пока не подтверждены все расходы. Ничего не меняет.",
+        "article product_id sku target_price currency", "target_price currency"),
     "wb_finance_report": (
         "Детализация реализации WB с расходами и показателями на проданную единицу по артикулу и валюте. Категория Финансы.",
         "date_from date_to article nm_id cursor limit offset archive",
@@ -252,7 +290,7 @@ FAST_SELLER_READS = frozenset({
 })
 RESUMABLE_READS = (frozenset(seller_views.VIEWS) - FAST_SELLER_READS) | {
     "unit_economics", "sales_drop_check", "supply_plan", "wb_retentions", "wb_ads",
-    "ozon_reviews", "ozon_delivery_time", "wb_acceptance_slots", "ozon_stocks_by_cluster",
+    "ozon_reviews", "ozon_delivery_time", "wb_acceptance_slots", "ozon_stocks_by_cluster", "ozon_funnel_daily",
     "ozon_stocks_analytics", "ozon_sku_daily", "wb_orders", "wb_sales",
 }
 for _name in RESUMABLE_READS:
@@ -319,6 +357,15 @@ def validate(name, args):
         raise ValueError("Invalid tool arguments")
     if not all(_valid(value, props[k]) for k, value in args.items()):
         raise ValueError("Invalid parameter value")
+    if name in ("ozon_card_snapshot","ozon_card_history","ozon_price_snapshot","ozon_price_history","ozon_margin_guard"):
+        if sum(k in args for k in ("article","product_id","sku")) != 1:
+            raise ValueError("Choose exactly one product identifier")
+    if name == "ozon_margin_guard" and args.get("currency") != "RUB":
+        raise ValueError("Specify RUB explicitly")
+    if name == "ozon_promotion_auto_add":
+        timestamp=datetime.fromisoformat(args["auto_add_date"].replace("Z","+00:00"))
+        if timestamp.utcoffset() is None:
+            raise ValueError("Date requires a timezone")
     if name == "wb_funnel":
         if "cursor" in args and (not args.get("group_by") or "offset" in args):
             raise ValueError("Use a grouped funnel cursor without offset")
@@ -331,7 +378,7 @@ def validate(name, args):
         raise ValueError("Conflicting SKU selectors")
     if "nm_id" in args and "nm_ids" in args and {str(args["nm_id"])} != set(map(str,args["nm_ids"])):
         raise ValueError("Conflicting WB selectors")
-    if ("cost_per_unit" in args) != ("currency" in args):
+    if name != "ozon_margin_guard" and ("cost_per_unit" in args) != ("currency" in args):
         raise ValueError("Unit cost requires its currency")
     if "probe_arguments" in args and (not args.get("tool_name") or args["tool_name"]=="mcp_health"):
         raise ValueError("Select another tool to probe")
@@ -348,7 +395,7 @@ def validate(name, args):
             "wb_ads_finance": 31,
             "ozon_ads": 62,
         }.get(name, 365)
-        if name in ("wb_orders","wb_sales","ozon_sku_daily","wb_finance_report"):
+        if name in ("wb_orders","wb_sales","ozon_sku_daily","ozon_funnel_daily","wb_finance_report"):
             limit=1827
         if not 1 <= days <= limit:
             raise ValueError("Period out of range")

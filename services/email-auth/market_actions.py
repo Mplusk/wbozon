@@ -18,6 +18,7 @@ import market_catalog
 import market_health
 import market_transport
 import ozon_review_reply
+import external_keys
 from ui import document
 
 
@@ -46,14 +47,29 @@ CHECKED_PRICE_ROUTES = frozenset((
     ('api-seller.ozon.ru','POST','/v1/product/import/prices'),
     ('api-seller.ozon.ru','POST','/v1/actions/products/update'),
     ('api-seller.ozon.ru','POST','/v2/actions/products/deactivate'),
+    ('api-seller.ozon.ru','POST','/v1/product/action/timer/update'),
+    ('api-seller.ozon.ru','POST','/v2/actions/auto-add/products/update'),
+    ('api-seller.ozon.ru','POST','/v2/actions/auto-add/products/delete'),
     ('discounts-prices-api.wildberries.ru','POST','/api/v2/upload/task'),
     ('dp-calendar-api.wildberries.ru','POST','/api/v1/calendar/promotions/upload'),
 ))
+CARD_ROUTES = frozenset(('/v2/product/pictures/import','/v1/product/pictures/import',
+                         '/v1/product/attributes/update','/v3/product/import',
+                         '/v1/product/import-by-sku','/v1/product/update/offer-id'))
 
 
 def checked_price_route(row):
     return any((row.get('host'),row.get('method'),path) in CHECKED_PRICE_ROUTES
                for path in (row.get('path'),row.get('official_path')) if path)
+
+
+def card_route(row):
+    return row.get('market') == 'ozon' and row.get('method') == 'POST' and any(
+        path in CARD_ROUTES for path in (row.get('path'),row.get('official_path')) if path)
+
+
+def checked_contract(row, request):
+    return _version([row,'checked_card_v1' if request.get('market')=='ozon_card' else 'checked_price_v1'])
 
 
 class ActionError(ValueError):
@@ -289,10 +305,19 @@ class Store:
     def propose(self,key,args,*,checked=None,review_account=None):
         scoped=review_account is not None
         market_catalog.validate('market_api_propose',args,confirmed_review=scoped)
-        if (not key.startswith('rv_' if scoped else 'cp_') or not self.portal.external_keys.active(key)
+        card_checked = bool(checked and checked['request'].get('market')=='ozon_card')
+        price_scoped = bool(checked and checked['request'].get('market')=='ozon' and key.startswith('op_'))
+        content_scoped = bool(card_checked and key.startswith('oc_'))
+        allowed_key = key.startswith('rv_' if scoped else 'cp_') or price_scoped or content_scoped
+        if ((price_scoped or content_scoped) and not external_keys.ozon_development_write_enabled()
+                or not allowed_key or not self.portal.external_keys.active(key)
                 or scoped and args['operation_id']!=ozon_review_reply.OPERATION):
             raise ActionError('Для регистрации запроса нужен ключ с правом предложений.')
         row=market_catalog.routes()[args['operation_id']]
+        if card_route(row) and not card_checked:
+            raise ActionError('Для изменения карточки нужен отдельный проверенный предпросмотр.')
+        if card_checked and (not content_scoped or not card_route(row)):
+            raise ActionError('Для карточки нужен отдельный ключ с правом работы с содержимым.')
         if checked_price_route(row) and checked is None:
             raise ActionError('Для цен и участия в акции используйте market_price_promo_propose с проверкой площадки.')
         identity=fingerprint(row['operation_id'],args['input'])
@@ -341,7 +366,7 @@ class Store:
             pid=secrets.token_hex(16)
             db.execute('INSERT INTO proposals VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
                        (pid,key,args['request_id'],row['operation_id'],identity,
-                        _version([row,'checked_price_v1']) if checked else _contract_version(row),slot,version,
+                        checked_contract(row,checked['request']) if checked else _contract_version(row),slot,version,
                         self.now(),self.now()+900,'pending',self.encrypt(pid,'input',args['input'])))
             if checked:
                 db.execute('INSERT INTO checked_price_proposals VALUES (?,?)',
@@ -353,8 +378,8 @@ class Store:
                 self.event(db,pid,'mcp_client:'+self.subject)
             return self.receipt(db.execute('SELECT * FROM proposals WHERE id=?',(pid,)).fetchone())
 
-    def checked_read(self,creds):
-        deadline=time.monotonic()+15
+    def checked_read(self,creds,deadline=None):
+        deadline=min(time.monotonic()+15,deadline) if deadline is not None else time.monotonic()+15
         def read(operation_id,inputs):
             args={'operation_id':operation_id,'input':inputs}
             market_catalog.validate('market_api_read',args)
@@ -378,10 +403,12 @@ class Store:
                 time.sleep(delay+.05)
         return read
 
-    def propose_checked(self,key,args):
+    def propose_checked(self,key,args,*,deadline=None):
         import price_promo_ozon
         import price_promo_wb
-        if not key.startswith('cp_') or not self.portal.external_keys.active(key):
+        scoped=key.startswith('op_') and external_keys.ozon_development_write_enabled()
+        if (not (key.startswith('cp_') or scoped) or not self.portal.external_keys.active(key)
+                or scoped and args['market']!='ozon'):
             raise ActionError('Для заявки нужен активный ключ с правом предложений.')
         market=args['market']
         module=price_promo_ozon if market=='ozon' else price_promo_wb
@@ -411,7 +438,12 @@ class Store:
         if market=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
             raise ActionError('Для проверяемых цен и акций WB нужен персональный или сервисный токен: интервалы базового токена не позволяют проверить данные и отправить запрос до истечения заявки.')
         try:
-            preview=module.verified_preview(self.checked_read(creds),action=args['action'],**args['input'])
+            read=self.checked_read(creds,deadline)
+            preview=module.verified_preview(read,action=args['action'],
+                **args['input'],**({'require_identity':True,'allow_threshold_removal':True,'allow_timer':True,
+                                    'allow_auto_schedule':True} if scoped else {}))
+            if scoped:
+                self.card_permission(creds,preview['operation_id'],read=read)
         except Exception:
             raise ActionError('Не удалось проверить актуальные условия площадки. Заявка не создана.') from None
         result=self.propose(key,{'operation_id':preview['operation_id'],'input':preview['input'],
@@ -424,6 +456,185 @@ class Store:
         result['preview']=self.decrypt(result['proposal_id'],'checked-price',stored[0])['preview']
         result['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+result['proposal_id']
         return result
+
+    def card_reader(self,creds):
+        read=self.checked_read(creds)
+        def call(name,args):
+            if name=='market_api_read':
+                return read(args['operation_id'],args['input'])
+            if name=='ozon_sku_daily':
+                return self.portal.read_gateway(name,args,creds,report_subject=self.subject)
+            if name not in ('ozon_card_snapshot','ozon_card_history'):
+                raise ActionError('Неподдерживаемое чтение карточки.')
+            if self.portal.gateway is self.portal.native_provider:
+                return self.portal.native_provider(name,args,creds,self.portal.finance_gate_dir)
+            return self.portal.gateway(name,args,creds)
+        return call
+
+    def card_experiment(self,key,args,operation):
+        import ozon_experiments
+        if (not key.startswith('oc_') or not self.portal.external_keys.active(key)
+                or not external_keys.ozon_development_write_enabled()):
+            raise ActionError('Нужен включённый отдельный ключ для карточек Ozon.')
+        _,creds,_=self.account(market_catalog.routes()['ozon_update_characteristics'])
+        try:
+            if operation=='create':
+                with exclusive(self.path+'.experiments.lock'):
+                    return ozon_experiments.create(self.card_reader(creds),self,key,args,creds)
+            return ozon_experiments.measure(self.card_reader(creds),self,key,args['experiment_id'],creds)
+        except ValueError:
+            raise ActionError('План или данные эксперимента не прошли проверку.') from None
+
+    def propose_price_batch(self,key,args):
+        import price_promo_ozon
+        if (not key.startswith('op_') or not self.subject or not self.portal.external_keys.active(key)
+                or not external_keys.ozon_development_write_enabled()):
+            raise ActionError('Нужен включённый отдельный ключ для цен Ozon.')
+        products=set()
+        for item in args['items']:
+            preview=price_promo_ozon.preview_price_change(**item)
+            product=preview['input']['body']['prices'][0]['product_id']
+            if product in products:
+                raise ActionError('Товар повторяется в списке.')
+            products.add(product)
+        batch='price_batch:'+_version([key,self.subject,args['request_id']])+':'
+        payload=_version(args['items'])
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            existing=db.execute('SELECT event FROM events WHERE proposal IS NULL AND event LIKE ?',(batch+'%',)).fetchall()
+            if any(row['event']!=batch+payload for row in existing):
+                raise ActionError('Этот request_id уже использован для другого состава.')
+            if not existing:
+                self.event(db,None,batch+payload)
+        results=[]
+        deadline=time.monotonic()+20
+        for item in args['items']:
+            if time.monotonic()>=deadline:
+                results.append({'product_id':item['product_id'],'status':'not_attempted',
+                                'reason':'batch_time_budget_exhausted'})
+                continue
+            request_id='price_'+_version([key,self.subject,args['request_id'],item['product_id']])
+            try:
+                result=self.propose_checked(key,{'market':'ozon','action':'set_seller_price',
+                                                 'input':item,'request_id':request_id},deadline=deadline)
+                results.append({'product_id':item['product_id'],**result})
+            except (ActionError,ValueError):
+                results.append({'product_id':item['product_id'],'status':'action_unavailable',
+                                'reason':'product_preview_unavailable'})
+        pending=any(x['status']=='pending' for x in results)
+        return {'status':'preview' if all(x['status']=='pending' for x in results) else
+                         'already_processed' if all(x['status'] in ('accepted','unknown','denied','held') for x in results)
+                         else 'partial',
+                'items':results,'requires_user_confirmation':pending,
+                'confirmation_scope':'each_proposal','publication_status':'not_sent'}
+
+    def card_permission(self,creds,operation,*,read=None):
+        response=(read or self.checked_read(creds))('ozon_post_v1_roles',{})
+        roles=response.get('data',{}).get('roles')
+        route=market_catalog.routes()[operation]
+        if (response.get('http_status')!=200 or not isinstance(roles,list) or
+                not all(isinstance(r,dict) and isinstance(r.get('methods'),list) for r in roles) or
+                not any(route['path'] in r['methods'] for r in roles)):
+            raise ActionError('Ozon не подтвердил право ключа на эту операцию.')
+
+    def propose_card(self,key,args,action):
+        import ozon_card_actions
+        if (not key.startswith('oc_') or not self.portal.external_keys.active(key)
+                or not external_keys.ozon_development_write_enabled()):
+            raise ActionError('Нужен включённый отдельный ключ для карточек Ozon.')
+        request={'market':'ozon_card','action':action,'input':{k:v for k,v in args.items() if k!='request_id'}}
+        with self.db() as db:
+            self.cleanup(db)
+            old=db.execute('SELECT * FROM proposals WHERE key_id=? AND request_id=?',(key,args['request_id'])).fetchone()
+            if old:
+                self.require_client(db,old['id'])
+                saved=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(old['id'],)).fetchone()
+                if not saved or self.decrypt(old['id'],'checked-price',saved[0])['request']!=request:
+                    raise ActionError('Этот request_id использован для другой заявки.')
+                result=self.receipt(old)
+                result['preview']=self.decrypt(old['id'],'checked-price',saved[0])['preview']
+                result['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+old['id']
+                return result
+        operation='ozon_update_characteristics' if action=='attributes' else 'ozon_post_v2_product_pictures_import'
+        slot,creds,version=self.account(market_catalog.routes()[operation])
+        try:
+            self.card_permission(creds,operation)
+            checked=ozon_card_actions.preview(self.card_reader(creds),action,request['input'])
+        except ozon_card_actions.CardConflict as exc:
+            return {'status':'conflict','reason':'card_changed','current_revision':exc.revision}
+        except Exception:
+            raise ActionError('Не удалось проверить карточку или изображения. Запись не выполнялась.') from None
+        result=self.propose(key,{'operation_id':checked['operation_id'],'input':checked['input'],
+                                 'request_id':args['request_id']},
+            checked={'slot':slot,'version':version,'request':request,'preview':checked})
+        result.update(preview=checked,approval_url=self.portal.login.origin+'/settings/catalog#proposal-'+result['proposal_id'])
+        return result
+
+    def owner_confirmation_token(self,p,csrf):
+        token=secrets.token_urlsafe(32)
+        hashed=_version([p['id'],p['key_id'],p['slot'],p['version'],p['fingerprint'],csrf,token])
+        with self.db() as db:
+            row=db.execute("SELECT 1 FROM proposals WHERE id=? AND status='pending' AND expires>?",(p['id'],self.now())).fetchone()
+            if not row:
+                raise ActionError('Запрос отсутствует или просрочен.')
+            self.event(db,p['id'],'owner_token:'+hashed)
+        return token
+
+    def owner_token_valid(self,db,p,fields):
+        token=fields.get('confirm_token','')
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',token):
+            return False
+        hashed=_version([p['id'],p['key_id'],p['slot'],p['version'],p['fingerprint'],fields.get('csrf',''),token])
+        return bool(db.execute('SELECT 1 FROM events WHERE proposal=? AND event=?',
+                               (p['id'],'owner_token:'+hashed)).fetchone())
+
+    def check_card(self,key,pid):
+        with self.db() as db:
+            row=db.execute('SELECT * FROM proposals WHERE id=? AND key_id=?',(pid,key)).fetchone()
+            proof=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+            if not row or not proof:
+                raise ActionError('Запрос карточки не найден.')
+            self.require_client(db,pid)
+            details=self.decrypt(pid,'checked-price',proof[0])
+            row=dict(row)
+        if details['request'].get('market')!='ozon_card':
+            raise ActionError('Этот запрос не относится к карточке.')
+        if row['status'] not in ('accepted','unknown'):
+            return {'proposal_id':pid,'proposal_status':row['status'],
+                    'verification':{'status':'unknown','reason':'not_dispatched'}}
+        route=market_catalog.routes()[row['operation']]
+        slot,creds,version=self.account(route)
+        if slot!=row['slot'] or version!=row['version']:
+            return {'proposal_id':pid,'proposal_status':row['status'],
+                    'verification':{'status':'unknown','reason':'credential_changed'}}
+        try:
+            import ozon_card_actions
+            result=self.card_reader(creds)('ozon_card_snapshot',ozon_card_actions.selector(details['request']['input']))
+            card,=result['items']
+            verification=ozon_card_actions.verify(details['preview'],card)
+        except Exception:
+            verification={'status':'unknown','reason':'readback_unavailable','causality_confirmed':False}
+        else:
+            outcome=self.decrypt(pid,'result',row['result']) if row['result'] else {}
+            try:
+                task=ozon_card_actions.task_status(self.checked_read(creds),details['preview'],outcome)
+            except Exception:
+                task={'status':'unknown','reason':'task_status_unavailable'}
+            verification['provider_task']=task
+            if details['request']['action'] in ('media','restore'):
+                try:
+                    pictures=ozon_card_actions.media_status(self.checked_read(creds),card)
+                except Exception:
+                    pictures={'status':'unknown','reason':'pictures_read_unavailable'}
+                verification['pictures']=pictures
+            else:
+                pictures=None
+            if task['status']=='failed' or (pictures and pictures['status']=='rejected'):
+                verification.update(status='rejected',reason='provider_reported_error')
+            elif verification['status']=='verified' and (task['status']!='imported' or
+                    (pictures and pictures['status']!='current_matches')):
+                verification.update(status='partially_verified',reason='task_or_pictures_not_confirmed')
+        return {'proposal_id':pid,'proposal_status':row['status'],'verification':verification}
 
     def receipt(self,row):
         result=dict(proposal_id=row['id'],operation_id=row['operation'],status=row['status'],
@@ -497,6 +708,8 @@ class Store:
                     'verification':{'status':'unknown','reason':'credential_changed','causality_confirmed':False}}
         module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
         values=dict(request['input'])
+        if request['market']=='ozon' and request['action']=='extend_min_price_timer':
+            values['timer_before']=self.decrypt(pid,'checked-price',proof[0])['preview']['observations']['timer_before']
         if request['market']=='wb':
             provider_data=outcome.get('data')
             provider_data=provider_data.get('data') if isinstance(provider_data,dict) else None
@@ -549,6 +762,10 @@ class Store:
                 candidate=db.execute('SELECT * FROM proposals WHERE id=?',(pid,)).fetchone()
                 stored=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
                 stopped=db.execute('SELECT paused FROM control WHERE id=1').fetchone()[0]
+                if candidate and candidate['status']=='pending' and candidate['key_id'].startswith(('oc_','op_')):
+                    if (not external_keys.ozon_development_write_enabled() or
+                            not self.owner_token_valid(db,candidate,fields)):
+                        raise ActionError('Подтвердите действующие условия в кабинете.')
             if candidate and candidate['status']=='pending' and stored:
                 if stopped or fields.get('confirm')!='yes' or not hmac.compare_digest(fields.get('fingerprint',''),candidate['fingerprint']):
                     raise ActionError('Проверьте параметры и разрешение на отправку.')
@@ -563,10 +780,17 @@ class Store:
                 request=details['request']
                 if request['market']=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
                     raise ActionError('Для проверки и отправки нужен персональный или сервисный токен WB.')
-                import price_promo_ozon, price_promo_wb
+                import price_promo_ozon, price_promo_wb, ozon_card_actions
                 module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
                 try:
-                    verified_current=module.verified_preview(self.checked_read(creds),action=request['action'],**request['input'])
+                    if request['market']=='ozon_card' or candidate['key_id'].startswith('op_'):
+                        self.card_permission(creds,candidate['operation'])
+                    verified_current=(ozon_card_actions.preview(self.card_reader(creds),request['action'],request['input'])
+                                      if request['market']=='ozon_card' else
+                                      module.verified_preview(self.checked_read(creds),action=request['action'],
+                                          **request['input'],**({'require_identity':True,'allow_threshold_removal':True,
+                                              'allow_timer':True,'allow_auto_schedule':True}
+                                           if candidate['key_id'].startswith('op_') else {})))
                 except Exception:
                     raise ActionError('Не удалось повторно проверить данные площадки. Отправка не выполнена.') from None
                 if request['market']=='wb':
@@ -603,9 +827,17 @@ class Store:
                 elif review_digest is not None:
                     raise ActionError('Подтверждение не соответствует заявке.')
                 check=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
+                details=self.decrypt(pid,'checked-price',check[0]) if check else None
                 if row and checked_price_route(row) and not check:
                     raise ActionError('Старая заявка не содержит проверки площадки. Отклоните её и создайте новую.')
-                contract=_version([row,'checked_price_v1']) if check and row else _contract_version(row) if row else ''
+                if row and card_route(row) and (not check or details['request'].get('market')!='ozon_card'):
+                    raise ActionError('Изменение карточки требует проверенного предпросмотра.')
+                if p['key_id'].startswith(('oc_','op_')):
+                    if not external_keys.ozon_development_write_enabled():
+                        raise ActionError('Изменения Ozon остановлены.')
+                    if not self.owner_token_valid(db,p,fields):
+                        raise ActionError('Подтвердите действующие условия в кабинете.')
+                contract=checked_contract(row,details['request']) if check and row else _contract_version(row) if row else ''
                 if (action!='approve' or row is None or row['category']!='write' or not hmac.compare_digest(contract,p['contract'])
                         or not hmac.compare_digest(fields.get('fingerprint',''),p['fingerprint']) or fields.get('confirm')!='yes'):
                     raise ActionError('Проверьте актуальные параметры и подтвердите отправку.')
@@ -626,7 +858,6 @@ class Store:
                     if (verified_blob is None or not hmac.compare_digest(bytes(check[0]),verified_blob)
                             or verified_version!=version or verified_current is None):
                         raise ActionError('Результат проверки устарел. Повторите подтверждение.')
-                    details=self.decrypt(pid,'checked-price',check[0])
                     if not hmac.compare_digest(_version(verified_current),_version(details['preview'])):
                         raise ActionError('Данные площадки изменились. Создайте и проверьте новую заявку.')
                 if ozon_review_reply.is_reply_route(row):
@@ -666,7 +897,8 @@ class Store:
 
 def publication(row):
     return row.get('requires_rights',False) or row['path'] in ('/v3/product/import','/v1/product/import-by-sku','/v1/product/unarchive',
-        '/v2/product/pictures/import','/v1/product/attributes/update','/content/v2/cards/upload','/content/v2/cards/update',
+        '/v2/product/pictures/import','/v1/product/attributes/update',
+        '/content/v2/cards/upload','/content/v2/cards/update',
         '/content/v2/cards/recover','/content/v2/cards/upload/add','/content/v3/media/file','/content/v3/media/save')
 
 
@@ -744,6 +976,8 @@ def owner_page(store,csrf,fresh):
             content+='<details><summary>Результат</summary><pre>'+esc(_json(display_inputs(store.decrypt(p['id'],'result',p['result']))))+'</pre></details>'
         if fresh and p['status']=='pending' and row:
             fields=pid+'<input type="hidden" name="fingerprint" value="'+esc(p['fingerprint'])+'"><label><input type="checkbox" name="confirm" value="yes" required>Подтверждаю отправку этих параметров в кабинет площадки</label>'
+            if p['key_id'].startswith(('oc_','op_')) and external_keys.ozon_development_write_enabled():
+                fields+='<input type="hidden" name="confirm_token" value="'+esc(store.owner_confirmation_token(p,csrf))+'">'
             if publication(row):
                 fields+='<label><input type="checkbox" name="rights" value="yes" required>Права на модель улажены</label>'
             if p['key_id'].startswith('rv_'):
@@ -765,7 +999,7 @@ def handle(portal,e,method,session,now,body,reply,start):
         return reply(owner_page(store,session[1],fresh))
     if e.get('HTTP_ORIGIN')!=portal.login.origin:
         return reply('Forbidden','403 Forbidden')
-    fields=parse_qs(body('application/x-www-form-urlencoded'),max_num_fields=7,keep_blank_values=True,strict_parsing=True)
+    fields=parse_qs(body('application/x-www-form-urlencoded'),max_num_fields=8,keep_blank_values=True,strict_parsing=True)
     if any(len(v)!=1 for v in fields.values()):
         raise ValueError('Duplicate fields')
     fields={k:v[0] for k,v in fields.items()}

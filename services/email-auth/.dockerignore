@@ -33,6 +33,9 @@
 !price_promo_ozon.py
 !price_promo_wb.py
 !ozon_review_reply.py
+!ozon_development.py
+!ozon_card_actions.py
+!ozon_experiments.py
 !market_routes.jsonl
 !market_https.py
 !market_transport.py
