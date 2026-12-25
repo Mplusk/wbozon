@@ -141,6 +141,14 @@ def main():
                         raise ValueError('Unexpected Ozon comment selector contract')
                     options[1]['required'] = ['filter']
                     row['contract_adjustments'] = ['require_filter_in_sku_selector']
+                if row['operation_id']=='ozon_post_v1_report_finance_realization_list':
+                    # The vendor's example marker is not a regular expression.
+                    definition = row['contract']['definitions']['report.v1.ReportFinanceRealizationListRequest']
+                    for key in ('from','to'):
+                        if definition['properties'][key].get('pattern') != ' YYYY-MM-DD':
+                            raise ValueError('Unexpected Ozon realization date contract')
+                        definition['properties'][key]['pattern'] = r'^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$'
+                    row['contract_adjustments'] = ['normalize_realization_date_pattern']
                 row['schema_sha256'] = source['sha256']
             for replacement in row.get('replacement',[]):
                 target = by_id.get(replacement.get('operation_id'))

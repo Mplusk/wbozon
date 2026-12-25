@@ -1,6 +1,6 @@
 """Discover and invoke only the marketplace operations in the reviewed, bundled catalogue."""
 import base64
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import lru_cache
 import json
 import math
@@ -334,6 +334,14 @@ def validate_inputs(row, inputs, *, confirmed_review=False):
         raise ValueError('Invalid file metadata')
     if 'body' in inputs:
         _check(inputs['body'],spec['media'][media],spec['definitions'])
+    if row.get('operation_id') == 'ozon_post_v1_report_finance_realization_list':
+        try:
+            body = inputs['body']
+            start, end = date.fromisoformat(body['from']), date.fromisoformat(body['to'])
+            if start.isoformat() != body['from'] or end.isoformat() != body['to'] or start > end:
+                raise ValueError('Invalid realization period')
+        except (KeyError, TypeError, ValueError):
+            raise ValueError('Invalid realization period') from None
     if ozon_review_reply.is_reply_route(row):
         body = inputs['body']
         flag = body.get('mark_review_as_processed',False)

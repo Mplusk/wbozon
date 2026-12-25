@@ -37,6 +37,18 @@ class CatalogTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 catalog.validate('market_api_read', {'operation_id':'ozon_list_comments','input':{'body':body}})
 
+    def test_ozon_realization_report_list_accepts_documented_dates(self):
+        operation = 'ozon_post_v1_report_finance_realization_list'
+        route = catalog.find_route(operation)
+        self.assertEqual(route['effect'], 'pure_read')
+        self.assertEqual(route['contract_adjustments'], ['normalize_realization_date_pattern'])
+        catalog.validate('market_api_read', {'operation_id':operation,
+            'input':{'body':{'from':'2026-11-01','to':'2026-11-30'}}})
+        for value in (' YYYY-MM-DD','2026-13-01','2026-11-32','2026-02-30','2026/11/01','2026-12-01'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                catalog.validate('market_api_read', {'operation_id':operation,
+                    'input':{'body':{'from':value,'to':'2026-11-30'}}})
+
     def key(self,access):
         return self.app.external_keys.create(access,secrets.token_urlsafe(16),self.now,access)
 

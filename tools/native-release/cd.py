@@ -108,7 +108,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Read-only Ozon FBO supply preview and draft slot lookup.
     'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55cd3ac',
     # Read-only Ozon promotion preview.
-    '3668999593a388d1b90f61b3cd0d2d9930fbc412acd8a475bb72743ba09bce7a',
+    'b261a689bea8e0e7a54e7b5906b5413a55659c5efa5e709fad298740c0a44ac8',
 )
 
 
