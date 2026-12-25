@@ -504,15 +504,20 @@ OZON_REVIEW_READS = frozenset(('ozon_review_info', 'ozon_review_comments'))
 OZON_DEVELOPMENT_READS = frozenset(('ozon_card_snapshot','ozon_card_history','ozon_price_snapshot',
     'ozon_price_history','ozon_search_queries','ozon_search_market','ozon_funnel_daily',
     'ozon_margin_guard','ozon_promotion_auto_add'))
+OZON_SUPPLY_READS = frozenset(('ozon_supply_draft_preview','ozon_supply_slots_search'))
 
 
 def check_v2_tool_transition(before_names, after_names):
     before_names, after_names = set(before_names), set(after_names)
     removed = before_names - after_names
-    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS) != 58
+    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS - OZON_SUPPLY_READS) != 58
             or removed not in (frozenset(), SELLER_GROUPS)):
         raise AssertionError('previous marketplace tools disappeared')
     additions = after_names - before_names
+    if additions & OZON_SUPPLY_READS:
+        if additions != OZON_SUPPLY_READS or removed:
+            raise AssertionError('expected both Ozon supply reads together')
+        return
     if additions & OZON_DEVELOPMENT_READS:
         if additions != OZON_DEVELOPMENT_READS or removed:
             raise AssertionError('expected all Ozon development reads together')

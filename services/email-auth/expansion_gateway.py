@@ -767,6 +767,10 @@ def _summary(name, data):
 
 
 def execute(name, args, creds, directory, deadline):
+    if name in ("ozon_supply_draft_preview","ozon_supply_slots_search"):
+        market_specs.validate(name,args)
+        import ozon_supply_prepare
+        return (ozon_supply_prepare.read if name=="ozon_supply_draft_preview" else ozon_supply_prepare.slots)(args,creds,directory,deadline)
     if name == "ozon_funnel_daily":
         market_specs.validate(name, args)
         values = execute("ozon_sku_daily", dict(args,include_funnel=True), creds, directory, deadline)

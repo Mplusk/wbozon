@@ -540,6 +540,9 @@ jobs:
           reviews_active="$RUNNER_TEMP/ozon-reviews-active/service"
           mkdir -p "$reviews_active"
           git -c core.autocrlf=false archive 0b486b942083bdf5ceba8bf7af254dd24b668503:services/email-auth | tar -x -C "$reviews_active"
+          ozon_p0_active="$RUNNER_TEMP/ozon-development-p0-active/service"
+          mkdir -p "$ozon_p0_active"
+          git -c core.autocrlf=false archive dca361eb89a3507cff6c8965b2a6d8288c8fc86f:services/email-auth | tar -x -C "$ozon_p0_active"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -593,6 +596,7 @@ jobs:
             --successor c69c7cafb388ef8c3ab86217b51a0dd0d67fa379 "$security_active" \
             --successor e0fdb604ae7ada8ed83732feda3d0ba9d33a0f6f "$waf_active" \
             --successor 0b486b942083bdf5ceba8bf7af254dd24b668503 "$reviews_active" \
+            --successor dca361eb89a3507cff6c8965b2a6d8288c8fc86f "$ozon_p0_active" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -742,7 +746,9 @@ jobs:
           check_pair "$security_active" "$waf_active"
           reviews_active="$RUNNER_TEMP/ozon-reviews-active/service"
           check_pair "$waf_active" "$reviews_active"
-          check_pair "$reviews_active" "$packaged"
+          ozon_p0_active="$RUNNER_TEMP/ozon-development-p0-active/service"
+          check_pair "$reviews_active" "$ozon_p0_active"
+          check_pair "$ozon_p0_active" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

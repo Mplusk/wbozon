@@ -40,6 +40,15 @@ FIELDS = {
     "cluster_id": ID,
     "supply_id": ID,
     "order_id": ID,
+    "macrolocal_cluster_id": ID,
+    "supply_scheme": choices("DIRECT","CROSSDOCK","MULTI_CLUSTER"),
+    "draft_id": ID,
+    "selected_warehouses": array({"type":"object","properties":{"macrolocal_cluster_id":ID,
+                                "storage_warehouse_id":ID},
+                                "required":["macrolocal_cluster_id","storage_warehouse_id"],
+                                "additionalProperties":False},20),
+    "supply_items": array({"type":"object","properties":{"sku":ID,"quantity":integer(1,100000)},
+                           "required":["sku","quantity"],"additionalProperties":False},50),
     "bundle_id": TEXT,
     "offset": OFFSET,
     "limit": integer(1, 100),
@@ -151,6 +160,15 @@ TOOLS = {
         "article offer_ids sku cursor limit",
         "",
     ),
+    "ozon_supply_draft_preview": (
+        "Локальная подготовка состава поставки FBO по точным SKU и макрокластеру. "
+        "Проверяет соответствие SKU, данные упаковки и текущий складской источник Ozon. "
+        "Не создаёт черновик, не резервирует слот и не подтверждает тариф.",
+        "supply_items macrolocal_cluster_id supply_scheme offset limit", "supply_items macrolocal_cluster_id supply_scheme"),
+    "ozon_supply_slots_search": (
+        "Таймслоты существующего черновика Ozon: сначала проверяет готовность черновика, выбранные кластеры и склады. "
+        "Не создаёт черновик и не бронирует поставку. Диапазон — до 28 дней с текущей даты UTC.",
+        "draft_id supply_scheme selected_warehouses date_from date_to", "draft_id supply_scheme selected_warehouses date_from date_to"),
     "ozon_stocks_by_cluster": (
         "Текущие остатки и транзит по складам и кластерам Ozon. С датами возвращает сохранённые снимки и пропуски по дням UTC.",
         "sku skus cluster_id warehouse_id article date_from date_to offset limit",
@@ -304,6 +322,8 @@ def schema(name):
         return seller_reports.schema(name)
     _, keys, required = TOOLS[name]
     props = {k: FIELDS[k] for k in (*keys.split(), "mode")}
+    if name=="ozon_supply_draft_preview":
+        props["supply_scheme"]=choices("DIRECT","CROSSDOCK")
     if name in RESUMABLE_READS:
         props["task_id"] = TEXT
     return props, required.split()
