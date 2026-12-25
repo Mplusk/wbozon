@@ -506,15 +506,20 @@ OZON_DEVELOPMENT_READS = frozenset(('ozon_card_snapshot','ozon_card_history','oz
     'ozon_margin_guard','ozon_promotion_auto_add'))
 OZON_SUPPLY_READS = frozenset(('ozon_supply_draft_preview','ozon_supply_draft_info','ozon_supply_slots_search'))
 OZON_REVIEW_INBOX = frozenset(('ozon_review_inbox',))
+OZON_PROMOTION_PREVIEW = frozenset(('ozon_promotion_preview',))
 
 
 def check_v2_tool_transition(before_names, after_names):
     before_names, after_names = set(before_names), set(after_names)
     removed = before_names - after_names
-    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS - OZON_SUPPLY_READS - OZON_REVIEW_INBOX) != 58
+    if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS - OZON_SUPPLY_READS - OZON_REVIEW_INBOX - OZON_PROMOTION_PREVIEW) != 58
             or removed not in (frozenset(), SELLER_GROUPS)):
         raise AssertionError('previous marketplace tools disappeared')
     additions = after_names - before_names
+    if additions & OZON_PROMOTION_PREVIEW:
+        if additions != OZON_PROMOTION_PREVIEW or removed:
+            raise AssertionError('unexpected Ozon promotion preview transition')
+        return
     if additions & (OZON_SUPPLY_READS | OZON_REVIEW_INBOX):
         if additions not in (OZON_SUPPLY_READS, OZON_REVIEW_INBOX, OZON_SUPPLY_READS | OZON_REVIEW_INBOX) or removed:
             raise AssertionError('incomplete Ozon P1 reads')

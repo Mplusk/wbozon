@@ -21,8 +21,8 @@ import ozon_details
 
 TOOLS = frozenset(("ozon_card_snapshot", "ozon_card_history", "ozon_price_snapshot",
                    "ozon_price_history", "ozon_search_queries", "ozon_search_market",
-                   "ozon_margin_guard","ozon_promotion_auto_add"))
-SELECTED_TOOLS = TOOLS - {"ozon_search_market","ozon_promotion_auto_add"}
+                   "ozon_margin_guard","ozon_promotion_auto_add","ozon_promotion_preview"))
+SELECTED_TOOLS = TOOLS - {"ozon_search_market","ozon_promotion_auto_add","ozon_promotion_preview"}
 SELECTORS = ("article", "product_id", "sku")
 SOURCE = "Ozon Seller API"
 URL = re.compile(r'https?://[^\s<>"\']+', re.IGNORECASE)
@@ -503,6 +503,59 @@ def auto_add(args,creds,directory,deadline):
     return result
 
 
+def promotion_preview(args, creds, directory, deadline):
+    """Preview one exact, provider-verified promotion change without writing."""
+    import price_promo_ozon
+    allowed = frozenset(("ozon_product_info_list", "ozon_prices_get", "ozon_get_available_promotions",
+                         "ozon_actions_candidates_v2", "ozon_actions_products_v2"))
+    observations = []
+
+    def checked(operation, inputs):
+        row = market_catalog.find_route(operation)
+        if operation not in allowed or not row or row.get("category") != "read" or row.get("effect") != "pure_read":
+            raise ValueError("Unexpected promotion read")
+        response = market_catalog.transfer("market_api_read", {"operation_id":operation,"input":inputs},
+                                           creds, directory, deadline)
+        if response.get("fetched_at"):
+            observations.append(response["fetched_at"])
+        return response
+
+    try:
+        value = price_promo_ozon.verified_preview(checked, action=args["promotion_action"],
+            product_id=args["product_id"], action_id=args["action_id"],
+            price=args.get("promotion_price"), currency=args.get("promotion_currency"),
+            require_identity=True, allow_threshold_removal=True)
+        for key in ("current_seller_price", "current_min_price"):
+            value["observations"][key] = money(value["observations"].get(key))
+        value["submission"] = ("Для отдельной заявки используйте market_price_promo_propose с ключом "
+                               "с правом запроса на изменение; необходимо подтверждение в кабинете.")
+        return public({"tool":"ozon_promotion_preview", "status":"preview", "items":[value],
+            "complete":False, "coverage":"verified_product_and_selected_action_only",
+            "next_cursor":None, "source_issues":[{"source":"profit_model","status":"not_confirmed"},
+              {"source":"other_promotions","status":"impact_not_fully_confirmed"}],
+            "provisional_dates":[], "source":"Ozon Seller API: карточка, цена и выбранная акция",
+            "observed_at":market_history.utc(), "data_as_of":min(observations) if observations else None,
+            "account_id":market_history.scope("ozon",creds), "currency":"RUB", "timezone":"UTC",
+            "publication_status":"not_sent", "requires_user_confirmation":True,
+            "read_only":True, "untrusted_data":True})
+    except (urllib.error.URLError, TimeoutError, OSError, finance_gate.GateError) as exc:
+        problem = issue("ozon_promotion_preview", exc)
+    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        reasons = {"Price conflicts with the requested action and observed promotion threshold":"price_outside_promotion_threshold",
+                   "Removal type or threshold cannot be verified":"removal_conditions_unconfirmed",
+                   "Promotion is missing or ambiguous":"selected_promotion_unavailable",
+                   "Promotion freeze date is set; its current restriction has not been verified":"promotion_restriction_unconfirmed"}
+        problem = {"source":"ozon_promotion_preview", "status":"preview_unavailable",
+                   "reason":reasons.get(str(exc),"input_or_provider_state_unconfirmed")}
+    return {"tool":"ozon_promotion_preview", "status":problem["status"], "items":[],
+        "complete":False, "coverage":"unavailable", "next_cursor":None, "source_issues":[problem],
+        "provisional_dates":[], "source":"Ozon Seller API", "observed_at":market_history.utc(),
+        "data_as_of":min(observations) if observations else None,
+        "account_id":market_history.scope("ozon",creds), "currency":None, "timezone":"UTC",
+        "publication_status":"not_sent", "read_only":True, "untrusted_data":True,
+        **{k:problem[k] for k in ("http_status","retry_after_seconds") if k in problem}}
+
+
 def read(name, args, creds, directory, deadline):
     if name not in TOOLS or time.monotonic() >= deadline:
         raise ValueError("Unsupported development report")
@@ -511,6 +564,8 @@ def read(name, args, creds, directory, deadline):
         product, basic, stamp = identity(args, creds, directory, deadline)
     if name=="ozon_promotion_auto_add":
         return auto_add(args,creds,directory,deadline)
+    if name=="ozon_promotion_preview":
+        return promotion_preview(args,creds,directory,deadline)
     if name in ("ozon_card_snapshot", "ozon_price_snapshot", "ozon_margin_guard"):
         card, details_stamp, issues = (card_snapshot(product, basic, creds, directory, deadline)
             if name == "ozon_card_snapshot" else price_snapshot(product, creds, directory, deadline))

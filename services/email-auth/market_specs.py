@@ -63,6 +63,9 @@ FIELDS = {
     "review_id": {"type":"string","maxLength":128,"pattern":r"^\S+$"},
     "inbox_cursor": {"type":"string","pattern":r"^orq_[0-9a-f]{32}$","maxLength":36},
     "action_id": ID,
+    "promotion_action": choices("add", "remove"),
+    "promotion_price": {"type":"string", "pattern":r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$", "maxLength":15},
+    "promotion_currency": choices("RUB"),
     "auto_add_date": TEXT,
     "include_count": {"type":"boolean"},
     "include_seller_reply": {"type":"boolean"},
@@ -214,6 +217,12 @@ TOOLS = {
         "Одна страница товаров, запланированных к автодобавлению в указанную акцию Ozon и дату. "
         "Дата должна включать часовой пояс. offset передаётся для следующей страницы.",
         "action_id auto_add_date sku limit offset", "action_id auto_add_date"),
+    "ozon_promotion_preview": (
+        "Проверенный предпросмотр добавления или исключения товара из акции Ozon. "
+        "Показывает текущую цену, допустимый порог, все SKU и непроверенные последствия. "
+        "Это только чтение: товар и акция не изменяются, прибыль не предполагается.",
+        "product_id action_id promotion_action promotion_price promotion_currency",
+        "product_id action_id promotion_action"),
     "ozon_margin_guard": (
         "Сравнение текущей цены продавца с заданной целью в рублях. Причина отклонения и прибыль неизвестны, "
         "пока не подтверждены все расходы. Ничего не меняет.",
@@ -398,6 +407,14 @@ def validate(name, args):
         timestamp=datetime.fromisoformat(args["auto_add_date"].replace("Z","+00:00"))
         if timestamp.utcoffset() is None:
             raise ValueError("Date requires a timezone")
+    if name == "ozon_promotion_preview":
+        price_fields = ("promotion_price" in args, "promotion_currency" in args)
+        if price_fields[0] != price_fields[1] or args["promotion_action"] == "add" and not price_fields[0]:
+            raise ValueError("Specify price and currency together for an addition")
+        if any(not 0 < int(args[key]) <= 9007199254740991 for key in ("product_id", "action_id")):
+            raise ValueError("Promotion identifiers must be exact JSON integers")
+        if price_fields[0] and Decimal(args["promotion_price"]) <= 0:
+            raise ValueError("Promotion price must be positive")
     if name == "wb_funnel":
         if "cursor" in args and (not args.get("group_by") or "offset" in args):
             raise ValueError("Use a grouped funnel cursor without offset")
