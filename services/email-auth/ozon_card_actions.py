@@ -230,10 +230,11 @@ def _attrs(read, card, changes):
         ident = attr["id"]
         definition = definitions.get(ident)
         label = str(definition.get("name","")).strip().casefold() if definition else ""
-        if (type(ident) is not int or ident<=0 or ident in names or ident==9024 or
+        if (type(ident) is not int or ident<=0 or ident in names or ident in (8229,9024,9048) or
                 attr.get("complex_id",0)!=0 or not definition or definition.get("attribute_complex_id",0)!=0 or
+                definition.get("is_aspect") is not False or
                 label in ("артикул","артикул продавца","категория","категория товара","тип товара",
-                          "штрихкод","штрихкод товара","цена","остаток") or "видео" in label):
+                          "штрихкод","штрих-код","штрихкод товара","barcode","sku","цена","остаток") or "видео" in label):
             raise ValueError("Характеристика неоднозначна, комплексная или меняет идентичность.")
         values = attr["values"]
         if not isinstance(values,list) or not 1<=len(values)<=30:

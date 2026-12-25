@@ -104,7 +104,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Scoped Ozon review previews and single-use reply confirmations.
     'b6a5e03b429df62ace10b6fb8be8e518d7c39e59fc7939d207a81988a4dace8a',
     # Ozon product observations and gated development proposals.
-    '45a8a43196c2dfc8dff9fafd794971a366bc89e540578d25fe984c1f25a095a8',
+    '627c82fa42fef6ee3087c07806228561ad0c24b04ab7912d0c09ff7c932795ac',
 )
 
 

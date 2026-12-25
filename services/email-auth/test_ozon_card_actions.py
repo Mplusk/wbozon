@@ -45,9 +45,12 @@ def reader_factory(state):
             return {"items":[copy.deepcopy(state)],"next_cursor":None}
         if name=="market_api_read" and args["operation_id"]=="ozon_category_attributes":
             return {"http_status":200,"data":{"result":[
-                {"id":42,"name":"Цвет","attribute_complex_id":0,"dictionary_id":1},
-                {"id":43,"name":"Видео: ссылка","attribute_complex_id":0,"dictionary_id":0},
-                {"id":44,"name":"Категория товара","attribute_complex_id":0,"dictionary_id":0}]}}
+                {"id":42,"name":"Материал","attribute_complex_id":0,"dictionary_id":1,"is_aspect":False},
+                {"id":43,"name":"Видео: ссылка","attribute_complex_id":0,"dictionary_id":0,"is_aspect":False},
+                {"id":44,"name":"Категория товара","attribute_complex_id":0,"dictionary_id":0,"is_aspect":False},
+                {"id":45,"name":"Цвет","attribute_complex_id":0,"dictionary_id":0,"is_aspect":True},
+                {"id":8229,"name":"Тип","attribute_complex_id":0,"dictionary_id":0,"is_aspect":False},
+                {"id":9048,"name":"Объединение","attribute_complex_id":0,"dictionary_id":0,"is_aspect":False}]}}
         if name=="market_api_read" and args["operation_id"]=="ozon_search_attributes_dictionary":
             return {"http_status":200,"data":{"result":[{"id":3,"value":"Белый"}]}}
         raise AssertionError(name)
@@ -98,10 +101,18 @@ class OzonCardPreparationTests(unittest.TestCase):
         self.assertEqual(out["before"][0]["values"][0]["value"],"Красный")
         self.assertEqual(out["after"][0]["values"][0]["value"],"Белый")
         self.assertNotIn("images",out["input"]["body"]["items"][0])
-        for ident in (43,44,9024):
+        for ident in (43,44,45,8229,9024,9048):
             wrong=copy.deepcopy(args);wrong["attributes"][0]["id"]=ident
             with self.assertRaises(ValueError):
                 card.preview(reader_factory(snapshot()),"attributes",wrong)
+        no_aspect=copy.deepcopy(args)
+        def incomplete_dictionary(name,params):
+            result=reader_factory(snapshot())(name,params)
+            if name=='market_api_read' and params['operation_id']=='ozon_category_attributes':
+                del result['data']['result'][0]['is_aspect']
+            return result
+        with self.assertRaises(ValueError):
+            card.preview(incomplete_dictionary,"attributes",no_aspect)
         wrong=copy.deepcopy(args);wrong["attributes"][0]["values"][0]["dictionary_value_id"]=999
         with self.assertRaises(ValueError):
             card.preview(reader_factory(snapshot()),"attributes",wrong)
