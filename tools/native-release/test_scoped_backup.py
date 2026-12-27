@@ -63,12 +63,16 @@ class ScopedSnapshot(unittest.TestCase):
                 source.chmod(0o600)
                 writer.execute('BEGIN EXCLUSIVE')
                 # The systemd acceptance suite separately validates the real root-owned snapshot directory.
-                with patch('cd.secure',return_value=destination), patch('cd.SCOPED_BACKUP_SECONDS',0.2):
-                    started = time.monotonic()
-                    with self.assertRaisesRegex(ReleaseError,'timed out'):
-                        backup_scoped_keys(host,'txn')
-                    self.assertLess(time.monotonic()-started,3)
+                with patch('cd.secure',return_value=destination):
+                    with patch('cd.SCOPED_BACKUP_SECONDS',0.2):
+                        started = time.monotonic()
+                        with self.assertRaisesRegex(ReleaseError,'timed out'):
+                            backup_scoped_keys(host,'txn')
+                        self.assertLess(time.monotonic()-started,3)
                     writer.rollback()
-                    with self.assertRaisesRegex(ReleaseError,'verification failed'):
-                        backup_scoped_keys(host,'txn')
+                    # Allow process startup on a loaded runner while still
+                    # requiring the unlocked invalid database to be rejected.
+                    with patch('cd.SCOPED_BACKUP_SECONDS',5):
+                        with self.assertRaisesRegex(ReleaseError,'verification failed'):
+                            backup_scoped_keys(host,'txn')
             self.assertEqual(list(destination.iterdir()),[])
