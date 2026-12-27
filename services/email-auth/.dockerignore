@@ -22,6 +22,12 @@
 !avito_views.py
 !seller_views.py
 !report_jobs.py
+!ozon_account_quota.py
+!ozon_act_finance.py
+!ozon_act_jobs.py
+!ozon_act_policy.py
+!ozon_act_runtime.py
+!ozon_acts_scheduler.py
 !seller_ozon_views.py
 !seller_wb_views.py
 !seller_workbooks.py
