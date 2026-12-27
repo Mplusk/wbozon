@@ -1,0 +1,25 @@
+"""Constrain the root-owned controller upgrade to the reviewed change."""
+from pathlib import Path
+import unittest
+
+import admit_recovery_receipt as admission
+
+
+class ReceiptAdmissionTests(unittest.TestCase):
+    def test_only_reviewed_transformation_and_idempotent_retry_are_allowed(self):
+        after = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(after.count(admission.AFTER), 1)
+        before = after.replace(admission.AFTER, admission.BEFORE, 1)
+        self.assertEqual(admission.digest(before), admission.CONTROLLER_SHA)
+        self.assertNotEqual(len(before), len(after))
+        self.assertEqual(admission.candidate(before), after)
+        self.assertEqual(admission.candidate(after), after)
+        for altered in (before + b'\n', after + b'\n',
+                        before.replace(admission.BEFORE, b'', 1),
+                        after.replace(admission.AFTER, admission.AFTER * 2, 1)):
+            with self.subTest(size=len(altered)), self.assertRaises(ValueError):
+                admission.candidate(altered)
+
+
+if __name__ == '__main__':
+    unittest.main()

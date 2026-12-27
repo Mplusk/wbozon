@@ -352,8 +352,9 @@ class Transaction:
             except Exception:
                 self.host.barrier(j['txn'], j['mark'], True)
                 raise
+        # A same-release restart must retain the last distinct rollback target.
         atomic_json(self.active, {'release': name, 'manifest': sha, 'txn': j['txn'],
-                                 'previous': j['old'] if name == j['new'] else j['previous']})
+                                 'previous': j['old'] if name == j['new'] and j['old'] != j['new'] else j['previous']})
         self.host.barrier(j['txn'], j['mark'], False)
         self.host.health()
         discard(self.permit)

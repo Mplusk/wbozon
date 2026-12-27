@@ -42,18 +42,25 @@ PROMOTION_ADDITION = (b'    # Read-only Ozon promotion preview.\n'
     + ("    '" + PROMOTION_INVENTORY + "',\n").encode('ascii'))
 CARGO_ADDITION = (b'    # Read-only Ozon customer views and FBO cargo structure.\n'
     + ("    '" + CARGO_INVENTORY + "',\n").encode('ascii'))
+RECEIPT_BEFORE = (b"        atomic_json(self.active, {'release': name, 'manifest': sha, 'txn': j['txn'],\n"
+                  b"                                 'previous': j['old'] if name == j['new'] else j['previous']})\n")
+RECEIPT_AFTER = (b"        # A same-release restart must retain the last distinct rollback target.\n"
+                 b"        atomic_json(self.active, {'release': name, 'manifest': sha, 'txn': j['txn'],\n"
+                 b"                                 'previous': j['old'] if name == j['new'] and j['old'] != j['new'] else j['previous']})\n")
 
 
 def analytics_controller():
     current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
-    previous = (current.replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
+    previous = (current.replace(RECEIPT_AFTER, RECEIPT_BEFORE, 1)
+                .replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
                 .replace(CHECKED_PRICE_ADDITION, b'', 1).replace(INBOX_ADDITION, b'', 1)
                 .replace(SEARCH_ADDITION, b'', 1).replace(SECURITY_ADDITION, b'', 1)
                 .replace(WAF_ADDITION, b'', 1).replace(REVIEWS_ADDITION, b'', 1)
                 .replace(DEVELOPMENT_ADDITION, b'', 1).replace(SUPPLY_ADDITION, b'', 1)
                 .replace(PROMOTION_ADDITION, b'', 1)
                 .replace(CARGO_ADDITION, b'', 1))
-    if (current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
+    if (current.count(RECEIPT_AFTER) != 1
+            or current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
             or current.count(INBOX_ADDITION) != 1
             or current.count(SEARCH_ADDITION) != 1
