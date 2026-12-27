@@ -22,6 +22,8 @@ OZON_QUOTA_BRIDGE = (b'    # Compatible Ozon acceptance queue and account quota 
     b"    'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368',\n")
 OZON_QUOTA_ACTIVE = (b'    # Activate the sticky Ozon quota and durable acceptance queue.\n'
     b"    'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928',\n")
+OZON_FAIR_SCAN = (b'    # Continue independent acceptance orders after transient failures.\n'
+    b"    '192ba1d7a5f8314449debe4330d39bc6ba6baf0dea2d44bcb538d8cf4c0688e2',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
@@ -55,7 +57,7 @@ RECEIPT_AFTER = (b"        # A same-release restart must retain the last distinc
 
 def analytics_controller():
     current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
-    previous = (current.replace(OZON_QUOTA_ACTIVE, b'', 1).replace(OZON_QUOTA_BRIDGE, b'', 1).replace(RECEIPT_AFTER, RECEIPT_BEFORE, 1)
+    previous = (current.replace(OZON_FAIR_SCAN, b'', 1).replace(OZON_QUOTA_ACTIVE, b'', 1).replace(OZON_QUOTA_BRIDGE, b'', 1).replace(RECEIPT_AFTER, RECEIPT_BEFORE, 1)
                 .replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
                 .replace(CHECKED_PRICE_ADDITION, b'', 1).replace(INBOX_ADDITION, b'', 1)
                 .replace(SEARCH_ADDITION, b'', 1).replace(SECURITY_ADDITION, b'', 1)
@@ -63,7 +65,7 @@ def analytics_controller():
                 .replace(DEVELOPMENT_ADDITION, b'', 1).replace(SUPPLY_ADDITION, b'', 1)
                 .replace(PROMOTION_ADDITION, b'', 1)
                 .replace(CARGO_ADDITION, b'', 1))
-    if (current.count(OZON_QUOTA_ACTIVE) != 1 or current.count(OZON_QUOTA_BRIDGE) != 1 or current.count(RECEIPT_AFTER) != 1
+    if (current.count(OZON_FAIR_SCAN) != 1 or current.count(OZON_QUOTA_ACTIVE) != 1 or current.count(OZON_QUOTA_BRIDGE) != 1 or current.count(RECEIPT_AFTER) != 1
             or current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
             or current.count(INBOX_ADDITION) != 1

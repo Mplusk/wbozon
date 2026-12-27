@@ -115,6 +115,8 @@ MARKET_REPORT_SUCCESSORS = (
     'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368',
     # Activate the sticky Ozon quota and durable acceptance queue.
     'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928',
+    # Continue independent acceptance orders after transient failures.
+    '192ba1d7a5f8314449debe4330d39bc6ba6baf0dea2d44bcb538d8cf4c0688e2',
 )
 
 

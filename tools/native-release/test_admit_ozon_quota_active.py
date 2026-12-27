@@ -10,7 +10,10 @@ class ActivationAdmissionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         old = subprocess.check_output(['git', '-C', str(root), 'show',
             'a816f59a0fc62ffb7aa0ec2bb0bb7597510756ad:tools/native-release/cd.py'])
-        expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        expected = subprocess.check_output(['git', '-C', str(root), 'show',
+            '23050e4fba70b94f6b53984f8bcb4394319d514d:tools/native-release/cd.py'])
+        current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertIn(admission.APPROVED.encode(), current)
         new = admission.candidate(old)
         self.assertEqual(new, expected)
         self.assertEqual(admission.candidate(new), new)
