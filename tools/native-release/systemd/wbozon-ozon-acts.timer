@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule durable Ozon acceptance report jobs
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+Unit=wbozon-ozon-acts.service
+
+[Install]
+WantedBy=timers.target

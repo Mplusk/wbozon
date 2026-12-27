@@ -51,7 +51,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(r.section("sample",numbers),[{"quantity":1}])
         self.assertEqual((r.issues[0]["reason"],r.issues[0]["http_status"]),("local_limiter",None))
 
-    def test_acceptance_scan_retains_acts_and_stops_after_three_upstream_failures(self):
+    def test_acceptance_scan_preserves_progress_when_retry_budget_is_exhausted(self):
         state = {}
         calls = []
 
@@ -77,7 +77,7 @@ class Contracts(unittest.TestCase):
             reader.fetch = fetch
             return seller_views.render(reader, seller_ozon_views._acts)
 
-        with patch.object(seller_ozon_views.time, "time") as clock:
+        with patch.object(seller_ozon_views.time, "time") as clock, patch("ozon_act_policy.random.random", return_value=0):
             clock.return_value = 1000
             first = read()
             self.assertEqual((first["status"], first["items"][0]["difference"], first["unread_order_ids"]),
@@ -87,10 +87,33 @@ class Contracts(unittest.TestCase):
             self.assertEqual(len(calls), 3)
             clock.return_value = 1060
             self.assertEqual(read()["status"], "pending")
-            clock.return_value = 1120
-            final = read()
-            self.assertEqual((final["status"], final["unread_order_ids"], len(final["items"])), ("partial", [2], 1))
-            self.assertEqual((read()["status"], len(calls)), ("partial", 5))
+            for attempt in range(3, 9):
+                clock.return_value = 1000 + 60 * (attempt - 1)
+                final = read()
+            self.assertEqual((final["status"], final["job_state"], final["unread_order_ids"], len(final["items"])),
+                             ("partial", "paused", [2], 1))
+            self.assertEqual(final["source_issues"][-1]["reason"], "retry_budget_exhausted")
+            self.assertEqual(final["progress"]["failed_orders"], 0)
+            self.assertFalse(any(i.get("status") == "acceptance_read_failed" for i in final["source_issues"]))
+            self.assertEqual((read()["status"], len(calls)), ("partial", 10))
+
+    def test_act_rows_preserve_unmapped_sku_and_do_not_fabricate_article(self):
+        reader = self.reader("ozon_supply_acts", {})
+        reader.article = None
+        reader.ids.clear()
+        reader.fetch = lambda *_: {"supply_acts": [{"act_id": 1, "items": [
+            {"sku_info": {"sku": 42}, "declared_quantity": 3, "fact_quantity": 2}]}]}
+        rows = list(seller_ozon_views._act_rows(reader, 10, 20))
+        self.assertEqual((len(rows), rows[0]["sku"], rows[0]["article"], rows[0]["difference"]), (1, 42, None, -1))
+        self.assertEqual(rows[0]["identity_status"], "unresolved")
+        self.assertEqual(reader.meta["unresolved_product_rows"], 1)
+
+    def test_duplicate_sku_within_an_act_is_not_silently_doubled(self):
+        reader = self.reader("ozon_supply_acts", {})
+        line = {"sku_info": {"sku": 42, "offer_id": "fixture"}, "declared_quantity": 3, "fact_quantity": 2}
+        reader.fetch = lambda *_: {"supply_acts": [{"act_id": 1, "items": [line, line]}]}
+        with self.assertRaisesRegex(ValueError, "Duplicate act SKU"):
+            list(seller_ozon_views._act_rows(reader, 10, 20))
 
     def test_account_expenses_allocate_signed_costs_without_repeating_item_ads(self):
         window = {"date_from": "2026-09-01", "date_to": "2026-09-30"}

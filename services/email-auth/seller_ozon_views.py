@@ -7,6 +7,8 @@ import time
 
 import ozon_details
 import ozon_expansion
+import ozon_act_policy
+import ozon_act_runtime
 from seller_views import SourceIssue, num, spans
 
 FBO="ozon_fbo_reports"
@@ -136,7 +138,9 @@ def _balance(r):
         for kind in ("sales","returns"):
             if flow.get(kind):
                 yield dict(base,kind=kind,**_money(flow[kind].get("amount")),fee=_money(flow[kind].get("fee")))
-        for service in flow.get("services") or []:yield dict(base,kind="service",name=service.get("name"),**_money(service.get("amount")))
+        for service in flow.get("services") or []:
+            yield dict(base,kind="service",name=service.get("name"),type_id=service.get("type_id"),
+                       operation_id=service.get("operation_id"),**_money(service.get("amount")))
 
 
 def _removals(r):
@@ -173,28 +177,59 @@ def _act_orders(r, cursor):
     if cursor:
         query["last_id"] = cursor
     page = r.cached("ozon_post_v3_supply_order_list", {"body": query})
-    return page["order_ids"], page.get("last_id") if page["order_ids"] else None
+    if not isinstance(page, dict):
+        raise ValueError("Invalid acceptance order page")
+    ids = page["order_ids"]
+    if not isinstance(ids, list) or len({str(value) for value in ids}) != len(ids):
+        raise ValueError("Invalid acceptance order page")
+    if page.get("has_next") is True and (not ids or not page.get("last_id")):
+        raise ValueError("Incomplete acceptance order page")
+    return ids, page.get("last_id") if ids and page.get("has_next") is not False else None
 
 
 def _act_rows(r, supply, order):
     doc = r.fetch(FBO, "accepted_products", {"body": {"supply_id": supply}})
+    if not isinstance(doc.get("supply_acts"), list):
+        raise ValueError("Invalid acceptance detail")
+    if not doc["supply_acts"]:
+        raise SourceIssue(source="/v1/supply-order/act/product/get", status="acceptance_detail_not_confirmed")
     defects = {str(i["sku"]): i.get("defect_reasons") for i in doc.get("skus_defects") or []}
+    seen = set()
     for act in doc["supply_acts"]:
-        for line in act.get("items") or []:
+        if not isinstance(act, dict) or not isinstance(act.get("items"), list):
+            raise ValueError("Invalid acceptance act items")
+        for line in act["items"]:
             details = line["sku_info"]
             sku = details.get("sku")
             expected, count = line.get("declared_quantity"), line.get("fact_quantity")
-            yield from r.product({"order_id": order, "supply_id": supply, "act_id": act.get("act_id"),
-                                  "act_type": act.get("type"), "declared": expected, "received": count,
-                                  "approved": line.get("approved_quantity"),
-                                  "difference": int(count) - int(expected) if count is not None and expected is not None else None,
-                                  "reasons": defects.get(str(sku), [])}, details.get("offer_id"), sku)
+            identity = (str(act.get("act_id")), str(sku))
+            if identity in seen:
+                raise ValueError("Duplicate act SKU")
+            seen.add(identity)
+            difference = int(count) - int(expected) if count is not None and expected is not None else None
+            row = {"order_id": order, "supply_id": supply, "act_id": act.get("act_id"),
+                   "act_type": act.get("type"), "declared": expected, "received": count,
+                   "act_date": act.get("date"), "product_name": details.get("name"),
+                   "approved": line.get("approved_quantity"), "difference": difference,
+                   "surplus": max(0, difference) if difference is not None else None,
+                   "shortage": max(0, -difference) if difference is not None else None,
+                   "reasons": defects.get(str(sku), [])}
+            article = details.get("offer_id") or r.products.get(str(sku))
+            if not article:
+                r.meta["unresolved_product_rows"] = r.meta.get("unresolved_product_rows", 0) + 1
+                if r.ids and (sku is None or str(sku) not in r.ids):
+                    continue
+                if r.article and not (sku is not None and str(sku) in r.ids):
+                    continue
+                yield dict(row, article=None, sku=sku, identity_status="unresolved")
+                continue
+            yield from r.product(row, article, sku)
 
 
 def _acts(r):
     order, supply = r.args.get("order_id"), r.args.get("supply_id")
     key = [_times(r) if order is None and supply is None else None, order, supply, r.article, sorted(r.ids)]
-    scan = (r.wire.progress("ozon-acceptance-acts-v1", key) if hasattr(r.wire, "progress")
+    scan = (ozon_act_runtime.checkpoint(r.wire, "ozon-acceptance-acts-v1", key) if hasattr(r.wire, "progress")
             else nullcontext(({}, lambda *_: None)))
     with scan as (saved, save):
         state = saved or dict(orders=[order] if order is not None or supply is not None else [],
@@ -202,19 +237,30 @@ def _acts(r):
                               seen_cursors=[], list_complete=order is not None or supply is not None,
                               list_finished=order is not None or supply is not None, index=0, received={},
                               failed=[], attempts=0, retry_at=0, last_issue=None,
-                              started=time.time(), stamps=[], terminal=False, unmapped=0)
+                              started=time.time(), stamps=[], terminal=False, paused=False, unmapped=0)
+        state.setdefault("paused", False)
+        # Older scans incorrectly made temporary failures terminal. Reopen only
+        # those sources, while retaining every previously confirmed supply.
+        transient = [item for item in state["failed"] if item.get("status") == "acceptance_read_failed"
+                     and (item.get("failure_status") in ("pending", "rate_limited", "source_unavailable", "provider_timeout")
+                          or item.get("http_status") in (408, 429, 500, 502, 503, 504))]
+        if transient:
+            affected = {str(item["order_id"]) for item in transient if item.get("order_id") is not None}
+            indexes = [index for index, value in enumerate(state["orders"])
+                       if value is not None and str(value) in affected]
+            if indexes:
+                state.update(index=min(indexes), supplies=None, terminal=False, attempts=0, retry_at=0)
+                state["failed"] = [item for item in state["failed"] if item not in transient]
+        if state["paused"] and r.args.get("resume") is True:
+            state.update(paused=False, attempts=0, retry_at=0, last_issue=None)
         r.stamps.extend(state["stamps"])
         for _ in range(50):
-            if state["terminal"]:
+            if state["terminal"] or state["paused"]:
                 break
             now = time.time()
             listing = not state["list_finished"]
             if not listing and state["index"] >= len(state["orders"]):
                 state["terminal"] = True
-                break
-            if now >= state["started"] + 20 * 60:
-                state["terminal"] = True
-                state["failed"].append(dict(source="ozon_supply_acts", status="acceptance_scan_time_limit"))
                 break
             if state["retry_at"] > now or time.monotonic() + 1 >= r.deadline:
                 break
@@ -243,13 +289,24 @@ def _acts(r):
                 state["last_issue"] = issue
                 local = issue.get("reason") in ("local_limiter", "request_deadline")
                 retryable = (issue["status"] in ("pending", "rate_limited", "source_unavailable", "provider_timeout")
-                             or issue.get("http_status") in (500, 502, 503, 504))
+                             or issue.get("http_status") in (408, 500, 502, 503, 504))
                 # Waiting for a previously recorded reset does not consume a new upstream attempt.
                 if not local:
                     state["attempts"] += 1
-                if retryable and state["attempts"] < 3:
+                if issue.get("http_status") in (401, 403) or issue["status"] == "provider_access_denied":
+                    state["paused"] = True
+                    state["last_issue"] = dict(issue, status="paused", reason="provider_access_denied", retryable=False)
+                    break
+                if retryable:
                     delay = issue.get("retry_after_seconds")
-                    state["retry_at"] = time.time() + (delay if type(delay) is int and delay > 0 else 5)
+                    if type(delay) not in (int, float) or delay < 0:
+                        delay = None
+                    wait = (max(1, ceil(delay or 1)) if local else
+                            ozon_act_policy.next_delay(max(1, state["attempts"]), delay))
+                    state["retry_at"] = time.time() + wait
+                    if state["attempts"] >= ozon_act_policy.settings()["attempts"]:
+                        state["paused"] = True
+                        state["last_issue"] = dict(issue, status="paused", reason="retry_budget_exhausted", retryable=True)
                     break
                 state["failed"].append(dict(issue, failure_status=issue["status"], status="acceptance_read_failed"))
                 if listing:
@@ -260,6 +317,11 @@ def _acts(r):
                     state.update(index=state["index"] + 1, supplies=None)
             elif listing:
                 found, cursor = rows[0]
+                if set(map(str, found)) & set(map(str, state["orders"])):
+                    state["list_finished"] = True
+                    state["failed"].append(dict(source=source, status="acceptance_duplicate_orders"))
+                    save(state, 86400)
+                    continue
                 state["orders"] = list(dict.fromkeys(state["orders"] + found))
                 if not cursor:
                     state.update(list_complete=True, list_finished=True)
@@ -270,7 +332,11 @@ def _acts(r):
                     state["seen_cursors"].append(cursor)
                     state["cursor"] = cursor
             elif state["supplies"] is None:
-                state["supplies"] = rows[0]
+                if rows[0]:
+                    state["supplies"] = rows[0]
+                else:
+                    state["failed"].append(dict(source=source, order_id=current, status="acceptance_act_not_confirmed"))
+                    state.update(index=state["index"] + 1, supplies=None)
             elif sid:
                 if sid not in state["received"]:
                     state["received"][sid] = rows
@@ -280,9 +346,34 @@ def _acts(r):
                 state.update(index=state["index"] + 1, supplies=None)
             state.update(attempts=0, retry_at=0, last_issue=None, stamps=r.stamps[-200:])
             save(state, 86400)
-        save(state, 1800 if state["terminal"] else 86400)
+        save(state, 86400)
+        total = len(state["orders"])
+        failed_orders = {str(issue["order_id"]) for issue in state["failed"] if issue.get("order_id") is not None}
+        direct_failed = any(issue.get("order_id") is None and issue.get("supply_id") is not None for issue in state["failed"])
+        failed_count = sum(1 for order_id in state["orders"] if
+                           (order_id is None and direct_failed) or (order_id is not None and str(order_id) in failed_orders))
+        completed = sum(1 for order_id in state["orders"][:state["index"]]
+                        if not (order_id is None and direct_failed) and
+                        (order_id is None or str(order_id) not in failed_orders))
+        current = state["orders"][state["index"]] if state["index"] < total else None
+        partially_read = int(state["index"] < total and state["supplies"] is not None and
+                             (current is None or str(current) not in failed_orders))
+        pending_orders = max(0, total - completed - failed_count - partially_read)
+        job_state = ("paused" if state["paused"] else
+                     "partial" if state["terminal"] and state["failed"] else
+                     "completed" if state["terminal"] else
+                     "waiting_rate_limit" if state["last_issue"] and
+                     (state["last_issue"].get("status") == "rate_limited" or
+                      state["last_issue"].get("reason") == "local_limiter") else "queued")
         r.meta.update(acceptance_terminal=state["terminal"], order_list_complete=state["list_complete"],
                       completed_supply_count=len(state["received"]),
+                      period_basis=("explicit_order_or_supply" if order is not None or supply is not None
+                                    else "supply_timeslot_utc"),
+                      finance_attribution="not_established_from_acceptance_acts",
+                      job_state=job_state,
+                      progress=dict(eligible_orders=total, completed_orders=completed,
+                                    partially_read_orders=partially_read, pending_orders=pending_orders,
+                                    failed_orders=failed_count),
                       unread_order_ids=list(dict.fromkeys(
                           [i["order_id"] for i in state["failed"] if i.get("order_id") is not None] +
                           [i for i in state["orders"][state["index"]:] if i is not None])),
@@ -290,7 +381,11 @@ def _acts(r):
                           [i["supply_id"] for i in state["failed"] if i.get("supply_id")] + (state["supplies"] or []))),
                       unresolved_product_rows=state["unmapped"])
         r.issues.extend(state["failed"])
-        if not state["terminal"]:
+        if state["retry_at"] > time.time():
+            r.meta["next_attempt_at"] = ozon_act_policy.utc(state["retry_at"])
+        if state["paused"]:
+            r.issues.append(dict(state["last_issue"] or {}, status="paused"))
+        elif not state["terminal"]:
             issue = dict(state["last_issue"] or {"source": "ozon_supply_acts"})
             issue.update(status="pending", retry_after_seconds=max(1, ceil(state["retry_at"] - time.time())))
             r.issues.append(issue)

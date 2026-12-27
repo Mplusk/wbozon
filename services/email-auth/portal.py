@@ -397,7 +397,8 @@ def _prepare_provider_worker(operation):
     import market_transport  # Also used by the allowlisted request diagnostics.
     VerifiedHTTPS()
 
-def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=None, report_mappings=None, report_deadline=None):
+def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=None, report_mappings=None, report_deadline=None,
+                  acceptance_job=None):
     """Bound the entire provider operation, including DNS and response reads.
 
     Credentials go over a private stdin pipe, never argv or the environment.
@@ -429,7 +430,12 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
     # Preserve standard outbound network settings; never pass unrelated app secrets.
     for name in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HTTPS_PROXY', 'HTTP_PROXY',
                  'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy',
-                 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR'):
+                 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'MCP_OZON_ACCOUNT_INTERVAL', 'MCP_OZON_ACCOUNT_BURST',
+                 'MCP_OZON_ACT_MAX_ATTEMPTS', 'MCP_OZON_ACT_BACKOFF_BASE', 'MCP_OZON_ACT_BACKOFF_MAX',
+                 'MCP_OZON_ACT_MIN_DELAY', 'MCP_OZON_ACT_INTERVAL', 'MCP_OZON_ACT_HTTP_TIMEOUT',
+                 'MCP_OZON_ACT_COMPLETE_TTL', 'MCP_OZON_ACT_ACTIVE_TTL', 'MCP_OZON_ACT_EMPTY_TTL',
+                 'MCP_OZON_ACT_RETENTION_DAYS', 'MCP_OZON_ACT_STALL_SECONDS',
+                 'MCP_OZON_ACT_QUEUE_ALERT', 'MCP_OZON_ACT_RATE_ALERT'):
         if name in os.environ: env[name] = os.environ[name]
     if time.monotonic()>=hard_deadline:
         raise market_diagnostics.timeout(operation,time.monotonic()-started,None)
@@ -456,6 +462,10 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
                           'finance_gate_dir':finance_gate_dir,'deadline_monotonic':deadline,'dispatch':dispatch}
                 if managed_report:
                     envelope['report_mappings'] = report_mappings
+                if acceptance_job is not None:
+                    if operation != 'ozon_supply_acts' or not isinstance(acceptance_job, dict) or set(acceptance_job) != {'task', 'key', 'force_refresh'}:
+                        raise ValueError('Invalid acceptance worker request')
+                    envelope['acceptance_job'] = acceptance_job
                 payload=json.dumps(envelope).encode()
                 remaining=hard_deadline-time.monotonic()
                 if remaining<=0:
@@ -481,7 +491,7 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
             raise error
         if result.get('kind') == 'gate':
             reason = result.get('reason')
-            if reason not in ('busy','cooldown','retry_time_unknown','storage_unavailable'): reason = 'storage_unavailable'
+            if reason not in ('busy','cooldown','retry_time_unknown','storage_unavailable','authorization_required'): reason = 'storage_unavailable'
             delay = result.get('retry_after_seconds')
             if type(delay) is not int or not 0 <= delay <= finance_gate.MAX_RETRY_SECONDS: delay = None
             raise finance_gate.GateError(reason, delay)
@@ -578,14 +588,25 @@ def _provider_worker():
                     request['creds'],request['finance_gate_dir'],request['deadline_monotonic'])
             if request['operation'] in market_specs.TOOLS:
                 import expansion_gateway
+                from contextlib import nullcontext
                 snapshot = request.get('report_mappings')
                 if snapshot is not None and (request['operation'] not in (market_specs.RESUMABLE_READS | market_specs.FAST_SELLER_READS) or
                                              not isinstance(snapshot, dict)):
                     raise ValueError('Invalid report mapping')
                 token = expansion_gateway.request_seller_mappings.set(snapshot)
                 try:
-                    return expansion_gateway.execute(request['operation'],request['args'],request['creds'],
-                        request['finance_gate_dir'],request['deadline_monotonic'])
+                    job = request.get('acceptance_job')
+                    if job is not None:
+                        if request['operation'] != 'ozon_supply_acts' or not isinstance(job, dict) or set(job) != {'task', 'key', 'force_refresh'}:
+                            raise ValueError('Invalid acceptance worker request')
+                        import ozon_act_runtime
+                        worker = ozon_act_runtime.worker(job['task'], job['key'], job['force_refresh'])
+                    else:
+                        worker = nullcontext()
+                    with worker:
+                        with retry_policy.scheduled_dispatch() if job is not None or snapshot is not None else nullcontext():
+                            return expansion_gateway.execute(request['operation'],request['args'],request['creds'],
+                                request['finance_gate_dir'],request['deadline_monotonic'])
                 finally:
                     expansion_gateway.request_seller_mappings.reset(token)
             with market_cooldown.worker(request.get('finance_gate_dir'), request['creds']):
@@ -834,6 +855,17 @@ class Portal:
                 else:
                     detail=self._unconfigured_read(name)
             report=market_health.read(self.vault,self.finance_gate_dir,args,external_mcp.TOOL_NAMES,accounts)
+            if isinstance(self.vault, Vault):
+                account = self.vault.read('ozon')
+                if account:
+                    try:
+                        import ozon_act_jobs
+                        report['ozon_acceptance_jobs'] = (
+                            ozon_act_jobs.Store(self.finance_gate_dir, account, self.vault.aead).health()
+                            if ozon_act_jobs.Store.initialized(self.finance_gate_dir) else
+                            {'active_jobs': 0, 'scheduler': 'not_observed', 'alerts': [], 'request_metrics': []})
+                    except (OSError, sqlite3.Error, ValueError, finance_gate.GateError):
+                        report['ozon_acceptance_jobs'] = {'status': 'unavailable'}
             calculator_path = cost_catalog.database_path(self.vault.path) if isinstance(self.vault, Vault) else None
             if calculator_path and cost_catalog.Store.exists(calculator_path):
                 import cost_sync
@@ -865,7 +897,8 @@ class Portal:
                             if "api" in (str(item.get("header"))+" "+str(item.get("content"))).casefold()][:50]}
             if detail: report['probe']=detail
             return report
-        if report_subject is not None:
+        durable_acts = self._durable_acceptance(operation, args)
+        if report_subject is not None and not durable_acts:
             import report_jobs
             try:
                 return report_jobs.client_read(report_subject, operation, args, creds, self.finance_gate_dir,
@@ -873,6 +906,15 @@ class Portal:
             except report_jobs.InvalidTask:
                 raise external_mcp.MCPToolError("invalid_arguments") from None
         return self._seller_read(operation, args, creds, None)
+
+    def _durable_acceptance(self, operation, args):
+        legacy = (operation == 'ozon_supply_acts' and isinstance(args.get('task_id'), str)
+                  and args['task_id'].startswith('mcpjob_'))
+        if (operation != 'ozon_supply_acts' or legacy or self.gateway is not provider_read
+                or os.name != 'posix' or os.environ.get('MCP_PREPARE_MARKET_WORKERS') != '1'):
+            return False
+        import ozon_account_quota
+        return ozon_account_quota._enabled(self.finance_gate_dir, activate=False)
 
     def _seller_read(self, operation, args, creds, report_subject):
         cost_card, calculator = None, None
@@ -923,6 +965,12 @@ class Portal:
         return dict(status='not_configured', complete=False, data_as_of=None, http_status=None)
 
     def _dispatch_read(self, operation, args, creds, *, report_subject=None):
+        if operation == 'ozon_supply_acts' and self._durable_acceptance(operation, args):
+            import ozon_act_jobs
+            try:
+                return ozon_act_jobs.Store(self.finance_gate_dir, creds, self.vault.aead).request(args, report_subject)
+            except ozon_act_jobs.InvalidTask:
+                raise external_mcp.MCPToolError('invalid_arguments') from None
         if operation not in finance_gate.FINANCE_OPERATIONS:
             if self.gateway is provider_read:
                 legacy_job = (operation in market_specs.FAST_SELLER_READS and
@@ -1384,6 +1432,8 @@ class Portal:
                 op=data['operation']; args=data['arguments']
                 if op=='sync_cost_catalog':
                     if not bridge_authorized or args != {}: raise ValueError()
+                elif op=='ozon_acts_tick':
+                    if not bridge_authorized or args != {}: raise ValueError()
                 elif op=='archive_market_day':
                     if not bridge_authorized or not isinstance(args,dict) or set(args)!={'dataset'} or args['dataset'] not in market_archive.DATASETS: raise ValueError()
                 elif op in market_specs.seller_reports.GROUPS:
@@ -1410,6 +1460,37 @@ class Portal:
                     import cost_sync
                     run_id = cost_sync.kick(self, scheduled=True)
                     return reply({"status": "scheduled" if run_id else "up_to_date"}, json_response=True)
+                if op == "ozon_acts_tick":
+                    import ozon_act_jobs
+                    import ozon_account_quota
+                    if not ozon_account_quota._enabled(self.finance_gate_dir, activate=False):
+                        return reply({"status": "idle"}, json_response=True)
+                    account = self.vault.read("ozon")
+                    if not account:
+                        return reply({"status": "not_configured"}, json_response=True)
+                    store = ozon_act_jobs.Store(self.finance_gate_dir, account, self.vault.aead)
+                    def dispatch_acceptance(query, job):
+                        snapshot = expansion_gateway._seller_mappings(self.finance_gate_dir)
+                        deadline = time.monotonic() + 120
+                        acts = provider_read("ozon_supply_acts", query, account, self.finance_gate_dir,
+                                             report_mappings=snapshot, report_deadline=deadline, acceptance_job=job)
+                        if not query.get('include_finance') or acts.get('job_state') not in ('completed', 'partial'):
+                            return acts
+                        import ozon_act_finance
+                        try:
+                            finance = provider_read('ozon_balance', {'date_from': query['date_from'],
+                                                    'date_to': query['date_to'], 'mode': 'details', 'limit': 100},
+                                                    account, self.finance_gate_dir, report_mappings=snapshot,
+                                                    report_deadline=deadline)
+                        except Exception as exc:
+                            issue, retryable, access = ozon_act_jobs._issue(exc)
+                            finance = {'status': 'pending' if retryable else 'provider_access_denied' if access else 'unavailable',
+                                       'items': [], 'source_complete': False, 'complete': False,
+                                       'retry_after_seconds': issue.get('retry_after_seconds'), 'source_issues': [issue]}
+                            if access:
+                                acts['job_state'] = 'paused'
+                        return ozon_act_finance.combine(acts, finance, query['date_from'], query['date_to'])
+                    return reply(ozon_act_jobs.tick(store, dispatch_acceptance), json_response=True)
                 selection=args['dataset'] if op=='archive_market_day' else op
                 if op == "archive_market_day" and selection == "wb_orders":
                     import cost_sync

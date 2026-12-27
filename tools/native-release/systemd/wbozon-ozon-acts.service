@@ -1,0 +1,20 @@
+[Unit]
+Description=Wake durable Ozon acceptance report jobs
+After=3dprinta-portal.service
+ConditionPathExists=/etc/3dprinta-portal/api-client-token
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=wbozon-release
+EnvironmentFile=/etc/3dprinta-portal/acts-scheduler.env
+LoadCredential=bridge-token:/etc/3dprinta-portal/api-client-token
+ExecStart=/opt/3dprinta-portal/current/venv/bin/python -B -I /opt/3dprinta-portal/current/service/ozon_acts_scheduler.py
+TimeoutStartSec=12
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost

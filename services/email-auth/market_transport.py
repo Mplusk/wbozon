@@ -150,15 +150,17 @@ def _id(value):
 
 
 def _ozon_act_cache_ttl(path, value):
+    import ozon_act_policy
+    config = ozon_act_policy.settings()
     field = OZON_ACT_METHODS[path]
     groups = value.get(field) if isinstance(value, dict) else None
     if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
         raise finance_gate.ProviderResponseInvalid("Invalid Ozon act response")
     if not groups:
-        return 60
+        return config["empty_ttl"]
     if field == "supplies_acts" and all(group.get("is_agreement_completed") is True for group in groups):
-        return 86400
-    return 600
+        return config["complete_ttl"]
+    return config["active_ttl"]
 
 
 WB_FEED_HOST = "seller-analytics-api.wildberries.ru"
@@ -701,15 +703,21 @@ class Wire:
         )
         repeatable = not (job or token_request or act_read or report_creation)
         if act_read:
-            interval = max(interval, OZON_ACT_INTERVAL)
+            import ozon_act_policy
+            interval = max(interval, ozon_act_policy.settings()["interval"])
             ttl = 600  # Enables cache lookup. The response determines its lifetime.
+        if act_read:
+            import ozon_act_runtime
+            force_act_refresh = ozon_act_runtime.refresh()
+        else:
+            force_act_refresh = False
         key = self._key(method, url, query, body)
         if job:
             reservations = self._submission_locks(method, url, query, body)
             previous = self._existing_job(key, reservations)
             if previous is not None:
                 return previous
-        elif ttl:
+        elif ttl and not force_act_refresh:
             hit = self._http_cache(key, binary)
             if hit is not None:
                 return hit
@@ -742,7 +750,7 @@ class Wire:
             data=_json(body).encode() if body is not None else None,
         )
         def prepare():
-            if ttl and not job:
+            if ttl and not job and not force_act_refresh:
                 hit = self._http_cache(key, binary)
                 if hit is not None:
                     raise _AvailableResult(hit)
@@ -755,7 +763,8 @@ class Wire:
 
         def send():
             try:
-                return self.opener.open(req, timeout=min(12, max(0.1, self.deadline - time.monotonic())))
+                timeout = ozon_act_policy.settings()["http_timeout"] if act_read else 12
+                return self.opener.open(req, timeout=min(timeout, max(0.1, self.deadline - time.monotonic())))
             except urllib.error.HTTPError as exc:
                 exc.provider_replied = True
                 raise

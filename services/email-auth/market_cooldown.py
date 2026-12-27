@@ -54,6 +54,49 @@ class MethodLimited(finance_gate.GateError, finance_gate.KnownProviderResponseEr
     """No HTTP request was sent by this attempt. Retain its own method deadline."""
 
 
+class AuthorizationRequired(MethodLimited):
+    """A previous Ozon 401 blocks this key until its credentials change."""
+
+
+class _KnownScopeFailure(finance_gate.KnownProviderResponseError):
+    """Keep uncertainty on the method without blocking unrelated account reads."""
+    def __init__(self, original):
+        self.original = original
+
+
+class _LeasedResponse:
+    """Keep the account semaphore until the response body is closed."""
+    def __init__(self, response, lease, observe=None):
+        self.response, self.lease, self.observe = response, lease, observe
+
+    def __getattr__(self, name):
+        return getattr(self.response, name)
+
+    def __enter__(self):
+        try:
+            return self.response.__enter__()
+        except BaseException:
+            self.lease.close()
+            raise
+
+    def __exit__(self, *exc):
+        try:
+            return self.response.__exit__(*exc)
+        finally:
+            self.lease.close()
+            if self.observe is not None:
+                try:
+                    self.observe("success" if not exc[0] else "transport_error")
+                except (OSError, sqlite3.Error):
+                    pass
+
+    def close(self):
+        try:
+            self.response.close()
+        finally:
+            self.lease.close()
+
+
 def _analytics_slot(directory, credentials, *, read_recovery=False):
     # Preserve the existing credential-scoped report records and include their
     # previous requests in the seller-wide rolling 24 hour window after upgrade.
@@ -105,16 +148,43 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
     if not directory or not os.path.isabs(directory):
         raise finance_gate.GateError('storage_unavailable')
     url = req.full_url
+    account = None
+    if provider == 'ozon' and urlsplit(url).hostname == 'api-seller.ozon.ru':
+        import ozon_account_quota
+        candidate = ozon_account_quota.Quota(directory, credentials, activate=False)
+        account = candidate if candidate.enabled else None
+
+    def limited(wait):
+        if wait is None:
+            raise MethodLimited('retry_time_unknown')
+        if wait > 0:
+            raise MethodLimited('cooldown', wait)
+
     def prepare():
         if before_send is not None:
             before_send()
         if provider == 'ozon' and urlsplit(url).path == '/v1/analytics/data':
             _analytics_slot(directory, credentials, read_recovery=read_recovery)
+        if account is not None:
+            limited(account.reserve())
 
     def open_http():
         try:
             return send()
         except urllib.error.HTTPError as exc:
+            exc.provider_replied = True
+            if account is not None and exc.code == 429 and exc.headers is not None:
+                # finance_gate's durable file also needs the provider deadline
+                # when an HTTP-date arrives without a Date header. Its normal
+                # parser remains unchanged for financial operations.
+                parsed, _ = finance_gate.parse_retry_after(exc.headers)
+                if parsed is None:
+                    import ozon_account_quota
+                    delay = ozon_account_quota.retry_delay(exc.headers, time.time())
+                    if delay <= finance_gate.MAX_RETRY_SECONDS:
+                        if 'Retry-After' in exc.headers:
+                            del exc.headers['Retry-After']
+                        exc.headers['Retry-After'] = str(delay)
             if provider == 'wb' and exc.code == 429 and exc.headers is not None and 'Retry-After' not in exc.headers:
                 retry = finance_gate._single_header(exc.headers, 'X-Ratelimit-Retry')
                 if isinstance(retry, str) and retry.isascii() and retry.isdigit() and len(retry) < 10:
@@ -128,12 +198,65 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
         # seller host, without sharing one method's deadline with unrelated methods.
         host_key=finance_gate._key(json.dumps(json.loads(key)[:3]))
         queue=finance_gate._root(str(Path(directory).parent/'.market-host-queues'))
-        with finance_gate._lock(queue,host_key):
-            return finance_gate.run(root,key,open_http,
-                (credentials.get('api_key'), credentials.get('api_token'), credentials.get('client_secret')),
-                before_send=prepare, read_recovery=read_recovery)
+        with contextlib.ExitStack() as lease:
+            lease.enter_context(finance_gate._lock(queue,host_key))
+            if account is not None:
+                if account.authorization_blocked():
+                    raise AuthorizationRequired('authorization_required')
+                limited(account.check())
+            try:
+                secrets = (credentials.get('api_key'), credentials.get('api_token'), credentials.get('client_secret'))
+                def method_request():
+                    try:
+                        return finance_gate.run(root,key,open_http,secrets,
+                                                before_send=prepare,read_recovery=read_recovery)
+                    except finance_gate.GateError as exc:
+                        raise MethodLimited(exc.reason, exc.retry_after_seconds) from None
+                    except urllib.error.HTTPError as exc:
+                        if account is not None and not getattr(exc, 'provider_replied', False):
+                            delay, _ = finance_gate.parse_retry_after(exc.headers)
+                            exc.close()
+                            raise MethodLimited('cooldown', delay) from None
+                        raise
+                    except Exception as exc:
+                        # A method-specific uncertain write still needs its own
+                        # fence. It must not prevent a separate confirming read.
+                        if account is not None:
+                            raise _KnownScopeFailure(exc) from None
+                        raise
+                try:
+                    response = (finance_gate.run(root, 'ozon-account-v1:' + account.scope,
+                                                 method_request, secrets, read_recovery=read_recovery)
+                                if account is not None else method_request())
+                except _KnownScopeFailure as exc:
+                    raise exc.original from None
+            except urllib.error.HTTPError as exc:
+                if account is not None and exc.code == 401 and getattr(exc, 'provider_replied', False):
+                    account.record_401()
+                if account is not None and getattr(exc, 'provider_replied', False) and (
+                        exc.code == 429 or exc.code in (500, 502, 503, 504) and
+                        finance_gate._single_header(exc.headers, 'Retry-After') is not None):
+                    delay = account.record_429(exc.headers)
+                    if isinstance(delay, (int, float)) and math.isfinite(delay):
+                        exc.retry_after_seconds = math.ceil(delay)
+                if account is not None:
+                    try:
+                        account.observe(url, "provider_401" if exc.code == 401 else "provider_403" if exc.code == 403
+                                        else "provider_429" if exc.code == 429 else "provider_5xx" if exc.code >= 500 else "permanent_error")
+                    except (OSError, sqlite3.Error):
+                        pass
+                raise
+            if hasattr(response, '__enter__') and hasattr(response, '__exit__'):
+                return _LeasedResponse(response, lease.pop_all(),
+                                       (lambda outcome: account.observe(url, outcome)) if account is not None else None)
+            return response
     except finance_gate.GateError as exc:
         if exc.reason in ('busy', 'cooldown', 'retry_time_unknown'):
+            if account is not None:
+                try:
+                    account.observe(url, "local_limiter")
+                except (OSError, sqlite3.Error):
+                    pass
             raise MethodLimited(exc.reason, exc.retry_after_seconds) from None
         raise
 

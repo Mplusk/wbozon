@@ -20,19 +20,24 @@ class GatewayTests(unittest.TestCase):
         self.app.gateway = direct
         with (patch('portal.provider_read', direct), patch('portal.os.name', 'posix'),
               patch.dict('portal.os.environ', {'MCP_PREPARE_MARKET_WORKERS':'1'}),
-              patch.object(report_jobs, 'run', return_value={'status':'pending','reason':'waiting_worker'}) as queued):
+              patch.object(report_jobs, 'run', return_value={'status':'pending','reason':'waiting_worker'}) as queued,
+              patch('ozon_account_quota._enabled', return_value=True),
+              patch('ozon_act_jobs.Store') as durable):
+            durable.return_value.request.return_value = {'status':'pending'}
             for name in ('wb_questions', 'wb_claims', 'wb_seller_info', 'ozon_promotions', 'ozon_competitor_prices'):
                 with self.subTest(name=name):
                     self.assertEqual(self.app._dispatch_read(name, {}, {} )['status'], 'ready')
-            self.assertEqual(self.app._dispatch_read('ozon_supply_acts', {'supply_id':77}, {})['status'], 'ready')
+            self.assertEqual(self.app._dispatch_read('ozon_supply_acts', {'supply_id':77}, {})['status'], 'pending')
             queued.assert_not_called()
             self.assertEqual(self.app._dispatch_read('ozon_supply_acts', {'order_id':42}, {})['status'], 'pending')
+            self.assertEqual(durable.return_value.request.call_count, 2)
+            self.app._dispatch_read('ozon_supply_acts', {'task_id':'mcpjob_'+'a'*32}, {})
             queued.assert_called_once()
             queued.reset_mock()
             # Receipts created by the previous release must remain resumable.
             self.app._dispatch_read('wb_questions', {'task_id':'mcpjob_'+'a'*32}, {})
             queued.assert_called_once()
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 5)
 
     def test_all_operations_route_to_the_correct_saved_credentials(self):
         self.vault.save('ozon', {'client_id':'synthetic-id', 'api_key':'synthetic-ozon'})

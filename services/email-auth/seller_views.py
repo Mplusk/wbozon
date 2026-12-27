@@ -26,7 +26,7 @@ VIEWS = {
     "ozon_buyout": ("Товары, выкупленные самим Ozon, по данным УПД.", "article sku date_from date_to month", {}),
     "ozon_balance": ("Баланс Ozon, выплаты и движение денег с валютой. Данные бета-метода.", "date_from date_to month", {}),
     "ozon_wrong_volume": ("Измеренные Ozon габариты и вес товаров с расхождением.", "article sku", {}),
-    "ozon_supply_acts": ("Заявленное и принятое по SKU, расхождения и причины в актах поставок. По заявке или за период готовит результат в фоне.", "order_id supply_id article sku date_from date_to", {}),
+    "ozon_supply_acts": ("Заявленное и принятое по SKU, расхождения и причины в актах поставок. По заявке или за период готовит результат в фоне.", "order_id supply_id article sku date_from date_to resume force_refresh discrepancies_only include_finance", {}),
     "ozon_removals": ("Вывоз товара и списания по дате, SKU и артикулу.", "article sku date_from date_to kind", {"kind":["from_stock","from_supply","decommissioned","all"]}),
     "ozon_promotions": ("Акции Ozon. С артикулом или SKU показывает товары-участники, кандидатов, цену по акции, обычную и предельную цены.", "article sku date_from date_to", {}),
     "ozon_competitor_prices": ("Ценовые стратегии, привязка товара и цена конкурента.", "article sku", {}),
@@ -42,7 +42,9 @@ VIEWS = {
 
 def schema(name):
     from market_specs import FIELDS, DATE, TEXT, choices
-    fields=dict(FIELDS,kind=TEXT,date=DATE,warehouse=TEXT,in_action={"type":"boolean"},group_by=choices("day","warehouse"))
+    fields=dict(FIELDS,kind=TEXT,date=DATE,warehouse=TEXT,in_action={"type":"boolean"},resume={"type":"boolean"},
+                force_refresh={"type":"boolean"},discrepancies_only={"type":"boolean"},
+                include_finance={"type":"boolean"},group_by=choices("day","warehouse"))
     _, keys, enums=VIEWS[name]
     result={k:fields[k] for k in (*keys.split(),"mode","limit","offset","cursor","task_id")}
     result.update({k:choices(*values) for k,values in enums.items()})
@@ -56,6 +58,8 @@ def validate(name,args):
         raise ValueError("Invalid seller report arguments")
     if ("date_from" in args)!=("date_to" in args) or "cursor" in args and "offset" in args or "month" in args and "date_from" in args:
         raise ValueError("Invalid report interval or pagination")
+    if name == "ozon_supply_acts" and args.get("include_finance") and "date_from" not in args:
+        raise ValueError("Finance reconciliation requires an explicit period")
     if "date_from" in args and not 0<=(date.fromisoformat(args["date_to"])-date.fromisoformat(args["date_from"])).days<366:
         raise ValueError("Invalid date range")
 
@@ -175,7 +179,8 @@ class Reader:
                 except urllib.error.HTTPError as exc:
                     http=exc.code
                     wait=getattr(exc,"retry_after_seconds",None)
-                    if http==429 and wait is None:wait=finance_gate.parse_retry_after(exc.headers)[0]
+                    if http in (408,429,500,502,503,504) and wait is None:
+                        wait=finance_gate.parse_retry_after(exc.headers)[0]
                     exc.close()
                     info=dict(source=row["path"],status="provider_access_denied" if http in (401,402,403) else "rate_limited" if http==429 else "provider_error",http_status=http)
                     if http in (401,402,403):
@@ -183,10 +188,14 @@ class Reader:
                             "ozon_post_v1_analytics_category_comparison":"Premium Pro","ozon_post_v1_search_queries_top":"Premium",
                             "ozon_post_v1_question_list":"Premium Plus"}.get(op))
                     if http==429:info["retry_after_seconds"]=wait if wait is not None else 60
+                    elif http in (408,500,502,503,504) and wait is not None:info["retry_after_seconds"]=wait
                     if http==404 and op in ("wb_get_api_transit_tariffs","wb_get_api_tariffs_acceptance_coefficients"):
                         info.update(status="temporarily_disabled_by_provider",documentation="https://dev.wildberries.ru/release-notes?id=570")
                     raise SourceIssue(**info) from None
                 except finance_gate.GateError as exc:
+                    if exc.reason == "authorization_required":
+                        raise SourceIssue(source=row["path"], status="provider_access_denied",
+                                          reason="authorization_required", http_status=None, previous_http_status=401) from None
                     raise SourceIssue(source=row["path"],status="pending",http_status=None,reason="local_limiter",
                                       retry_after_seconds=exc.retry_after_seconds) from None
                 except (TimeoutError, urllib.error.URLError) as exc:
@@ -288,7 +297,7 @@ def render(r,read=None):
     from market_specs import MOSCOW
     import seller_ozon_views, seller_wb_views
     args,name=r.args,r.name
-    identity={k:v for k,v in args.items() if k not in ("cursor","offset","task_id","limit","mode")}
+    identity={k:v for k,v in args.items() if k not in ("cursor","offset","task_id","limit","mode","resume","force_refresh","discrepancies_only")}
     task=hashlib.sha256(json.dumps([r.wire.scope,name,identity],sort_keys=True).encode()).hexdigest()[:24]
     if args.get("task_id",task)!=task:raise ValueError("Task belongs to a different request")
     cursor=str(args.get("cursor",args.get("offset",0)))
@@ -299,6 +308,10 @@ def render(r,read=None):
     offset=int(cursor)
     limit=args.get("limit",50 if args.get("mode","summary")=="summary" else 100)
     if args.get("mode","summary")=="summary":limit=min(50,limit)
+    if name == "ozon_supply_acts":
+        import ozon_act_runtime
+        if ozon_act_runtime.active():
+            offset, limit = 0, len(items)
     now=datetime.now(timezone.utc).isoformat()
     r.stamps.extend(datetime.fromtimestamp(t,timezone.utc).isoformat() for t in getattr(r.wire,"fetch_times",[]))
     pending=any(i["status"] in ("pending","rate_limited","source_unavailable") for i in r.issues)
@@ -326,6 +339,8 @@ def render(r,read=None):
     summary_only=name=="wb_card_issues" and args.get("mode","summary")=="summary"
     has_data=bool(items) or summary_only and any(value is not None for value in r.meta.get("counts",{}).values())
     status="pending" if pending else "partial" if r.issues and (has_data or act_checkpoint) else r.issues[0]["status"] if r.issues else "ready"
+    if name == "ozon_supply_acts" and r.meta.get("job_state") == "paused":
+        status = "partial"
     next_page=offset+limit if not summary_only and offset+limit<total else None
     # A failed source can change any later row number. Resume collection first.
     if pending:next_page=None
