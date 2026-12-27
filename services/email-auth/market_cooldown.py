@@ -76,7 +76,7 @@ class _LeasedResponse:
             self.observed = True
             try:
                 self.observe(outcome)
-            except (OSError, sqlite3.Error, ValueError):
+            except (OSError, sqlite3.Error, ValueError, finance_gate.GateError):
                 pass
 
     def __getattr__(self, name):
@@ -198,7 +198,7 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                 account.observe(url, outcome, status=status, started=request_started,
                                 retry_after=retry_after, correlation_id=_correlation(headers),
                                 source=source, network_attempt=network_sent, **event_context)
-            except (OSError, sqlite3.Error, ValueError):
+            except (OSError, sqlite3.Error, ValueError, finance_gate.GateError):
                 pass
 
     def limited(wait):

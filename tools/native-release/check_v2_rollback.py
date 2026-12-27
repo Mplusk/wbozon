@@ -82,12 +82,12 @@ OZON_QUOTA_ACTIVE_MODULES = {
 }
 # Preserve the reviewed active queue while recording Ozon's trace header.
 OZON_QUOTA_TRACE_PARENT = OZON_QUOTA_ACTIVE_CANDIDATE
-OZON_QUOTA_TRACE_CANDIDATE = 'f060b02c39e6176fcbd683f6b52617dc6fe3109b760f3f8504dd74c151af559b'
+OZON_QUOTA_TRACE_CANDIDATE = '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e'
 OZON_QUOTA_TRACE_MODULES = {
     'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
                         '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),
     'market_cooldown.py': ('4e2b3ec4ec441cbbaf9253f8462d943e7dfe6a1f5c272cdd990102a17f540969',
-                           '2d61f63127c27621e19281072f4a988e99a79d6c00d48b5824507046ba496b45'),
+                           'df9edcc9e879815ce9047ce999e4d24fd99dd8755f8e129145cc0ecd7ccff834'),
 }
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',

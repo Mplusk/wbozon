@@ -99,6 +99,47 @@ class AccountQuotaTests(unittest.TestCase):
             self.assertEqual(other.reserve(), 0)
             self.assertTrue(all(v is not None and v >= 1 for v in results if v != 0))
 
+    def test_429_slows_the_account_and_five_successes_gradually_restore_it(self):
+        class Clock:
+            now, tick = 1700000000.0, 100.0
+            @classmethod
+            def time(cls): return cls.now
+            @classmethod
+            def monotonic(cls): return cls.tick
+        env = {'MCP_OZON_ACCOUNT_INTERVAL': '1', 'MCP_OZON_ACCOUNT_BURST': '10',
+               'MCP_OZON_ACCOUNT_BACKOFF_MAX': '16'}
+        with patch.dict('os.environ', env), patch.object(ozon_account_quota, 'time', Clock), \
+                patch.object(finance_gate, '_boot_identity', return_value='a' * 64):
+            quota = ozon_account_quota.Quota(self.directory, self.first)
+            other = ozon_account_quota.Quota(self.directory, self.second)
+            self.assertEqual(quota.record_429({'Retry-After': '1'}), 2)
+            self.assertEqual(quota.effective_interval(), 2)
+            self.assertEqual(other.effective_interval(), 1)
+            Clock.now += 1
+            Clock.tick += 1
+            self.assertGreater(quota.reserve(), 0)
+            Clock.now += 1.1
+            Clock.tick += 1.1
+            self.assertEqual(quota.reserve(), 0)
+            for _ in range(4):
+                quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'success', status=200)
+            self.assertEqual(quota.effective_interval(), 2)
+            quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'transport_error')
+            quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'success', status=200)
+            self.assertEqual(quota.effective_interval(), 2)
+            for _ in range(4):
+                quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'success', status=200)
+            self.assertEqual(quota.effective_interval(), 1)
+
+    def test_adaptive_interval_includes_recent_429s_from_an_older_release(self):
+        env = {'MCP_OZON_ACCOUNT_INTERVAL': '1', 'MCP_OZON_ACCOUNT_BACKOFF_MAX': '16'}
+        with patch.dict('os.environ', env):
+            quota = ozon_account_quota.Quota(self.directory, self.first)
+            for _ in range(4):
+                quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'provider_429', status=429)
+            self.assertGreaterEqual(quota.record_429({'Retry-After': '1'}), 16)
+            self.assertEqual(quota.effective_interval(), 16)
+
     def test_interrupted_activation_can_be_retried(self):
         with TemporaryDirectory() as folder:
             directory = str(Path(folder, "finance"))

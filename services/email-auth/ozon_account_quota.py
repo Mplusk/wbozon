@@ -45,6 +45,18 @@ def configured_burst():
     return int(raw)
 
 
+def configured_adaptive_max():
+    base = configured_interval()
+    raw = os.environ.get("MCP_OZON_ACCOUNT_BACKOFF_MAX", str(max(120, base)))
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid Ozon adaptive interval") from None
+    if not math.isfinite(value) or not base <= value <= 3600:
+        raise ValueError("Invalid Ozon adaptive interval")
+    return value
+
+
 def _enabled(directory, activate):
     """A sticky, private marker keeps account-wide limits active on rollback."""
     parent = str(Path(directory).parent)
@@ -152,6 +164,8 @@ class Quota:
         db.execute("CREATE TABLE IF NOT EXISTS ozon_account_bucket ("
                    "scope TEXT PRIMARY KEY, tokens REAL NOT NULL, at_wall REAL NOT NULL, "
                    "at_mono REAL NOT NULL, boot TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ozon_account_adaptive ("
+                   "scope TEXT PRIMARY KEY, interval REAL NOT NULL, successes INTEGER NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_account_auth ("
                    "scope TEXT PRIMARY KEY, credential TEXT NOT NULL, observed REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_request_events ("
@@ -206,6 +220,19 @@ class Quota:
                        "ON CONFLICT(scope,method,outcome,minute) DO UPDATE SET count=count+1",
                        (self.scope, method, outcome, minute, 1))
             db.execute("DELETE FROM ozon_account_metric_minutes WHERE minute<?", (minute - 7 * 24 * 60,))
+            if outcome == "success" and network:
+                adaptive = db.execute("SELECT interval,successes FROM ozon_account_adaptive WHERE scope=?",
+                                      (self.scope,)).fetchone()
+                if adaptive:
+                    base, ceiling = configured_interval(), configured_adaptive_max()
+                    interval, successes = self._adaptive_value(adaptive, base, ceiling)
+                    successes += 1
+                    if successes >= 5:
+                        interval, successes = max(base, interval / 2), 0
+                    db.execute("UPDATE ozon_account_adaptive SET interval=?,successes=? WHERE scope=?",
+                               (interval, successes, self.scope))
+            elif network:
+                db.execute("UPDATE ozon_account_adaptive SET successes=0 WHERE scope=?", (self.scope,))
             attempt = None
             if network and task:
                 attempt = 1 + db.execute("SELECT COUNT(*) FROM ozon_request_events WHERE "
@@ -256,6 +283,21 @@ class Quota:
         wait = self._remaining(row[:4] if row else None, now, mono, boot)
         return None if not math.isfinite(wait) else max(0, math.ceil(wait))
 
+    @staticmethod
+    def _adaptive_value(row, base, ceiling):
+        interval, successes = row
+        if (type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0 or
+                type(successes) is not int or not 0 <= successes < 5):
+            raise finance_gate.GateError("storage_unavailable")
+        return min(ceiling, max(base, interval)), successes
+
+    def effective_interval(self):
+        base, ceiling = configured_interval(), configured_adaptive_max()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT interval,successes FROM ozon_account_adaptive WHERE scope=?",
+                             (self.scope,)).fetchone()
+        return self._adaptive_value(row, base, ceiling)[0] if row else base
+
     def reserve(self):
         now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
         with closing(self._connect()) as db, db:
@@ -265,7 +307,11 @@ class Quota:
             wait = self._remaining(row, now, mono, boot)
             if wait > 0:
                 return None if not math.isfinite(wait) else max(1, math.ceil(wait))
-            interval, capacity = configured_interval(), configured_burst()
+            base, ceiling = configured_interval(), configured_adaptive_max()
+            adaptive = db.execute("SELECT interval,successes FROM ozon_account_adaptive WHERE scope=?",
+                                  (self.scope,)).fetchone()
+            interval = self._adaptive_value(adaptive, base, ceiling)[0] if adaptive else base
+            capacity = 1 if interval > base else configured_burst()
             bucket = db.execute("SELECT tokens,at_wall,at_mono,boot FROM ozon_account_bucket WHERE scope=?",
                                 (self.scope,)).fetchone()
             if bucket is None:
@@ -286,16 +332,32 @@ class Quota:
     def record_429(self, headers):
         now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
         delay = retry_delay(headers, now)
-        # Numeric credentials must never be persisted as a delay verbatim.
-        if any(secret in str(delay) for secret in self.secrets):
-            start = max(delay, 60)
-            delay = next((start + n for n in range(10000)
-                          if not any(secret in str(start + n) for secret in self.secrets)), float("inf"))
+        base, ceiling = configured_interval(), configured_adaptive_max()
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            adaptive = db.execute("SELECT interval,successes FROM ozon_account_adaptive WHERE scope=?",
+                                  (self.scope,)).fetchone()
+            if adaptive:
+                previous, _ = self._adaptive_value(adaptive, base, ceiling)
+                interval = min(ceiling, previous * 2)
+            else:
+                # A compatible older release may already have observed 429s.
+                count = db.execute("SELECT COUNT(*) FROM ozon_request_events WHERE scope=? AND outcome=? "
+                                   "AND network_attempt=1 AND started>=?",
+                                   (self.scope, "provider_429", now - 86400)).fetchone()[0]
+                interval = min(ceiling, base * 2 ** min(20, count + 1))
+            db.execute("INSERT OR REPLACE INTO ozon_account_adaptive VALUES(?,?,0)", (self.scope, interval))
+            # Discard the previous burst after provider throttling.
+            db.execute("INSERT OR REPLACE INTO ozon_account_bucket VALUES(?,?,?,?,?)",
+                       (self.scope, 0, now, mono, boot))
             row = db.execute("SELECT at_wall,at_mono,boot,delay FROM ozon_account_quota WHERE scope=?",
                              (self.scope,)).fetchone()
-            delay = max(delay, self._remaining(row, now, mono, boot))
+            delay = max(delay, interval, self._remaining(row, now, mono, boot))
+            # Numeric credentials must never be persisted as a delay verbatim.
+            if math.isfinite(delay) and any(secret in str(delay) for secret in self.secrets):
+                start = max(math.ceil(delay), 60)
+                delay = next((start + n for n in range(10000)
+                              if not any(secret in str(start + n) for secret in self.secrets)), float("inf"))
             # SQLite stores REAL. Unrepresentably large values remain effectively
             # blocked, never replaced with a shorter ordinary retry interval.
             try:

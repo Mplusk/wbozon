@@ -13,8 +13,8 @@ STAGE = Path('/var/lib/3dprinta-ozon-acts-scheduler-v8')
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 SYSTEM = Path('/etc/systemd/system')
 ENVIRONMENT = Path('/etc/3dprinta-portal/acts-scheduler.env')
-INVENTORY = 'f060b02c39e6176fcbd683f6b52617dc6fe3109b760f3f8504dd74c151af559b'
-CONTROLLER = '9de15e96dd30dbedc4484f57b628b7ecec026e03b706552df82e9ceae6c9a3ef'
+INVENTORY = '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e'
+CONTROLLER = '1b40723b48902de8d8bf9175d2839706a5f42957a11277c439c8b3a2b3d66f13'
 ARTIFACT = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 UNITS = {
     'wbozon-ozon-acts.service': 'bec1573797ca3b4e7accc71ad514867e43fecf1fdee9a901d54cd313bee33b84',

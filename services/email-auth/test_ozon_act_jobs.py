@@ -286,6 +286,7 @@ class DurableAcceptanceJobs(unittest.TestCase):
             for _ in range(5):
                 quota.observe("https://api-seller.ozon.ru/v1/supply-order/act/summary/get", "provider_429")
             quota.observe("https://api-seller.ozon.ru/v1/supply-order/act/summary/get", "local_limiter")
+            quota.record_429({"Retry-After": "1"})
             clock.return_value = 1901
             health = self.store.health()
         self.assertEqual(health["active_jobs"], 1)
@@ -297,6 +298,7 @@ class DurableAcceptanceJobs(unittest.TestCase):
         outcomes = {item["outcome"]: item["count"] for item in health["request_metrics"]}
         self.assertEqual(outcomes["provider_429"], 5)
         self.assertEqual(outcomes["local_limiter"], 1)
+        self.assertGreater(health["account_interval_seconds"], 0.1)
 
     def test_health_detects_no_progress_despite_repeated_attempts(self):
         with patch("ozon_act_jobs.time.time") as clock:

@@ -369,7 +369,8 @@ class Store:
         alerts += (["authorization_required"] if auth and auth[0] == self.credential else [])
         return {"state_counts": counts, "active_jobs": active, "oldest_wait_seconds": oldest,
                 "scheduler": "available" if alive else "not_observed",
-                "alerts": alerts, "last_15_minutes": recent, "request_metrics": metrics}
+                "alerts": alerts, "last_15_minutes": recent, "request_metrics": metrics,
+                "account_interval_seconds": self.audit.effective_interval()}
 
     def finish(self, task, lease, payload, result, state, due):
         if state not in ("completed", "partial", "paused", "waiting_rate_limit", "retry_scheduled", "failed"):
