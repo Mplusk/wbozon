@@ -8,11 +8,11 @@ import types
 
 BASE = 'e553c969c87a8a6cbb903f84f47b6fa1cedefe22'
 PREVIOUS = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
-APPROVED = '6a8f162cca67ff7c4e456ec365ffa018fc5b0bb5b678c9c8875166afc8b8786f'
+APPROVED = 'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368'
 CONTROLLER_SHA = '420fb5bfe6ee29badc0485b744ec47f292f16e20cc55f1f969761fb3d251716e'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-quota-bridge-v1')
+STAGE = Path('/var/lib/3dprinta-ozon-quota-bridge-v2')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
