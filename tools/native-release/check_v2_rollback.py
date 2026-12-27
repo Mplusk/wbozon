@@ -72,6 +72,14 @@ OZON_QUOTA_BRIDGE_MODULES = {
     'market_cooldown.py': ('51b2662f0fc5e56af379b0aec610fa4501da9f04ad6879b371faa94a7aa677c2',
                            '887efecad42ef5c81d82ea64204dbb17656e6a64441d5602050c6c785c658b1a'),
 }
+OZON_QUOTA_ACTIVE_PARENT = OZON_QUOTA_BRIDGE_CANDIDATE
+OZON_QUOTA_ACTIVE_CANDIDATE = '8a5303aa0383d276ed1f6f040b9c731c2c06237883fc0368329ae44c1b82cfc0'
+OZON_QUOTA_ACTIVE_MODULES = {
+    'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
+                        '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),
+    'market_cooldown.py': ('887efecad42ef5c81d82ea64204dbb17656e6a64441d5602050c6c785c658b1a',
+                           '7c703bb275018a70a82ff164d4904e9dfc3fa44996aebccb0b3b68ec033e9b92'),
+}
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
     'ozon_stocks_analytics', 'ozon_turnover', 'ozon_delivery_time',
@@ -134,7 +142,9 @@ def assert_next_sources(deployed, candidate, candidate_ref, root, expected_paren
                      modules == WAF_RETRY_MODULES)
         ozon_quota_bridge = (old_hash == OZON_QUOTA_BRIDGE_PARENT and new_hash == OZON_QUOTA_BRIDGE_CANDIDATE and
                              modules == OZON_QUOTA_BRIDGE_MODULES)
-        if not (historic or waf_retry or ozon_quota_bridge):
+        ozon_quota_active = (old_hash == OZON_QUOTA_ACTIVE_PARENT and new_hash == OZON_QUOTA_ACTIVE_CANDIDATE and
+                             modules == OZON_QUOTA_ACTIVE_MODULES)
+        if not (historic or waf_retry or ozon_quota_bridge or ozon_quota_active):
             raise AssertionError('next candidate changed unreviewed shared cooldown modules')
     return old_hash, new_hash
 
