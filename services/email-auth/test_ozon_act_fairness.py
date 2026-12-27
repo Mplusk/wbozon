@@ -20,6 +20,8 @@ class IndependentAcceptanceProgress(unittest.TestCase):
         self.first_failed = False
         self.always_fail = False
         self.second_limited = False
+        self.second_error = None
+        self.second_failed = False
         self.detail_timeout = False
 
     @contextlib.contextmanager
@@ -41,6 +43,11 @@ class IndependentAcceptanceProgress(unittest.TestCase):
             if order == 2 and self.second_limited:
                 raise seller_views.SourceIssue(source='/v1/supply-order/act/summary/get',
                                                status='rate_limited', http_status=429, retry_after_seconds=30)
+            if order == 2 and (self.second_error == 'permanent' or
+                               self.second_error == 'transient' and not self.second_failed):
+                self.second_failed = True
+                raise seller_views.SourceIssue(source='/v1/supply-order/act/summary/get',
+                                               status='provider_error', http_status=400 if self.second_error == 'permanent' else 500)
             return {'supplies_acts': [{'supply_id': order + 100}]}
         sid = int(body['supply_id'])
         self.calls.append(('detail', sid))
@@ -101,6 +108,35 @@ class IndependentAcceptanceProgress(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertEqual(self.calls.count(('summary', 1)), 1)
         self.assertEqual(self.calls.count(('detail', 101)), 2)
+
+    def test_deferred_order_is_not_retried_before_its_backoff(self):
+        self.second_error = 'transient'
+        with patch('seller_ozon_views.time.time') as clock, patch('ozon_act_policy.random.random', return_value=0):
+            clock.return_value = 1000
+            first = self.read()
+            self.assertEqual({row['sku'] for row in first['items']}, {103})
+            self.state['prefetch_attempts']['2']['retry_at'] = 1100
+            clock.return_value = 1003
+            waiting = self.read()
+            self.assertEqual(waiting['status'], 'pending')
+            self.assertEqual(self.calls.count(('summary', 2)), 1)
+            clock.return_value = 1101
+            result = self.read()
+        self.assertTrue(result['complete'])
+        self.assertEqual({row['sku'] for row in result['items']}, {101, 102, 103})
+        self.assertEqual(self.calls.count(('summary', 2)), 2)
+
+    def test_permanent_prefetch_error_is_reported_without_repeating_it(self):
+        self.second_error = 'permanent'
+        with patch('seller_ozon_views.time.time') as clock, patch('ozon_act_policy.random.random', return_value=0):
+            clock.return_value = 1000
+            self.read()
+            clock.return_value = 1003
+            result = self.read()
+        self.assertFalse(result['complete'])
+        self.assertEqual(self.calls.count(('summary', 2)), 1)
+        self.assertEqual({row['sku'] for row in result['items']}, {101, 103})
+        self.assertTrue(any(issue.get('http_status') == 400 for issue in result['source_issues']))
 
     def test_repeated_failure_pauses_after_other_orders_and_can_resume(self):
         self.always_fail = True

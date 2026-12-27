@@ -259,9 +259,10 @@ def _prefetch_other_acts(r, state, save):
             return True
         if (issue.get("status") not in ("provider_timeout", "source_unavailable", "pending") and
                 issue.get("http_status") not in (408, 500, 502, 503, 504)):
-            entry["attempts"] = budget
+            entry["terminal_issue"] = issue
             return False
         entry["attempts"] += 1
+        entry["issue"] = issue
         entry["retry_at"] = time.time() + ozon_act_policy.next_delay(entry["attempts"])
         return False
 
@@ -356,6 +357,9 @@ def _acts(r):
                 state["failed"] = [item for item in state["failed"] if item not in transient]
         if state["paused"] and r.args.get("resume") is True:
             state.update(paused=False, attempts=0, retry_at=0, last_issue=None)
+            for entry in state["prefetch_attempts"].values():
+                if "terminal_issue" not in entry:
+                    entry.update(attempts=0, retry_at=0)
         r.stamps.extend(state["stamps"])
         for _ in range(50):
             if state["terminal"] or state["paused"]:
@@ -368,6 +372,26 @@ def _acts(r):
             if state["retry_at"] > now or time.monotonic() + 1 >= r.deadline:
                 break
             current = None if listing else state["orders"][state["index"]]
+            prefailure = None if listing else state["prefetch_attempts"].get(str(current))
+            if prefailure:
+                terminal = prefailure.get("terminal_issue")
+                if terminal:
+                    state["failed"].append(dict(terminal, failure_status=terminal["status"], status="acceptance_read_failed"))
+                    state["prefetch_attempts"].pop(str(current), None)
+                    state.update(index=state["index"] + 1, supplies=None, attempts=0, retry_at=0, last_issue=None)
+                    save(state, 86400)
+                    continue
+                if prefailure["attempts"] >= ozon_act_policy.settings()["attempts"]:
+                    state["paused"] = True
+                    state["last_issue"] = dict(prefailure.get("issue") or {}, status="paused",
+                                               reason="retry_budget_exhausted", retryable=True)
+                    break
+                if prefailure["retry_at"] > now:
+                    state["retry_at"] = prefailure["retry_at"]
+                    state["attempts"] = max(state["attempts"], prefailure["attempts"])
+                    state["last_issue"] = dict(prefailure.get("issue") or {}, status="pending", reason="retry_scheduled")
+                    break
+                state["attempts"] = max(state["attempts"], prefailure["attempts"])
             sid = (state["supplies"] or [None])[0] if not listing else None
             source = ("/v3/supply-order/list" if listing else "/v1/supply-order/act/product/get" if sid else
                       "/v1/supply-order/act/summary/get")
@@ -421,6 +445,8 @@ def _acts(r):
                             state["last_issue"] = dict(issue, status="paused", reason="retry_budget_exhausted", retryable=True)
                     break
                 state["failed"].append(dict(issue, failure_status=issue["status"], status="acceptance_read_failed"))
+                if not listing:
+                    state["prefetch_attempts"].pop(str(current), None)
                 if listing:
                     state["list_finished"] = True
                 elif sid:
@@ -448,6 +474,7 @@ def _acts(r):
                     state["supplies"] = rows[0]
                 else:
                     state["failed"].append(dict(source=source, order_id=current, status="acceptance_act_not_confirmed"))
+                    state["prefetch_attempts"].pop(str(current), None)
                     state.update(index=state["index"] + 1, supplies=None)
             elif sid:
                 if sid not in state["received"]:
@@ -455,6 +482,7 @@ def _acts(r):
                     state["unmapped"] += r.meta.get("unresolved_product_rows", 0) - unresolved
                 state["supplies"].pop(0)
             else:
+                state["prefetch_attempts"].pop(str(current), None)
                 state.update(index=state["index"] + 1, supplies=None)
             state.update(attempts=0, retry_at=0, last_issue=None, stamps=r.stamps[-200:])
             save(state, 86400)
