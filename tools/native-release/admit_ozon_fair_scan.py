@@ -13,7 +13,7 @@ APPROVED = 'f060b02c39e6176fcbd683f6b52617dc6fe3109b760f3f8504dd74c151af559b'
 CONTROLLER_SHA = '5bd15debfb80e3f64ce895e2e937acfa19ec484274b380068bdd1c458c16bdd6'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v6')
+STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v7')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -27,9 +27,10 @@ def digest(data):
 
 def candidate(current):
     previous = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    prefix = b"    # Continue independent acceptance orders after transient failures.\n"
-    anchor = previous + prefix + ("    '" + EARLIER + "',\n)\n").encode('ascii')
-    successor = previous + prefix + ("    '" + APPROVED + "',\n)\n").encode('ascii')
+    old_prefix = b"    # Continue independent acceptance orders after transient failures.\n"
+    new_prefix = b"    # Continue acceptance orders and retain the Ozon provider trace identifier.\n"
+    anchor = previous + old_prefix + ("    '" + EARLIER + "',\n)\n").encode('ascii')
+    successor = previous + new_prefix + ("    '" + APPROVED + "',\n)\n").encode('ascii')
     base = current.replace(successor, anchor, 1) if current.count(successor) == 1 else current
     if digest(base) != CONTROLLER_SHA or base.count(anchor) != 1:
         raise ValueError('Unknown installed controller')

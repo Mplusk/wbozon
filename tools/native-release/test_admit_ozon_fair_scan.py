@@ -13,6 +13,7 @@ class FairScanAdmissionTests(unittest.TestCase):
         expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
         new = admission.candidate(old)
         self.assertEqual(new, expected)
+        self.assertNotEqual(len(old), len(new))
         self.assertEqual(admission.candidate(new), new)
         with self.assertRaises(ValueError):
             admission.candidate(old + b'\n# unreviewed change\n')
