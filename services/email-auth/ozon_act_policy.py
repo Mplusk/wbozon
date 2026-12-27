@@ -27,6 +27,7 @@ def settings():
         "active_ttl": _integer("MCP_OZON_ACT_ACTIVE_TTL", 600, 1, 86400),
         "empty_ttl": _integer("MCP_OZON_ACT_EMPTY_TTL", 300, 1, 86400),
         "retention_days": _integer("MCP_OZON_ACT_RETENTION_DAYS", 30, 1, 365),
+        "event_retention_days": _integer("MCP_OZON_EVENT_RETENTION_DAYS", 7, 1, 365),
         "stall_seconds": _integer("MCP_OZON_ACT_STALL_SECONDS", 900, 60, 86400),
         "queue_alert": _integer("MCP_OZON_ACT_QUEUE_ALERT", 20, 1, 10000),
         "rate_alert": _integer("MCP_OZON_ACT_RATE_ALERT", 5, 1, 10000),

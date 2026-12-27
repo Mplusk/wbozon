@@ -1,4 +1,5 @@
 import email.utils
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,9 @@ from contextlib import closing
 
 import finance_gate
 import market_cooldown
+import market_transport
 import ozon_account_quota
+import ozon_act_runtime
 
 
 class Response:
@@ -94,6 +97,9 @@ class AccountQuotaTests(unittest.TestCase):
             with self.subTest(value=value), patch.dict("os.environ", {"MCP_OZON_ACCOUNT_INTERVAL": value}):
                 with self.assertRaises(ValueError):
                     quota.reserve()
+        with patch.dict('os.environ', {'MCP_OZON_EVENT_RETENTION_DAYS': '0'}):
+            with self.assertRaises(ValueError):
+                ozon_account_quota.Quota(self.directory, self.first)
 
     def test_rate_limit_blocks_other_methods_without_an_extra_http_request(self):
         calls = []
@@ -186,6 +192,63 @@ class AccountQuotaTests(unittest.TestCase):
         with closing(sqlite3.connect(quota.path)) as db:
             rows = db.execute("SELECT outcome FROM ozon_account_metrics").fetchall()
         self.assertNotIn(("provider_429",), rows)
+
+    def test_audit_distinguishes_provider_limit_from_local_wait_without_secrets(self):
+        url = "https://api-seller.ozon.ru/v1/supply-order/act/summary/get"
+        req = urllib.request.Request(url, data=b'{"order_id":"42"}', method='POST')
+        task, key = 'mcpact_' + 'a' * 32, base64.b64encode(b'k' * 32).decode('ascii')
+        def rejected():
+            raise urllib.error.HTTPError(url, 429, 'limited',
+                {'Retry-After': '30', 'X-Request-Id': 'trace-123'}, None)
+        with ozon_act_runtime.worker(task, key):
+            with self.assertRaises(urllib.error.HTTPError):
+                market_cooldown.request(self.directory, 'ozon', self.first, req, rejected, read_recovery=True)
+            with self.assertRaises(market_cooldown.MethodLimited):
+                market_cooldown.request(self.directory, 'ozon', self.first, req,
+                    lambda: self.fail('Local wait must not call the network'), read_recovery=True)
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        with closing(sqlite3.connect(quota.path)) as db:
+            rows = db.execute('SELECT outcome,http_status,correlation_id,task,order_id,source,network_attempt,attempt '
+                              'FROM ozon_request_events ORDER BY rowid').fetchall()
+        self.assertEqual(rows[0], ('provider_429', 429, 'trace-123', task, '42', 'ozon', 1, 1))
+        self.assertEqual(rows[1], ('local_limiter', None, None, task, '42', 'local_limiter', 0, None))
+        self.assertNotIn(self.first['api_key'].encode(), Path(quota.path).read_bytes())
+
+    def test_success_and_cache_events_are_recorded_once(self):
+        url = 'https://api-seller.ozon.ru/v1/supply-order/act/summary/get'
+        req = urllib.request.Request(url, data=b'{"order_id":"42"}', method='POST')
+        response = Response()
+        response.status, response.headers = 200, {'X-Request-Id': 'synthetic-trace'}
+        lease = market_cooldown.request(self.directory, 'ozon', self.first, req,
+                                       lambda: response, read_recovery=True)
+        lease.close()
+        lease.close()
+        wire = market_transport.Wire('ozon', self.first, self.directory, time.monotonic() + 30)
+        cache_key = wire._key('POST', url, None, {'order_id': 42})
+        wire.store(cache_key, b'{"supplies_acts":[]}', 300)
+        self.assertEqual(wire('POST', url, body={'order_id': 42}), {'supplies_acts': []})
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        with closing(sqlite3.connect(quota.path)) as db:
+            rows = db.execute('SELECT outcome,http_status,source,network_attempt FROM ozon_request_events '
+                              'ORDER BY rowid').fetchall()
+        self.assertEqual(rows, [('success', 200, 'ozon', 1), ('fresh_cache', None, 'fresh_cache', 0)])
+
+    def test_audit_drops_secret_identifiers_and_prunes_old_events(self):
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        url = 'https://api-seller.ozon.ru/v1/supply-order/act/product/get'
+        with patch('ozon_account_quota.time.time', return_value=1000):
+            quota.observe(url, 'provider_429', status=429, retry_after=30,
+                          correlation_id=self.first['api_key'], order_id=self.first['api_key'])
+        with closing(sqlite3.connect(quota.path)) as db:
+            row = db.execute('SELECT correlation_id,order_id FROM ozon_request_events').fetchone()
+        self.assertEqual(row, (None, None))
+        self.assertNotIn(self.first['api_key'].encode(), Path(quota.path).read_bytes())
+        with patch.dict('os.environ', {'MCP_OZON_EVENT_RETENTION_DAYS': '1'}), \
+             patch('ozon_account_quota.time.time', return_value=1000 + 86401):
+            later = ozon_account_quota.Quota(self.directory, self.first)
+            later.observe(url, 'success', status=200)
+        with closing(sqlite3.connect(quota.path)) as db:
+            self.assertEqual(db.execute('SELECT outcome FROM ozon_request_events').fetchall(), [('success',)])
 
 
 if __name__ == "__main__":

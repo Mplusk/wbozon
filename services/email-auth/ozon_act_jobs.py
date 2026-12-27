@@ -93,6 +93,7 @@ class Store:
             raise finance_gate.GateError("storage_unavailable")
         self.credential = hashlib.sha256(api_key.encode()).hexdigest()
         self.cipher = cipher
+        self.audit = ozon_account_quota.Quota(directory, credentials, activate=True)
         with closing(self._connect()) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS ozon_act_jobs (
@@ -192,7 +193,15 @@ class Store:
                     row = (task, self.scope, owner, query_key, int(forced), "queued", now, None, None,
                            now, now, 0, encrypted, None)
                     db.execute("INSERT INTO ozon_act_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
-            return self._view(db, row, args, now)
+            result = self._view(db, row, args, now)
+        if result.get('stale') is True:
+            try:
+                self.audit.observe('https://api-seller.ozon.ru/v1/supply-order/act/summary/get',
+                                   'stale_cache', source='stale_cache', network_attempt=False,
+                                   task=result.get('task_id'))
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+        return result
 
     def _view(self, db, row, args, now):
         task, _, owner, query_key, forced, state, due, lease, lease_until, _, _, version, payload_blob, blob = row
@@ -279,6 +288,9 @@ class Store:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO ozon_act_heartbeat VALUES(?,?)", (self.scope, now))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ozon_request_events'").fetchone():
+                event_cutoff = now - ozon_act_policy.settings()["event_retention_days"] * 86400
+                db.execute("DELETE FROM ozon_request_events WHERE started<?", (event_cutoff,))
             cutoff = now - ozon_act_policy.settings()["retention_days"] * 86400
             expired = [row[0] for row in db.execute(
                 "SELECT task FROM ozon_act_jobs WHERE scope=? AND state IN ('completed','partial','failed') "

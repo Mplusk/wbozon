@@ -712,6 +712,18 @@ class Wire:
         else:
             force_act_refresh = False
         key = self._key(method, url, query, body)
+        def observe_cache():
+            if self.provider != "ozon" or parts.hostname != "api-seller.ozon.ru":
+                return
+            try:
+                import ozon_account_quota, ozon_act_runtime
+                account = ozon_account_quota.Quota(self.gate_dir, self.creds, activate=True)
+                identifiers = body if isinstance(body, dict) else {}
+                account.observe(url, "fresh_cache", source="fresh_cache", network_attempt=False,
+                                task=ozon_act_runtime.task_id(), order_id=identifiers.get("order_id"),
+                                supply_id=identifiers.get("supply_id"))
+            except (OSError, sqlite3.Error, ValueError, finance_gate.GateError):
+                pass
         if job:
             reservations = self._submission_locks(method, url, query, body)
             previous = self._existing_job(key, reservations)
@@ -720,6 +732,7 @@ class Wire:
         elif ttl and not force_act_refresh:
             hit = self._http_cache(key, binary)
             if hit is not None:
+                observe_cache()
                 return hit
         if self.provider == "wb" and basic_interval and not _wb_personal(self.creds["api_token"]):
             interval = basic_interval
@@ -753,6 +766,7 @@ class Wire:
             if ttl and not job and not force_act_refresh:
                 hit = self._http_cache(key, binary)
                 if hit is not None:
+                    observe_cache()
                     raise _AvailableResult(hit)
             self._admit(quota, interval, cabinet_quota, read_recovery=not job and not token_request,
                         max_wait=0 if act_read else 2)

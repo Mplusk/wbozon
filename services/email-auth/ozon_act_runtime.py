@@ -39,6 +39,11 @@ def active():
     return _current.get() is not None
 
 
+def task_id():
+    value = _current.get()
+    return value[0] if value else None
+
+
 def refresh():
     value = _current.get()
     return bool(value and value[2])

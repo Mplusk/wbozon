@@ -434,7 +434,7 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
                  'MCP_OZON_ACT_MAX_ATTEMPTS', 'MCP_OZON_ACT_BACKOFF_BASE', 'MCP_OZON_ACT_BACKOFF_MAX',
                  'MCP_OZON_ACT_MIN_DELAY', 'MCP_OZON_ACT_INTERVAL', 'MCP_OZON_ACT_HTTP_TIMEOUT',
                  'MCP_OZON_ACT_COMPLETE_TTL', 'MCP_OZON_ACT_ACTIVE_TTL', 'MCP_OZON_ACT_EMPTY_TTL',
-                 'MCP_OZON_ACT_RETENTION_DAYS', 'MCP_OZON_ACT_STALL_SECONDS',
+                 'MCP_OZON_ACT_RETENTION_DAYS', 'MCP_OZON_EVENT_RETENTION_DAYS', 'MCP_OZON_ACT_STALL_SECONDS',
                  'MCP_OZON_ACT_QUEUE_ALERT', 'MCP_OZON_ACT_RATE_ALERT'):
         if name in os.environ: env[name] = os.environ[name]
     if time.monotonic()>=hard_deadline:

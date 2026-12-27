@@ -1,7 +1,9 @@
 from datetime import date
+from contextlib import closing
 import base64
 import io
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -121,6 +123,10 @@ class DurableAcceptanceJobs(unittest.TestCase):
         self.assertTrue(forced["stale"])
         self.assertFalse(forced["complete"])
         self.assertEqual(forced["items"], [{"sku": 9}, {"sku": 10}, {"sku": 11}])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            row = db.execute('SELECT source,network_attempt FROM ozon_request_events '
+                             'WHERE task=? ORDER BY rowid DESC LIMIT 1', (forced['task_id'],)).fetchone()
+        self.assertEqual(row, ('stale_cache', 0))
         self.assertEqual(self.store.request(dict(self.query, force_refresh=True), self.owner)["task_id"], forced["task_id"])
 
     def test_42_orders_resume_from_encrypted_checkpoints_after_429(self):

@@ -10,6 +10,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import tempfile
@@ -127,6 +128,8 @@ class Quota:
         if self.path.is_symlink():
             raise finance_gate.GateError("storage_unavailable")
         self.scope = account_id(credentials)
+        import ozon_act_policy
+        self.event_retention_days = ozon_act_policy._integer("MCP_OZON_EVENT_RETENTION_DAYS", 7, 1, 365)
         self.enabled = _enabled(directory, activate)
         self.secrets = tuple(v for k, v in credentials.items()
                              if k in ("api_key", "api_token", "client_secret") and isinstance(v, str) and v)
@@ -151,17 +154,47 @@ class Quota:
                    "at_mono REAL NOT NULL, boot TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_account_auth ("
                    "scope TEXT PRIMARY KEY, credential TEXT NOT NULL, observed REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ozon_request_events ("
+                   "event_id TEXT PRIMARY KEY, scope TEXT NOT NULL, method TEXT NOT NULL, "
+                   "outcome TEXT NOT NULL, http_status INTEGER, started REAL NOT NULL, duration_ms INTEGER, "
+                   "retry_after_seconds INTEGER, next_attempt_at REAL, correlation_id TEXT, task TEXT, "
+                   "order_id TEXT, supply_id TEXT, source TEXT NOT NULL, network_attempt INTEGER NOT NULL, attempt INTEGER)")
+        db.execute("CREATE INDEX IF NOT EXISTS ozon_request_events_time ON ozon_request_events(started)")
+        db.execute("CREATE INDEX IF NOT EXISTS ozon_request_events_task ON ozon_request_events(scope,task,method,order_id,supply_id)")
         return db
 
-    def observe(self, url, outcome):
+    def observe(self, url, outcome, *, status=None, started=None, retry_after=None,
+                correlation_id=None, task=None, order_id=None, supply_id=None, source="ozon", network_attempt=None):
         from urllib.parse import urlsplit
         path = urlsplit(url).path
         method = path if path in ("/v1/supply-order/act/summary/get", "/v1/supply-order/act/product/get") else "other"
+        event_method = (path if re.fullmatch(r"/[A-Za-z0-9/_-]{1,180}", path) and
+                        not any(secret in path for secret in self.secrets) else "other")
         if outcome not in ("success", "provider_401", "provider_403", "provider_429", "provider_5xx",
-                           "permanent_error", "local_limiter", "transport_error"):
+                           "permanent_error", "local_limiter", "transport_error", "provider_response_invalid",
+                           "fresh_cache", "stale_cache"):
             raise ValueError("Invalid quota metric")
+        if source not in ("ozon", "fresh_cache", "stale_cache", "local_limiter"):
+            raise ValueError("Invalid request source")
+        now = time.time()
+        start = started if type(started) in (int, float) and math.isfinite(started) and 0 <= started <= now else now
+        duration = max(0, min(2147483647, math.ceil((now - start) * 1000)))
+        status = status if type(status) is int and 100 <= status <= 599 else None
+        retry_after = retry_after if type(retry_after) is int and 0 <= retry_after <= 2147483647 else None
+        if retry_after is not None and any(secret in str(retry_after) for secret in self.secrets):
+            retry_after = None
+        def safe(value, pattern):
+            value = str(value) if type(value) is int else value
+            if (not isinstance(value, str) or not re.fullmatch(pattern, value) or
+                    any(secret in value for secret in self.secrets)):
+                return None
+            return value
+        correlation_id = safe(correlation_id, r"[A-Za-z0-9._-]{1,128}")
+        task = safe(task, r"mcpact_[0-9a-f]{32}")
+        order_id = safe(order_id, r"[0-9]{1,32}")
+        supply_id = safe(supply_id, r"[0-9]{1,32}")
+        network = bool(network_attempt) if network_attempt is not None else source == "ozon"
         with closing(self._connect()) as db, db:
-            now = time.time()
             db.execute("INSERT INTO ozon_account_metrics VALUES(?,?,?,?,?) ON CONFLICT(scope,method,outcome) "
                        "DO UPDATE SET count=count+1,updated=excluded.updated",
                        (self.scope, method, outcome, 1, now))
@@ -170,6 +203,20 @@ class Quota:
                        "ON CONFLICT(scope,method,outcome,minute) DO UPDATE SET count=count+1",
                        (self.scope, method, outcome, minute, 1))
             db.execute("DELETE FROM ozon_account_metric_minutes WHERE minute<?", (minute - 7 * 24 * 60,))
+            attempt = None
+            if network and task:
+                attempt = 1 + db.execute("SELECT COUNT(*) FROM ozon_request_events WHERE "
+                    "scope=? AND task=? AND method=? AND order_id IS ? AND supply_id IS ? AND network_attempt=1",
+                    (self.scope, task, event_method, order_id, supply_id)).fetchone()[0]
+            event = db.execute("INSERT INTO ozon_request_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (os.urandom(16).hex(), self.scope, event_method, outcome, status, start, duration,
+                        retry_after, now + retry_after if retry_after is not None else None,
+                        correlation_id, task, order_id, supply_id, source, int(network), attempt))
+            retention = self.event_retention_days * 86400
+            db.execute("DELETE FROM ozon_request_events WHERE started<?", (now - retention,))
+            if event.lastrowid % 128 == 0:
+                db.execute("DELETE FROM ozon_request_events WHERE rowid IN (SELECT rowid FROM ozon_request_events "
+                           "ORDER BY started DESC LIMIT -1 OFFSET 100000)")
 
     def authorization_blocked(self):
         with closing(self._connect()) as db, db:

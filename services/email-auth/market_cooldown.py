@@ -68,6 +68,15 @@ class _LeasedResponse:
     """Keep the account semaphore until the response body is closed."""
     def __init__(self, response, lease, observe=None):
         self.response, self.lease, self.observe = response, lease, observe
+        self.observed = False
+
+    def _record(self, outcome):
+        if self.observe is not None and not self.observed:
+            self.observed = True
+            try:
+                self.observe(outcome)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
 
     def __getattr__(self, name):
         return getattr(self.response, name)
@@ -77,6 +86,7 @@ class _LeasedResponse:
             return self.response.__enter__()
         except BaseException:
             self.lease.close()
+            self._record("transport_error")
             raise
 
     def __exit__(self, *exc):
@@ -84,17 +94,40 @@ class _LeasedResponse:
             return self.response.__exit__(*exc)
         finally:
             self.lease.close()
-            if self.observe is not None:
-                try:
-                    self.observe("success" if not exc[0] else "transport_error")
-                except (OSError, sqlite3.Error):
-                    pass
+            self._record("success" if not exc[0] else
+                         "provider_response_invalid" if isinstance(exc[1], finance_gate.ProviderResponseInvalid)
+                         else "transport_error")
 
     def close(self):
         try:
             self.response.close()
         finally:
             self.lease.close()
+            self._record("success")
+
+
+def _event_context(req):
+    """Extract only bounded identifiers from an acceptance request body."""
+    import ozon_act_runtime
+    task = ozon_act_runtime.task_id()
+    order = supply = None
+    data = getattr(req, 'data', None)
+    if task and isinstance(data, bytes) and len(data) <= 4096:
+        try:
+            body = json.loads(data)
+            if isinstance(body, dict):
+                order, supply = body.get('order_id'), body.get('supply_id')
+        except (ValueError, UnicodeError):
+            pass
+    return {'task': task, 'order_id': order, 'supply_id': supply}
+
+
+def _correlation(headers):
+    for name in ('X-Request-Id', 'X-Ozon-Request-Id', 'X-Trace-Id'):
+        value = finance_gate._single_header(headers, name)
+        if value is not None:
+            return value
+    return None
 
 
 def _analytics_slot(directory, credentials, *, read_recovery=False):
@@ -149,10 +182,23 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
         raise finance_gate.GateError('storage_unavailable')
     url = req.full_url
     account = None
+    request_started, network_sent = time.time(), False
+    event_context = {}
     if provider == 'ozon' and urlsplit(url).hostname == 'api-seller.ozon.ru':
         import ozon_account_quota
         candidate = ozon_account_quota.Quota(directory, credentials, activate=True)
         account = candidate if candidate.enabled else None
+        if account is not None:
+            event_context = _event_context(req)
+
+    def observe(outcome, *, status=None, headers=None, retry_after=None, source='ozon'):
+        if account is not None:
+            try:
+                account.observe(url, outcome, status=status, started=request_started,
+                                retry_after=retry_after, correlation_id=_correlation(headers),
+                                source=source, network_attempt=network_sent, **event_context)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
 
     def limited(wait):
         if wait is None:
@@ -169,7 +215,9 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
             limited(account.reserve())
 
     def open_http():
+        nonlocal request_started, network_sent
         try:
+            request_started, network_sent = time.time(), True
             return send()
         except urllib.error.HTTPError as exc:
             exc.provider_replied = True
@@ -202,6 +250,7 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
             lease.enter_context(finance_gate._lock(queue,host_key))
             if account is not None:
                 if account.authorization_blocked():
+                    observe('local_limiter', source='local_limiter')
                     raise AuthorizationRequired('authorization_required')
                 limited(account.check())
             try:
@@ -240,24 +289,27 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                     if isinstance(delay, (int, float)) and math.isfinite(delay):
                         exc.retry_after_seconds = math.ceil(delay)
                 if account is not None:
-                    try:
-                        account.observe(url, "provider_401" if exc.code == 401 else "provider_403" if exc.code == 403
-                                        else "provider_429" if exc.code == 429 else "provider_5xx" if exc.code >= 500 else "permanent_error")
-                    except (OSError, sqlite3.Error):
-                        pass
+                    observe("provider_401" if exc.code == 401 else "provider_403" if exc.code == 403
+                            else "provider_429" if exc.code == 429 else "provider_5xx" if exc.code >= 500 else "permanent_error",
+                            status=exc.code, headers=exc.headers, retry_after=getattr(exc, 'retry_after_seconds', None))
                 raise
             if hasattr(response, '__enter__') and hasattr(response, '__exit__'):
                 return _LeasedResponse(response, lease.pop_all(),
-                                       (lambda outcome: account.observe(url, outcome)) if account is not None else None)
+                    (lambda outcome: observe(outcome, status=getattr(response, 'status', None),
+                                             headers=getattr(response, 'headers', None))) if account is not None else None)
             return response
     except finance_gate.GateError as exc:
         if exc.reason in ('busy', 'cooldown', 'retry_time_unknown'):
             if account is not None:
-                try:
-                    account.observe(url, "local_limiter")
-                except (OSError, sqlite3.Error):
-                    pass
+                observe("local_limiter", retry_after=exc.retry_after_seconds, source='local_limiter')
             raise MethodLimited(exc.reason, exc.retry_after_seconds) from None
+        raise
+    except urllib.error.HTTPError:
+        raise
+    except (TimeoutError, urllib.error.URLError) as exc:
+        if isinstance(exc, finance_gate.LocalPreparationTimeout):
+            network_sent = False
+        observe('transport_error', source='ozon' if network_sent else 'local_limiter')
         raise
 
 
