@@ -39,6 +39,24 @@ class GatewayTests(unittest.TestCase):
             queued.assert_called_once()
         self.assertEqual(len(calls), 5)
 
+    def test_acceptance_jobs_remain_bound_to_the_mcp_key_owner(self):
+        import external_mcp
+        creds = {'client_id': '123', 'api_key': 'synthetic-ozon'}
+        first_owner, second_owner = 'a' * 64, 'b' * 64
+        with (patch.object(self.app, '_durable_acceptance', return_value=True),
+              patch.object(self.app, '_observe')):
+            first = self.app.read_gateway('ozon_supply_acts', {'order_id': 42}, creds,
+                                          report_subject=first_owner)
+            second = self.app.read_gateway('ozon_supply_acts', {'order_id': 42}, creds,
+                                           report_subject=second_owner)
+            self.assertNotEqual(first['task_id'], second['task_id'])
+            own = self.app.read_gateway('ozon_supply_acts', {'task_id': first['task_id']}, creds,
+                                        report_subject=first_owner)
+            self.assertEqual(own['task_id'], first['task_id'])
+            with self.assertRaises(external_mcp.MCPToolError):
+                self.app.read_gateway('ozon_supply_acts', {'task_id': first['task_id']}, creds,
+                                      report_subject=second_owner)
+
     def test_all_operations_route_to_the_correct_saved_credentials(self):
         self.vault.save('ozon', {'client_id':'synthetic-id', 'api_key':'synthetic-ozon'})
         self.vault.save('wb', {'api_token':'synthetic-wb'})

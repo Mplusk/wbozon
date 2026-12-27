@@ -905,7 +905,7 @@ class Portal:
                     lambda query: self._seller_read(operation, query, creds, report_subject))
             except report_jobs.InvalidTask:
                 raise external_mcp.MCPToolError("invalid_arguments") from None
-        return self._seller_read(operation, args, creds, None)
+        return self._seller_read(operation, args, creds, report_subject if durable_acts else None)
 
     def _durable_acceptance(self, operation, args):
         legacy = (operation == 'ozon_supply_acts' and isinstance(args.get('task_id'), str)
