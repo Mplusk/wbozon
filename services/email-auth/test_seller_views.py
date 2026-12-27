@@ -51,6 +51,19 @@ class Contracts(unittest.TestCase):
         self.assertEqual(r.section("sample",numbers),[{"quantity":1}])
         self.assertEqual((r.issues[0]["reason"],r.issues[0]["http_status"]),("local_limiter",None))
 
+    def test_full_acceptance_page_without_cursor_is_not_claimed_complete(self):
+        reader = self.reader("ozon_supply_acts", {})
+        reader.cached = lambda *_: {"order_ids": list(range(100))}
+        result = seller_views.render(reader, seller_ozon_views._acts)
+        self.assertFalse(result["complete"])
+        self.assertFalse(result["order_list_complete"])
+        self.assertTrue(any(issue.get("failure_status") == "provider_response_invalid"
+                            for issue in result["source_issues"]))
+        reader.cached = lambda *_: {"order_ids": list(range(100)), "has_next": False}
+        ids, cursor = seller_ozon_views._act_orders(reader, None)
+        self.assertEqual(len(ids), 100)
+        self.assertIsNone(cursor)
+
     def test_acceptance_scan_preserves_progress_when_retry_budget_is_exhausted(self):
         state = {}
         calls = []

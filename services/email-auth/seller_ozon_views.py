@@ -180,11 +180,17 @@ def _act_orders(r, cursor):
     if not isinstance(page, dict):
         raise ValueError("Invalid acceptance order page")
     ids = page["order_ids"]
-    if not isinstance(ids, list) or len({str(value) for value in ids}) != len(ids):
+    if not isinstance(ids, list) or len(ids) > query["limit"] or len({str(value) for value in ids}) != len(ids):
         raise ValueError("Invalid acceptance order page")
-    if page.get("has_next") is True and (not ids or not page.get("last_id")):
+    has_next, last_id = page.get("has_next"), page.get("last_id")
+    if has_next is not None and type(has_next) is not bool:
+        raise ValueError("Invalid acceptance pagination status")
+    if last_id is not None and not isinstance(last_id, str):
+        raise ValueError("Invalid acceptance pagination cursor")
+    if (has_next is True and (not ids or not last_id) or
+            len(ids) >= query["limit"] and not last_id and has_next is not False):
         raise ValueError("Incomplete acceptance order page")
-    return ids, page.get("last_id") if ids and page.get("has_next") is not False else None
+    return ids, last_id if ids and has_next is not False else None
 
 
 def _act_rows(r, supply, order):
