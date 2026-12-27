@@ -129,6 +129,18 @@ def _child():
         stack.enter_context(patch('urllib.request.build_opener', return_value=OfflineOpener()))
         if not spec['baseline']:
             stack.enter_context(patch.object(market_cooldown, 'BOOTSTRAP_HOLD', marker))
+            # A release may add independent account and retry clocks.  They must
+            # advance together with the method gate during a synthetic replay.
+            if hasattr(market_cooldown, 'time'):
+                stack.enter_context(patch.object(market_cooldown, 'time', Clock))
+            if (Path(os.getcwd()) / 'ozon_account_quota.py').is_file():
+                import ozon_account_quota
+                if hasattr(ozon_account_quota, 'time'):
+                    stack.enter_context(patch.object(ozon_account_quota, 'time', Clock))
+            if (Path(os.getcwd()) / 'retry_policy.py').is_file():
+                import retry_policy
+                if hasattr(retry_policy, 'time'):
+                    stack.enter_context(patch.object(retry_policy, 'time', Clock))
         stack.enter_context(patch.object(portal.finance_gate, 'time', Clock))
         stack.enter_context(patch.object(portal.finance_gate, '_boot_identity', return_value=spec['boot']))
         if spec['mode'] == 'legacy':
@@ -265,12 +277,21 @@ def _exercise(python, source, source_mode, target, target_mode, data, provider, 
         _success(result, provider, target_mode)
         assert _target_count(data, provider) == 2
     else:
-        result = _probe(python, target, data, target_mode, provider=provider,
-                        tick=86401, rotated=True)
         if bounded_reads(target) or (bounded_reads(source) and reply=='unknown429'):
+            # Release transitions can leave multiple independent interrupted
+            # read fences. Each must expire without another provider request.
+            for tick in (86401, 86501, 86601, 86701):
+                result = _probe(python, target, data, target_mode, provider=provider,
+                                tick=tick, rotated=True)
+                if result.get('kind') == 'ok':
+                    break
+                _blocked(result, unknown=True, recoverable=True)
+                assert _attempt_count(data) == 1, 'provider contacted before read recovery'
             _success(result,provider,target_mode)
             assert _target_count(data,provider)==2, 'read did not resume at the end of the recovery interval'
         else:
+            result = _probe(python, target, data, target_mode, provider=provider,
+                            tick=86401, rotated=True)
             _blocked(result, unknown=True)
             assert _attempt_count(data) == 1, 'provider contacted with unknown cooldown'
 

@@ -713,12 +713,26 @@ def finance_child():
     creds = dict(CREDS, api_key=('synthetic-rotated' if spec['rotated'] else CREDS['api_key']))
     envelope = {'operation': 'ozon_accrual_types', 'args': {}, 'creds': creds,
                 'finance_gate_dir': str(Path(spec['data']) / '.ozon-finance-gates'),
-                'deadline_monotonic': time.monotonic() + 18}
+                'deadline_monotonic': spec['tick'] + 18}
     output = io.StringIO()
-    with patch.object(portal.finance_gate, 'time', Clock), \
-         patch.object(portal.finance_gate, '_boot_identity', return_value=spec['boot']), \
-         patch('urllib.request.build_opener', return_value=OfflineOpener()), \
-         patch('sys.stdin', io.StringIO(json.dumps(envelope))), patch('sys.stdout', output):
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch.object(portal, 'time', Clock))
+        stack.enter_context(patch.object(portal.finance_gate, 'time', Clock))
+        stack.enter_context(patch.object(portal.finance_gate, '_boot_identity', return_value=spec['boot']))
+        import market_cooldown
+        if hasattr(market_cooldown, 'time'):
+            stack.enter_context(patch.object(market_cooldown, 'time', Clock))
+        if (Path(os.getcwd()) / 'ozon_account_quota.py').is_file():
+            import ozon_account_quota
+            if hasattr(ozon_account_quota, 'time'):
+                stack.enter_context(patch.object(ozon_account_quota, 'time', Clock))
+        if (Path(os.getcwd()) / 'retry_policy.py').is_file():
+            import retry_policy
+            if hasattr(retry_policy, 'time'):
+                stack.enter_context(patch.object(retry_policy, 'time', Clock))
+        stack.enter_context(patch('urllib.request.build_opener', return_value=OfflineOpener()))
+        stack.enter_context(patch('sys.stdin', io.StringIO(json.dumps(envelope))))
+        stack.enter_context(patch('sys.stdout', output))
         portal._provider_worker()
     print(output.getvalue())
 
@@ -837,17 +851,21 @@ def check_finance(python, old, new, root):
                     raise AssertionError('finance provider contacted after reboot with unknown deadline')
                 outcome = run_finance(python, target, data, tick=61)
                 if outcome.get('kind') != 'ok' or attempts.read_text(encoding='ascii').count('attempt') != 2:
-                    raise AssertionError('finance read did not resume after the known deadline')
+                    raise AssertionError('finance read did not resume after the known deadline: '
+                                         + label + ' ' + repr(outcome))
             else:
-                outcome = run_finance(python, target, data, tick=86401, rotated=True)
                 if replay.bounded_reads(target) or (replay.bounded_reads(source) and reply=='unknown429'):
-                    if outcome.get('kind')=='gate':
-                        # Both the method and account can have independent interrupted reads.
+                    # Independent interrupted-read fences can recover sequentially.
+                    # Bound their total recovery time and forbid a duplicate request.
+                    for tick in (86401, 86501, 86601, 86701):
+                        outcome = run_finance(python, target, data, tick=tick, rotated=True)
+                        if outcome.get('kind') == 'ok':
+                            break
                         replay._blocked(outcome,unknown=True,recoverable=True)
                         assert attempts.read_text(encoding='ascii').count('attempt')==1
-                        outcome=run_finance(python,target,data,tick=86501,rotated=True)
                     assert outcome.get('kind')=='ok' and attempts.read_text(encoding='ascii').count('attempt')==2, outcome
                 else:
+                    outcome = run_finance(python, target, data, tick=86401, rotated=True)
                     replay._blocked(outcome, unknown=True)
                     if attempts.read_text(encoding='ascii').count('attempt') != 1:
                         raise AssertionError('finance unknown outcome was repeated')
