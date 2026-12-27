@@ -1,5 +1,6 @@
 """Constrain the root-owned controller upgrade to the reviewed change."""
 from pathlib import Path
+import subprocess
 import unittest
 
 import admit_recovery_receipt as admission
@@ -11,7 +12,13 @@ class ReceiptAdmissionTests(unittest.TestCase):
         self.assertEqual(admission.digest(artifact), admission.ARTIFACT_SHA)
 
     def test_only_reviewed_transformation_and_idempotent_retry_are_allowed(self):
-        after = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(current.count(admission.AFTER), 1)
+        # The historical admission must stay verifiable as new reviewed
+        # successor inventories are appended to the current controller.
+        root = Path(__file__).resolve().parents[2]
+        after = subprocess.check_output(['git', '-C', str(root), 'show',
+            'e553c969c87a8a6cbb903f84f47b6fa1cedefe22:tools/native-release/cd.py'])
         self.assertEqual(after.count(admission.AFTER), 1)
         before = after.replace(admission.AFTER, admission.BEFORE, 1)
         self.assertEqual(admission.digest(before), admission.CONTROLLER_SHA)

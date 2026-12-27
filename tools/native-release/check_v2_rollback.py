@@ -65,7 +65,7 @@ WAF_RETRY_MODULES = {
 # A compatible bridge understands the future account-wide cooldown without
 # activating it before rollout. Both service and changed modules are pinned.
 OZON_QUOTA_BRIDGE_PARENT = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
-OZON_QUOTA_BRIDGE_CANDIDATE = 'd7daa6680fa2a4b1c068c644b53eae95cc3badd8e3f98d8fe7f09f264d1b14f4'
+OZON_QUOTA_BRIDGE_CANDIDATE = '6a8f162cca67ff7c4e456ec365ffa018fc5b0bb5b678c9c8875166afc8b8786f'
 OZON_QUOTA_BRIDGE_MODULES = {
     'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
                         '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),

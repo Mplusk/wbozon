@@ -112,7 +112,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Read-only Ozon customer views and FBO cargo structure.
     'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7',
     # Compatible Ozon acceptance queue and account quota bridge.
-    'd7daa6680fa2a4b1c068c644b53eae95cc3badd8e3f98d8fe7f09f264d1b14f4',
+    '6a8f162cca67ff7c4e456ec365ffa018fc5b0bb5b678c9c8875166afc8b8786f',
 )
 
 
