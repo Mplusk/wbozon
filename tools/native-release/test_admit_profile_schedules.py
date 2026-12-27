@@ -19,7 +19,7 @@ PROMOTION_INVENTORY = '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a3
 REALIZATION_INVENTORY = '9816b1ae6aa8c89194c470e20a5dbb5bc3748fa32df1a89bfd7c22f41cbd4e58'
 CARGO_INVENTORY = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
 OZON_QUOTA_BRIDGE = (b'    # Compatible Ozon acceptance queue and account quota bridge.\n'
-    b"    '6a8f162cca67ff7c4e456ec365ffa018fc5b0bb5b678c9c8875166afc8b8786f',\n")
+    b"    'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'

@@ -31,7 +31,7 @@ class WafRetryReleaseTests(unittest.TestCase):
 
     def test_exact_ozon_bridge_and_tampered_cooldown(self):
         old_ref = '8229f45f444109ae945623ba9577b956fcf87268'
-        new_ref = '971611370966b82b61aa36f2b4082229adea3f2a'
+        new_ref = '2ff4278c29716ae319a85f994f5ac29aa0e88385'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old, new = root / 'old', root / 'new'
