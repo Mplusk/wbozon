@@ -1,6 +1,7 @@
 import contextlib
 import copy
 from datetime import date
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -118,7 +119,9 @@ class IndependentAcceptanceProgress(unittest.TestCase):
         self.assertEqual({row['sku'] for row in resumed['items']}, {101, 102, 103})
 
     def test_previous_release_can_resume_the_checkpoint(self):
-        root = Path(__file__).resolve().parents[2]
+        root = Path(os.environ.get('GITHUB_WORKSPACE') or Path(__file__).resolve().parents[2])
+        if not (root / '.git').exists():
+            self.skipTest('Previous Git release is unavailable in this standalone bundle')
         source = subprocess.check_output(['git', '-C', str(root), 'show',
             '23050e4fba70b94f6b53984f8bcb4394319d514d:services/email-auth/seller_ozon_views.py'])
         previous = types.ModuleType('previous_seller_ozon_views')
