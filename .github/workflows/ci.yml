@@ -554,7 +554,7 @@ jobs:
           git -c core.autocrlf=false archive 8229f45f444109ae945623ba9577b956fcf87268:services/email-auth | tar -x -C "$ozon_customer_active"
           ozon_quota_bridge="$RUNNER_TEMP/ozon-quota-bridge/service"
           mkdir -p "$ozon_quota_bridge"
-          git -c core.autocrlf=false archive 971611370966b82b61aa36f2b4082229adea3f2a:services/email-auth | tar -x -C "$ozon_quota_bridge"
+          git -c core.autocrlf=false archive 2ff4278c29716ae319a85f994f5ac29aa0e88385:services/email-auth | tar -x -C "$ozon_quota_bridge"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -612,7 +612,7 @@ jobs:
             --successor 8f4551b5f18da114ebf33b61418596e686085518 "$ozon_p1_active" \
             --successor 8ecca3a3a728c6f073ceae8bfda3c85e77cbbf9a "$ozon_promo_active" \
             --successor 8229f45f444109ae945623ba9577b956fcf87268 "$ozon_customer_active" \
-            --successor 971611370966b82b61aa36f2b4082229adea3f2a "$ozon_quota_bridge" \
+            --successor 2ff4278c29716ae319a85f994f5ac29aa0e88385 "$ozon_quota_bridge" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"

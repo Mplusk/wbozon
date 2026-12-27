@@ -48,8 +48,8 @@ class WafRetryReleaseTests(unittest.TestCase):
                     rollback.assert_next_sources(old, new, new_ref, root / 'mutated', rollback.OZON_QUOTA_BRIDGE_PARENT)
 
     def test_exact_ozon_activation_and_tampered_cooldown(self):
-        old_ref = '971611370966b82b61aa36f2b4082229adea3f2a'
-        new_ref = 'f6c72a3497e5d151312c3b6b6684e75880b809fd'
+        old_ref = '2ff4278c29716ae319a85f994f5ac29aa0e88385'
+        new_ref = '4801c5be609e9869fd08cbd851e3e4e127cc05a7'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old, new = root / 'old', root / 'new'

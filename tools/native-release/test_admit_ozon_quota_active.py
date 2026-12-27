@@ -9,7 +9,7 @@ class ActivationAdmissionTests(unittest.TestCase):
     def test_exact_controller_only_and_idempotence(self):
         root = Path(__file__).resolve().parents[2]
         old = subprocess.check_output(['git', '-C', str(root), 'show',
-            'deed2c38355dfff1f81ac703c387084661e31efe:tools/native-release/cd.py'])
+            'a816f59a0fc62ffb7aa0ec2bb0bb7597510756ad:tools/native-release/cd.py'])
         expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
         new = admission.candidate(old)
         self.assertEqual(new, expected)

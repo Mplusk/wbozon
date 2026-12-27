@@ -114,7 +114,7 @@ MARKET_REPORT_SUCCESSORS = (
     # Compatible Ozon acceptance queue and account quota bridge.
     'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368',
     # Activate the sticky Ozon quota and durable acceptance queue.
-    '8a5303aa0383d276ed1f6f040b9c731c2c06237883fc0368329ae44c1b82cfc0',
+    '80d31b50e8c933bab7aea464f5771d51c2468bbb917a2924562089ea43b04ab3',
 )
 
 

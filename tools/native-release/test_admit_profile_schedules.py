@@ -21,7 +21,7 @@ CARGO_INVENTORY = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c
 OZON_QUOTA_BRIDGE = (b'    # Compatible Ozon acceptance queue and account quota bridge.\n'
     b"    'fee93a261cac9c6959d634a95530875cf4fce62a3a252a69f73ec48e09a21368',\n")
 OZON_QUOTA_ACTIVE = (b'    # Activate the sticky Ozon quota and durable acceptance queue.\n'
-    b"    '8a5303aa0383d276ed1f6f040b9c731c2c06237883fc0368329ae44c1b82cfc0',\n")
+    b"    '80d31b50e8c933bab7aea464f5771d51c2468bbb917a2924562089ea43b04ab3',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
