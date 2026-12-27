@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import urllib.error
 from urllib.parse import urlsplit
 
@@ -108,8 +109,8 @@ class _LeasedResponse:
 
 def _event_context(req):
     """Extract only bounded identifiers from an acceptance request body."""
-    import ozon_act_runtime
-    task = ozon_act_runtime.task_id()
+    runtime = sys.modules.get('ozon_act_runtime')
+    task = runtime.task_id() if runtime is not None else None
     order = supply = None
     data = getattr(req, 'data', None)
     if task and isinstance(data, bytes) and len(data) <= 4096:
