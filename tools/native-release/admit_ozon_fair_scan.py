@@ -8,11 +8,11 @@ import sys
 import types
 
 PREVIOUS = 'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928'
-APPROVED = '46e7020da58743c441c08fcb3384dbd3e8b3edcdefabf491a3008ef4108d6a81'
+APPROVED = '5d291f3831657649fb2d83333190d67ef37fcef2356e0cd1a64406e1eb7b7491'
 CONTROLLER_SHA = '22c7534b62cdc5070962fb9ea5ccf72db2722943ad399a6f392065bf3dbf1d30'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v2')
+STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v3')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
