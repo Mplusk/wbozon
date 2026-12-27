@@ -8,6 +8,7 @@ import sys
 import types
 
 CONTROLLER_SHA = 'b077d2168fc647cba0c160b120dfb84ba773d240dce36ca1feffdd62fa1016a9'
+ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 INVENTORY = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 STAGE = Path('/var/lib/3dprinta-recovery-receipt-v1')
@@ -88,7 +89,7 @@ def main():
         current = guards.read(controller, 0, {0o644})
         new = candidate(current)
         guards.verify_cache(guards.INSTALLED, 'cd.py', 0)
-        pins = {**source.PINS, 'cd.py': digest(current)}
+        pins = {**source.PINS, 'github_artifact.py': ARTIFACT_SHA, 'cd.py': digest(current)}
         sources = source.read_sources(guards.INSTALLED, pins, owner=0)
         order = ('github_artifact', 'native_release', 'finance_guard', 'build_release', 'release_host', 'cd')
         modules = source.load_verified(sources, order, guards.INSTALLED)

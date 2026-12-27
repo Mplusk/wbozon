@@ -6,6 +6,10 @@ import admit_recovery_receipt as admission
 
 
 class ReceiptAdmissionTests(unittest.TestCase):
+    def test_artifact_verifier_is_pinned_to_the_reviewed_source(self):
+        artifact = Path(__file__).with_name('github_artifact.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(admission.digest(artifact), admission.ARTIFACT_SHA)
+
     def test_only_reviewed_transformation_and_idempotent_retry_are_allowed(self):
         after = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
         self.assertEqual(after.count(admission.AFTER), 1)
