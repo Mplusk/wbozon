@@ -47,7 +47,7 @@ def read_request(send, deadline):
         try:
             return send()
         except urllib.error.HTTPError as exc:
-            if not transport_retries() or exc.code not in (429, 500, 502, 503, 504):
+            if not transport_retries() or exc.code not in (408, 429, 500, 502, 503, 504):
                 raise
             has_header = exc.headers is not None and "Retry-After" in exc.headers
             if exc.code == 429:

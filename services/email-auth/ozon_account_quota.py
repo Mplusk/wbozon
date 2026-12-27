@@ -170,6 +170,9 @@ class Quota:
         method = path if path in ("/v1/supply-order/act/summary/get", "/v1/supply-order/act/product/get") else "other"
         event_method = (path if re.fullmatch(r"/[A-Za-z0-9/_-]{1,180}", path) and
                         not any(secret in path for secret in self.secrets) else "other")
+        # HTTP 408 is a transient provider timeout, not a permanent rejection.
+        if type(status) is int and status == 408 and outcome == "permanent_error":
+            outcome = "transport_error"
         if outcome not in ("success", "provider_401", "provider_403", "provider_429", "provider_5xx",
                            "permanent_error", "local_limiter", "transport_error", "provider_response_invalid",
                            "fresh_cache", "stale_cache"):

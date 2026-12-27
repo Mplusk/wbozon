@@ -836,7 +836,7 @@ class Wire:
             except urllib.error.HTTPError as exc:
                 if not getattr(exc, 'provider_replied', False):
                     raise
-                if retry_policy.transport_retries() and exc.code in (500, 502, 503, 504) and repeatable:
+                if retry_policy.transport_retries() and exc.code in (408, 500, 502, 503, 504) and repeatable:
                     has_header = exc.headers is not None and 'Retry-After' in exc.headers
                     after, _ = finance_gate.parse_retry_after(exc.headers) if has_header else (0, None)
                     delay = retry_policy.next_delay(attempt, max(after or 0, interval))

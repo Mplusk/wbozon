@@ -58,8 +58,19 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(wire.opener.open.call_count,2)
         wire.wait.assert_called_once_with(1)
 
+    def test_read_408_retries_then_succeeds_with_bounded_delay(self):
+        error = urllib.error.HTTPError("", 408, "timeout", {}, None)
+        wire = self.wire([error, Response(b'{"ok":true}')])
+        with patch("market_transport.market_cooldown.request", side_effect=self.provider), \
+                patch("retry_policy.random.random", return_value=0):
+            result = wire("POST", "https://api-seller.ozon.ru/v1/seller/info", body={})
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(wire.opener.open.call_count, 2)
+        wire.wait.assert_called_once_with(1)
+
     def test_permissions_long_retry_and_create_are_not_retried(self):
-        for status, headers, job in ((403,{},False),(503,{"Retry-After":"100"},False),(503,{},True)):
+        for status, headers, job in ((403,{},False),(503,{"Retry-After":"100"},False),
+                                     (408,{"Retry-After":"100"},False),(503,{},True),(408,{},True)):
             with self.subTest(status=status,job=job):
                 wire=self.wire([urllib.error.HTTPError("",status,"refused",headers,None)])
                 with patch("market_transport.market_cooldown.request",side_effect=self.provider):
@@ -93,3 +104,11 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(result,"ok")
         self.assertEqual(request.call_count,2)
         self.assertGreaterEqual(sleep.call_args.args[0],2)
+
+    def test_shared_read_policy_retries_408_only_for_a_confirmed_read(self):
+        error = urllib.error.HTTPError("", 408, "timeout", {}, None)
+        request = Mock(side_effect=[error, "ok"])
+        with patch("retry_policy.time.sleep") as sleep, patch("retry_policy.random.random", return_value=0):
+            self.assertEqual(retry_policy.read_request(request, time.monotonic() + 30), "ok")
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(1)

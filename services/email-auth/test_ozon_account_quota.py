@@ -50,6 +50,13 @@ class AccountQuotaTests(unittest.TestCase):
             headers = {} if value is None else {"Retry-After": value}
             self.assertEqual(ozon_account_quota.retry_delay(headers, now), 60)
 
+    def test_http_408_is_recorded_as_transient(self):
+        quota = ozon_account_quota.Quota(self.directory, self.first, activate=True)
+        quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'permanent_error', status=408)
+        with closing(sqlite3.connect(quota.path)) as db:
+            row = db.execute('SELECT outcome,http_status FROM ozon_request_events').fetchone()
+        self.assertEqual(row, ('transport_error', 408))
+
     def test_activation_is_sticky_for_a_compatible_rollback(self):
         bridge = ozon_account_quota.Quota(self.directory, self.first, activate=False)
         self.assertFalse(bridge.enabled)
