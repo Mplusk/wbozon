@@ -124,7 +124,7 @@ def _event_context(req):
 
 
 def _correlation(headers):
-    for name in ('X-Request-Id', 'X-Ozon-Request-Id', 'X-Trace-Id'):
+    for name in ('X-O3-Trace-Id', 'X-Request-Id', 'X-Ozon-Request-Id', 'X-Trace-Id'):
         value = finance_gate._single_header(headers, name)
         if value is not None:
             return value

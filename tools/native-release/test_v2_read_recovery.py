@@ -1,5 +1,6 @@
 """Pin the only reviewed retry transition without admitting altered code."""
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -64,6 +65,24 @@ class WafRetryReleaseTests(unittest.TestCase):
                     rollback.OZON_QUOTA_ACTIVE_CANDIDATE]):
                 with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
                     rollback.assert_next_sources(old, new, new_ref, root / 'mutated', rollback.OZON_QUOTA_ACTIVE_PARENT)
+
+    def test_exact_ozon_trace_transition_and_tampered_cooldown(self):
+        old_ref = '23050e4fba70b94f6b53984f8bcb4394319d514d'
+        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / 'old', root / 'new'
+            rollback.export_service(old_ref, old)
+            rollback.export_service(new_ref, new)
+            result = rollback.assert_next_sources(old, new, new_ref, root / 'check', rollback.OZON_QUOTA_TRACE_PARENT)
+            self.assertEqual(result, (rollback.OZON_QUOTA_TRACE_PARENT, rollback.OZON_QUOTA_TRACE_CANDIDATE))
+            with (new / 'market_cooldown.py').open('ab') as stream:
+                stream.write(b'\n# altered cooldown\n')
+            with patch.object(rollback, 'service_digest', side_effect=[
+                    rollback.OZON_QUOTA_TRACE_PARENT, rollback.OZON_QUOTA_TRACE_CANDIDATE,
+                    rollback.OZON_QUOTA_TRACE_CANDIDATE]):
+                with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
+                    rollback.assert_next_sources(old, new, new_ref, root / 'mutated', rollback.OZON_QUOTA_TRACE_PARENT)
 
 
 if __name__ == '__main__':

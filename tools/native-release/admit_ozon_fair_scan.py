@@ -8,11 +8,12 @@ import sys
 import types
 
 PREVIOUS = 'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928'
-APPROVED = '210348b14b401cef0122bc8c27d1e6229c16672b28ad25b55bce06b32f84949d'
-CONTROLLER_SHA = '22c7534b62cdc5070962fb9ea5ccf72db2722943ad399a6f392065bf3dbf1d30'
+EARLIER = '210348b14b401cef0122bc8c27d1e6229c16672b28ad25b55bce06b32f84949d'
+APPROVED = 'f060b02c39e6176fcbd683f6b52617dc6fe3109b760f3f8504dd74c151af559b'
+CONTROLLER_SHA = '5bd15debfb80e3f64ce895e2e937acfa19ec484274b380068bdd1c458c16bdd6'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v5')
+STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v6')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -26,9 +27,9 @@ def digest(data):
 
 def candidate(current):
     previous = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    addition = ("    # Continue independent acceptance orders after transient failures.\n"
-                "    '" + APPROVED + "',\n").encode('ascii')
-    anchor, successor = previous + b')\n', previous + addition + b')\n'
+    prefix = b"    # Continue independent acceptance orders after transient failures.\n"
+    anchor = previous + prefix + ("    '" + EARLIER + "',\n)\n").encode('ascii')
+    successor = previous + prefix + ("    '" + APPROVED + "',\n)\n").encode('ascii')
     base = current.replace(successor, anchor, 1) if current.count(successor) == 1 else current
     if digest(base) != CONTROLLER_SHA or base.count(anchor) != 1:
         raise ValueError('Unknown installed controller')

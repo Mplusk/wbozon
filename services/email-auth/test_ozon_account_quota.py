@@ -1,4 +1,5 @@
 import email.utils
+from email.message import Message
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -56,6 +57,21 @@ class AccountQuotaTests(unittest.TestCase):
         with closing(sqlite3.connect(quota.path)) as db:
             row = db.execute('SELECT outcome,http_status FROM ozon_request_events').fetchone()
         self.assertEqual(row, ('transport_error', 408))
+
+    def test_ozon_trace_id_is_recorded_without_credentials(self):
+        request = urllib.request.Request('https://api-seller.ozon.ru/v1/supply-order/act/summary/get')
+        headers = Message()
+        headers['Retry-After'] = '1'
+        headers['x-o3-trace-id'] = 'synthetic-trace-abc'
+        def rejected():
+            raise urllib.error.HTTPError(request.full_url, 429, 'limited', headers, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            market_cooldown.request(self.directory, 'ozon', self.first, request, rejected, read_recovery=True)
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        with closing(sqlite3.connect(quota.path)) as db:
+            row = db.execute('SELECT outcome,correlation_id FROM ozon_request_events').fetchone()
+        self.assertEqual(row, ('provider_429', 'synthetic-trace-abc'))
+        self.assertNotIn(self.first['api_key'], str(row))
 
     def test_activation_is_sticky_for_a_compatible_rollback(self):
         bridge = ozon_account_quota.Quota(self.directory, self.first, activate=False)
