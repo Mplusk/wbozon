@@ -292,6 +292,16 @@ jobs:
           cd services/email-auth
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -m unittest -v \
             test_checked_price_gateway.CheckedPriceGatewayTests.test_exact_previous_release_cannot_approve_checked_pending_or_unknown
+      - name: Check Ozon quota recovery across the latest release transition
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/ozon-quota-fast-previous"
+          mkdir -p "$previous"
+          git -c core.autocrlf=false archive 2ff4278c29716ae319a85f994f5ac29aa0e88385:services/email-auth | tar -x -C "$previous"
+          "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_ozon_quota_pair.py \
+            --python "$RUNNER_TEMP/native-candidate-venv/bin/python" --previous "$previous" \
+            --candidate "$RUNNER_TEMP/native-candidate/service"
       - name: Exercise draining and crash recovery on a separate local systemd portal
         shell: bash
         run: |
