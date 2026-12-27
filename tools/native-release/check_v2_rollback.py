@@ -73,12 +73,12 @@ OZON_QUOTA_BRIDGE_MODULES = {
                            '887efecad42ef5c81d82ea64204dbb17656e6a64441d5602050c6c785c658b1a'),
 }
 OZON_QUOTA_ACTIVE_PARENT = OZON_QUOTA_BRIDGE_CANDIDATE
-OZON_QUOTA_ACTIVE_CANDIDATE = '24f266f1d231eda65ea963603625b6f1b1d9907697a13dfe3040475092be6a42'
+OZON_QUOTA_ACTIVE_CANDIDATE = '371f7503cdcda45b74ad0f0d09bf821419dee85d28ee7144e0b5e71d1a398362'
 OZON_QUOTA_ACTIVE_MODULES = {
     'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
                         '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),
     'market_cooldown.py': ('887efecad42ef5c81d82ea64204dbb17656e6a64441d5602050c6c785c658b1a',
-                           '7c703bb275018a70a82ff164d4904e9dfc3fa44996aebccb0b3b68ec033e9b92'),
+                           '55616e007930633e3efec4f4c4e6ad2770753d8ccfbaf9c1fc21a15d85da3969'),
 }
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
