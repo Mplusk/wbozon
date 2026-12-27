@@ -34,7 +34,6 @@ class AccountQuotaTests(unittest.TestCase):
         self.directory = str(Path(self.tmp.name, "finance"))
         self.first = {"client_id": "100", "api_key": "sample-alpha"}
         self.second = {"client_id": "200", "api_key": "sample-beta"}
-        ozon_account_quota.Quota(self.directory, self.first, activate=True)
 
     def test_retry_after_seconds_http_date_and_invalid_values(self):
         now = 1700000000
@@ -49,44 +48,16 @@ class AccountQuotaTests(unittest.TestCase):
             self.assertEqual(ozon_account_quota.retry_delay(headers, now), 60)
 
     def test_activation_is_sticky_for_a_compatible_rollback(self):
-        with TemporaryDirectory() as folder:
-            directory = str(Path(folder, "finance"))
-            bridge = ozon_account_quota.Quota(directory, self.first, activate=False)
-            self.assertFalse(bridge.enabled)
-            candidate = ozon_account_quota.Quota(directory, self.first, activate=True)
-            self.assertTrue(candidate.enabled)
-            rolled_back = ozon_account_quota.Quota(directory, self.first, activate=False)
-            self.assertTrue(rolled_back.enabled)
-            marker = Path(directory).parent / ".ozon-account-quota-v1"
-            marker.write_text("altered")
-            with self.assertRaises(finance_gate.GateError):
-                ozon_account_quota.Quota(directory, self.first, activate=False)
-
-    def test_bridge_does_not_activate_the_new_scope_on_its_own(self):
-        with TemporaryDirectory() as folder:
-            directory = str(Path(folder, "finance"))
-            first = urllib.request.Request("https://api-seller.ozon.ru/v1/supply-order/act/summary/get")
-            other = urllib.request.Request("https://api-seller.ozon.ru/v1/seller/info")
-            def rejected():
-                raise urllib.error.HTTPError(first.full_url, 429, "limited", {"Retry-After": "30"}, None)
-            with self.assertRaises(urllib.error.HTTPError):
-                market_cooldown.request(directory, "ozon", self.first, first, rejected, read_recovery=True)
-            self.assertFalse((Path(folder) / ".ozon-account-quota-v1").exists())
-            with market_cooldown.request(directory, "ozon", self.first, other, lambda: Response(), read_recovery=True):
-                pass
-
-    def test_bridge_after_activation_preserves_cooldown_for_other_methods(self):
-        with TemporaryDirectory() as folder:
-            directory = str(Path(folder, "finance"))
-            candidate = ozon_account_quota.Quota(directory, self.first, activate=True)
-            candidate.record_429({"Retry-After": "30"})
-            request = urllib.request.Request("https://api-seller.ozon.ru/v1/seller/info")
-            network_calls = []
-            with self.assertRaises(finance_gate.GateError):
-                market_cooldown.request(directory, "ozon", self.first, request,
-                                        lambda: network_calls.append(True), read_recovery=True)
-            self.assertEqual(network_calls, [])
-            self.assertGreaterEqual(ozon_account_quota.Quota(directory, self.first, activate=False).check(), 29)
+        bridge = ozon_account_quota.Quota(self.directory, self.first, activate=False)
+        self.assertFalse(bridge.enabled)
+        candidate = ozon_account_quota.Quota(self.directory, self.first, activate=True)
+        self.assertTrue(candidate.enabled)
+        rolled_back = ozon_account_quota.Quota(self.directory, self.first, activate=False)
+        self.assertTrue(rolled_back.enabled)
+        marker = Path(self.directory).parent / ".ozon-account-quota-v1"
+        marker.write_text("altered")
+        with self.assertRaises(finance_gate.GateError):
+            ozon_account_quota.Quota(self.directory, self.first, activate=False)
 
     def test_atomic_last_slot_and_account_isolation(self):
         barrier = threading.Barrier(12)

@@ -151,7 +151,7 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
     account = None
     if provider == 'ozon' and urlsplit(url).hostname == 'api-seller.ozon.ru':
         import ozon_account_quota
-        candidate = ozon_account_quota.Quota(directory, credentials, activate=False)
+        candidate = ozon_account_quota.Quota(directory, credentials, activate=True)
         account = candidate if candidate.enabled else None
 
     def limited(wait):

@@ -914,7 +914,7 @@ class Portal:
                 or os.name != 'posix' or os.environ.get('MCP_PREPARE_MARKET_WORKERS') != '1'):
             return False
         import ozon_account_quota
-        return ozon_account_quota._enabled(self.finance_gate_dir, activate=False)
+        return ozon_account_quota._enabled(self.finance_gate_dir, activate=True)
 
     def _seller_read(self, operation, args, creds, report_subject):
         cost_card, calculator = None, None
@@ -1463,7 +1463,7 @@ class Portal:
                 if op == "ozon_acts_tick":
                     import ozon_act_jobs
                     import ozon_account_quota
-                    if not ozon_account_quota._enabled(self.finance_gate_dir, activate=False):
+                    if not ozon_account_quota._enabled(self.finance_gate_dir, activate=True):
                         return reply({"status": "idle"}, json_response=True)
                     account = self.vault.read("ozon")
                     if not account:
