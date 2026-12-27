@@ -23,7 +23,7 @@ OZON_QUOTA_BRIDGE = (b'    # Compatible Ozon acceptance queue and account quota 
 OZON_QUOTA_ACTIVE = (b'    # Activate the sticky Ozon quota and durable acceptance queue.\n'
     b"    'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928',\n")
 OZON_FAIR_SCAN = (b'    # Continue independent acceptance orders after transient failures.\n'
-    b"    'e1e616944989ab435815d900525b809e5cd834f3f0b1b3ce5a405558a8b0bc9f',\n")
+    b"    '210348b14b401cef0122bc8c27d1e6229c16672b28ad25b55bce06b32f84949d',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'

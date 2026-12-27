@@ -298,6 +298,30 @@ class DurableAcceptanceJobs(unittest.TestCase):
         self.assertEqual(outcomes["provider_429"], 5)
         self.assertEqual(outcomes["local_limiter"], 1)
 
+    def test_health_detects_no_progress_despite_repeated_attempts(self):
+        with patch("ozon_act_jobs.time.time") as clock:
+            clock.return_value = 1000
+            self.store.request({"order_id": 9}, self.owner)
+            first = self.store.claim()
+            result = {"items": [], "source_complete": False,
+                      "progress": {"eligible_orders": 1, "completed_orders": 0}}
+            self.assertTrue(self.store.finish(first[0], first[1], first[2], result, "retry_scheduled", 1000))
+            clock.return_value = 1901
+            second = self.store.claim()
+            self.assertTrue(self.store.finish(second[0], second[1], second[2], result, "retry_scheduled", 1901))
+            self.assertIn("no_progress", self.store.health()["alerts"])
+            third = self.store.claim()
+            result["progress"]["completed_orders"] = 1
+            self.assertTrue(self.store.finish(third[0], third[1], third[2], result, "retry_scheduled", 1901))
+            self.assertNotIn("no_progress", self.store.health()["alerts"])
+
+    def test_cleanup_removes_progress_left_by_a_rollback(self):
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("INSERT INTO ozon_act_progress VALUES(?,?,?)", ("old-task", "", 1))
+        self.assertIsNone(self.store.claim())
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ozon_act_progress").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

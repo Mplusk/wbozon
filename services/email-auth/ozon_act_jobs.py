@@ -37,6 +37,17 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def _progress_signature(result):
+    progress = result.get("progress") if isinstance(result.get("progress"), dict) else {}
+    fields = ("eligible_orders", "completed_orders", "partially_read_orders", "pending_orders", "failed_orders")
+    items = result.get("items")
+    snapshot = {"progress": {name: progress.get(name) for name in fields},
+                "completed_supply_count": result.get("completed_supply_count"),
+                "unresolved_product_rows": result.get("unresolved_product_rows"),
+                "row_count": len(items) if isinstance(items, list) else None}
+    return hashlib.sha256(_json(snapshot)).hexdigest()
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -111,6 +122,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS ozon_act_heartbeat (scope TEXT PRIMARY KEY, updated REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS ozon_act_checkpoints (
                     task TEXT PRIMARY KEY, updated REAL NOT NULL, blob BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ozon_act_progress (
+                    task TEXT PRIMARY KEY, signature TEXT NOT NULL, updated REAL NOT NULL
                 );
             """)
 
@@ -193,6 +207,7 @@ class Store:
                     row = (task, self.scope, owner, query_key, int(forced), "queued", now, None, None,
                            now, now, 0, encrypted, None)
                     db.execute("INSERT INTO ozon_act_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
+                    db.execute("INSERT INTO ozon_act_progress VALUES(?,?,?)", (task, "", now))
             result = self._view(db, row, args, now)
         if result.get('stale') is True:
             try:
@@ -298,7 +313,13 @@ class Store:
             for task in expired:
                 db.execute("DELETE FROM ozon_act_snapshots WHERE task=?", (task,))
                 db.execute("DELETE FROM ozon_act_checkpoints WHERE task=?", (task,))
+                db.execute("DELETE FROM ozon_act_progress WHERE task=?", (task,))
                 db.execute("DELETE FROM ozon_act_jobs WHERE task=?", (task,))
+            # A compatible rollback can remove old jobs without knowing this
+            # additive table. Reclaim any such records in bounded batches.
+            db.execute("DELETE FROM ozon_act_progress WHERE task IN "
+                       "(SELECT p.task FROM ozon_act_progress p LEFT JOIN ozon_act_jobs j ON j.task=p.task "
+                       "WHERE j.task IS NULL LIMIT 100)")
             running = db.execute("SELECT lease FROM ozon_act_jobs WHERE scope=? AND state='running'", (self.scope,)).fetchall()
             if any(_lease_live(row[0], mono, boot) for row in running):
                 return None
@@ -318,8 +339,9 @@ class Store:
         with closing(self._connect()) as db:
             counts = dict(db.execute("SELECT state,COUNT(*) FROM ozon_act_jobs WHERE scope=? GROUP BY state",
                                      (self.scope,)).fetchall())
-            row = db.execute("SELECT MIN(created),MIN(updated) FROM ozon_act_jobs WHERE scope=? AND "
-                             "state IN ('queued','running','waiting_rate_limit','retry_scheduled')",
+            row = db.execute("SELECT MIN(j.created),MIN(COALESCE(p.updated,j.updated)) "
+                             "FROM ozon_act_jobs j LEFT JOIN ozon_act_progress p ON p.task=j.task "
+                             "WHERE j.scope=? AND j.state IN ('queued','running','waiting_rate_limit','retry_scheduled')",
                              (self.scope,)).fetchone()
             heartbeat = db.execute("SELECT updated FROM ozon_act_heartbeat WHERE scope=?", (self.scope,)).fetchone()
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ozon_account_metrics'").fetchone()
@@ -361,6 +383,11 @@ class Store:
                 "UPDATE ozon_act_jobs SET state=?,due=?,lease=NULL,lease_until=NULL,updated=?,"
                 "version=version+1,payload=?,result=? WHERE task=? AND scope=? AND lease=? AND state='running'",
                 (state, due, now, encrypted_payload, encrypted_result, task, self.scope, lease)).rowcount
+            if updated == 1:
+                db.execute("INSERT INTO ozon_act_progress VALUES(?,?,?) "
+                           "ON CONFLICT(task) DO UPDATE SET signature=excluded.signature,updated=excluded.updated "
+                           "WHERE ozon_act_progress.signature<>excluded.signature",
+                           (task, _progress_signature(result), now))
             return updated == 1
 
     def current_result(self, task, lease):
