@@ -29,6 +29,24 @@ class WafRetryReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
                     rollback.assert_next_sources(old, new, NEW, root / 'mutated', rollback.WAF_RETRY_PARENT)
 
+    def test_exact_ozon_bridge_and_tampered_cooldown(self):
+        old_ref = '8229f45f444109ae945623ba9577b956fcf87268'
+        new_ref = '0a0f477e7376f0b66b686abfb84e11f2bb3d8a22'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / 'old', root / 'new'
+            rollback.export_service(old_ref, old)
+            rollback.export_service(new_ref, new)
+            result = rollback.assert_next_sources(old, new, new_ref, root / 'check', rollback.OZON_QUOTA_BRIDGE_PARENT)
+            self.assertEqual(result, (rollback.OZON_QUOTA_BRIDGE_PARENT, rollback.OZON_QUOTA_BRIDGE_CANDIDATE))
+            with (new / 'market_cooldown.py').open('ab') as stream:
+                stream.write(b'\n# altered cooldown\n')
+            with patch.object(rollback, 'service_digest', side_effect=[
+                    rollback.OZON_QUOTA_BRIDGE_PARENT, rollback.OZON_QUOTA_BRIDGE_CANDIDATE,
+                    rollback.OZON_QUOTA_BRIDGE_CANDIDATE]):
+                with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
+                    rollback.assert_next_sources(old, new, new_ref, root / 'mutated', rollback.OZON_QUOTA_BRIDGE_PARENT)
+
 
 if __name__ == '__main__':
     unittest.main()

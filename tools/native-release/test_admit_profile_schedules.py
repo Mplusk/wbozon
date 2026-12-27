@@ -18,6 +18,8 @@ SUPPLY_INVENTORY = 'b0d5e7ba2b503efb4b77eb4303ed5c43bb837bcd213d73235ba1de87a55c
 PROMOTION_INVENTORY = '7290bdac3be4cb456bbce6cee573ee04a600979660f4ed99092eb13a33b5a13a'
 REALIZATION_INVENTORY = '9816b1ae6aa8c89194c470e20a5dbb5bc3748fa32df1a89bfd7c22f41cbd4e58'
 CARGO_INVENTORY = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
+OZON_QUOTA_BRIDGE = (b'    # Compatible Ozon acceptance queue and account quota bridge.\n'
+    b"    'd7daa6680fa2a4b1c068c644b53eae95cc3badd8e3f98d8fe7f09f264d1b14f4',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'
@@ -51,7 +53,7 @@ RECEIPT_AFTER = (b"        # A same-release restart must retain the last distinc
 
 def analytics_controller():
     current = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
-    previous = (current.replace(RECEIPT_AFTER, RECEIPT_BEFORE, 1)
+    previous = (current.replace(OZON_QUOTA_BRIDGE, b'', 1).replace(RECEIPT_AFTER, RECEIPT_BEFORE, 1)
                 .replace(OZON_ADDITION, b'', 1).replace(CHECKED_PRICE_SCHEMA, b'', 1)
                 .replace(CHECKED_PRICE_ADDITION, b'', 1).replace(INBOX_ADDITION, b'', 1)
                 .replace(SEARCH_ADDITION, b'', 1).replace(SECURITY_ADDITION, b'', 1)
@@ -59,7 +61,7 @@ def analytics_controller():
                 .replace(DEVELOPMENT_ADDITION, b'', 1).replace(SUPPLY_ADDITION, b'', 1)
                 .replace(PROMOTION_ADDITION, b'', 1)
                 .replace(CARGO_ADDITION, b'', 1))
-    if (current.count(RECEIPT_AFTER) != 1
+    if (current.count(OZON_QUOTA_BRIDGE) != 1 or current.count(RECEIPT_AFTER) != 1
             or current.count(OZON_ADDITION) != 1 or current.count(CHECKED_PRICE_SCHEMA) != 1
             or current.count(CHECKED_PRICE_ADDITION) != 1
             or current.count(INBOX_ADDITION) != 1

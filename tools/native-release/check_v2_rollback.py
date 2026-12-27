@@ -62,6 +62,16 @@ WAF_RETRY_MODULES = {
     'market_cooldown.py': ('7e4ea222380116314eb121d200eff7a9a57e752f2479f10b3956e8e19dfcd58e',
                            '51b2662f0fc5e56af379b0aec610fa4501da9f04ad6879b371faa94a7aa677c2'),
 }
+# A compatible bridge understands the future account-wide cooldown without
+# activating it before rollout. Both service and changed modules are pinned.
+OZON_QUOTA_BRIDGE_PARENT = 'f969bf43f3084e33463d79374e753adfba1d9dd969d0b66aab10706081e4c6a7'
+OZON_QUOTA_BRIDGE_CANDIDATE = 'd7daa6680fa2a4b1c068c644b53eae95cc3badd8e3f98d8fe7f09f264d1b14f4'
+OZON_QUOTA_BRIDGE_MODULES = {
+    'finance_gate.py': ('7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424',
+                        '7e26f12c8a5ff7803605df565573fab78a65788a93d47a89b9796b975c910424'),
+    'market_cooldown.py': ('51b2662f0fc5e56af379b0aec610fa4501da9f04ad6879b371faa94a7aa677c2',
+                           '887efecad42ef5c81d82ea64204dbb17656e6a64441d5602050c6c785c658b1a'),
+}
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
     'ozon_stocks_analytics', 'ozon_turnover', 'ozon_delivery_time',
@@ -122,7 +132,9 @@ def assert_next_sources(deployed, candidate, candidate_ref, root, expected_paren
         historic = old_hash == READ_RECOVERY_PARENT and modules == READ_RECOVERY_MODULES
         waf_retry = (old_hash == WAF_RETRY_PARENT and new_hash == WAF_RETRY_CANDIDATE and
                      modules == WAF_RETRY_MODULES)
-        if not (historic or waf_retry):
+        ozon_quota_bridge = (old_hash == OZON_QUOTA_BRIDGE_PARENT and new_hash == OZON_QUOTA_BRIDGE_CANDIDATE and
+                             modules == OZON_QUOTA_BRIDGE_MODULES)
+        if not (historic or waf_retry or ozon_quota_bridge):
             raise AssertionError('next candidate changed unreviewed shared cooldown modules')
     return old_hash, new_hash
 
