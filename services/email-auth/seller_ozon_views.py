@@ -232,6 +232,101 @@ def _act_rows(r, supply, order):
             yield from r.product(row, article, sku)
 
 
+def _prefetch_other_acts(r, state, save):
+    """Use an independent method slot while one order has a transient error.
+
+    The legacy cursor remains on the failed order, so a rollback can continue
+    safely. Confirmed later supplies are checkpointed before the next request.
+    """
+    prefetched = state.setdefault("prefetched_orders", {})
+    attempts = state.setdefault("prefetch_attempts", {})
+    budget = ozon_act_policy.settings()["attempts"]
+    count = 0
+
+    def defer(issue, entry):
+        local = issue.get("reason") in ("local_limiter", "request_deadline")
+        access = issue.get("http_status") in (401, 403) or issue.get("status") == "provider_access_denied"
+        limited = issue.get("status") == "rate_limited" or issue.get("http_status") == 429
+        retry = issue.get("retry_after_seconds")
+        if access:
+            state["paused"] = True
+            state["last_issue"] = dict(issue, status="paused", reason="provider_access_denied", retryable=False)
+            return True
+        if local or limited or type(retry) in (int, float) and retry > 0:
+            wait = max(1, ceil(retry)) if type(retry) in (int, float) and retry > 0 else 1
+            state["retry_at"] = max(state["retry_at"], time.time() + wait)
+            state["last_issue"] = issue
+            return True
+        if (issue.get("status") not in ("provider_timeout", "source_unavailable", "pending") and
+                issue.get("http_status") not in (408, 500, 502, 503, 504)):
+            entry["attempts"] = budget
+            return False
+        entry["attempts"] += 1
+        entry["retry_at"] = time.time() + ozon_act_policy.next_delay(entry["attempts"])
+        return False
+
+    def section(source, collect):
+        before = len(r.issues)
+        rows = r.section(source, collect)
+        issues = r.issues[before:]
+        del r.issues[before:]
+        return rows, issues
+
+    for candidate in state["orders"][state["index"] + 1:]:
+        if count >= 4 or time.monotonic() + 2 >= r.deadline or state["paused"]:
+            break
+        identity = str(candidate)
+        if identity in prefetched:
+            continue
+        entry = attempts.setdefault(identity, {"attempts": 0, "retry_at": 0})
+        if entry["attempts"] >= budget or entry["retry_at"] > time.time():
+            continue
+        count += 1
+        summary_source = "/v1/supply-order/act/summary/get"
+        def summary():
+            raw = r.fetch(FBO, "acceptance_summary", {"body": {"order_id": candidate}})
+            yield list(dict.fromkeys(str(row["supply_id"]) for row in raw["supplies_acts"]))
+        rows, issues = section(summary_source, summary)
+        if issues:
+            stop = defer(dict(issues[0], order_id=candidate, supply_id=None), entry)
+            save(state, 86400)
+            if stop:
+                break
+            continue
+        supplies = rows[0]
+        if not supplies:
+            entry["attempts"] += 1
+            entry["retry_at"] = time.time() + ozon_act_policy.settings()["empty_ttl"]
+            save(state, 86400)
+            continue
+        complete = True
+        for sid in supplies:
+            if sid in state["received"]:
+                continue
+            if time.monotonic() + 2 >= r.deadline:
+                complete = False
+                break
+            unresolved = r.meta.get("unresolved_product_rows", 0)
+            rows, issues = section("/v1/supply-order/act/product/get",
+                                   lambda: _act_rows(r, sid, candidate))
+            if issues:
+                r.meta["unresolved_product_rows"] = unresolved
+                complete = False
+                stop = defer(dict(issues[0], order_id=candidate, supply_id=sid), entry)
+                save(state, 86400)
+                if stop:
+                    return
+                break
+            state["received"][sid] = rows
+            state["unmapped"] += r.meta.get("unresolved_product_rows", 0) - unresolved
+            state["stamps"] = r.stamps[-200:]
+            save(state, 86400)
+        if complete:
+            prefetched[identity] = supplies
+            attempts.pop(identity, None)
+            save(state, 86400)
+
+
 def _acts(r):
     order, supply = r.args.get("order_id"), r.args.get("supply_id")
     key = [_times(r) if order is None and supply is None else None, order, supply, r.article, sorted(r.ids)]
@@ -245,6 +340,8 @@ def _acts(r):
                               failed=[], attempts=0, retry_at=0, last_issue=None,
                               started=time.time(), stamps=[], terminal=False, paused=False, unmapped=0)
         state.setdefault("paused", False)
+        state.setdefault("prefetched_orders", {})
+        state.setdefault("prefetch_attempts", {})
         # Older scans incorrectly made temporary failures terminal. Reopen only
         # those sources, while retaining every previously confirmed supply.
         transient = [item for item in state["failed"] if item.get("status") == "acceptance_read_failed"
@@ -279,8 +376,11 @@ def _acts(r):
                 if listing:
                     yield _act_orders(r, state["cursor"])
                 elif state["supplies"] is None:
-                    raw = r.fetch(FBO, "acceptance_summary", {"body": {"order_id": current}})
-                    yield list(dict.fromkeys(str(row["supply_id"]) for row in raw["supplies_acts"]))
+                    if str(current) in state["prefetched_orders"]:
+                        yield state["prefetched_orders"][str(current)]
+                    else:
+                        raw = r.fetch(FBO, "acceptance_summary", {"body": {"order_id": current}})
+                        yield list(dict.fromkeys(str(row["supply_id"]) for row in raw["supplies_acts"]))
                 elif sid and sid not in state["received"]:
                     yield from _act_rows(r, sid, current)
 
@@ -310,9 +410,15 @@ def _acts(r):
                     wait = (max(1, ceil(delay or 1)) if local else
                             ozon_act_policy.next_delay(max(1, state["attempts"]), delay))
                     state["retry_at"] = time.time() + wait
+                    # A method-specific temporary failure need not stop other
+                    # orders when the account and their method remain available.
+                    if (not listing and not local and issue.get("http_status") != 429 and
+                            issue.get("status") != "rate_limited" and delay is None):
+                        _prefetch_other_acts(r, state, save)
                     if state["attempts"] >= ozon_act_policy.settings()["attempts"]:
                         state["paused"] = True
-                        state["last_issue"] = dict(issue, status="paused", reason="retry_budget_exhausted", retryable=True)
+                        if state["last_issue"] is issue:
+                            state["last_issue"] = dict(issue, status="paused", reason="retry_budget_exhausted", retryable=True)
                     break
                 state["failed"].append(dict(issue, failure_status=issue["status"], status="acceptance_read_failed"))
                 if listing:
@@ -358,12 +464,14 @@ def _acts(r):
         direct_failed = any(issue.get("order_id") is None and issue.get("supply_id") is not None for issue in state["failed"])
         failed_count = sum(1 for order_id in state["orders"] if
                            (order_id is None and direct_failed) or (order_id is not None and str(order_id) in failed_orders))
-        completed = sum(1 for order_id in state["orders"][:state["index"]]
-                        if not (order_id is None and direct_failed) and
-                        (order_id is None or str(order_id) not in failed_orders))
+        completed_ids = {str(order_id) for order_id in state["orders"][:state["index"]]
+                         if not (order_id is None and direct_failed) and
+                         (order_id is None or str(order_id) not in failed_orders)}
+        completed_ids.update(identity for identity in state["prefetched_orders"] if identity not in failed_orders)
+        completed = len(completed_ids)
         current = state["orders"][state["index"]] if state["index"] < total else None
         partially_read = int(state["index"] < total and state["supplies"] is not None and
-                             (current is None or str(current) not in failed_orders))
+                             (current is None or str(current) not in failed_orders) and str(current) not in completed_ids)
         pending_orders = max(0, total - completed - failed_count - partially_read)
         job_state = ("paused" if state["paused"] else
                      "partial" if state["terminal"] and state["failed"] else
@@ -382,7 +490,7 @@ def _acts(r):
                                     failed_orders=failed_count),
                       unread_order_ids=list(dict.fromkeys(
                           [i["order_id"] for i in state["failed"] if i.get("order_id") is not None] +
-                          [i for i in state["orders"][state["index"]:] if i is not None])),
+                          [i for i in state["orders"][state["index"]:] if i is not None and str(i) not in completed_ids])),
                       unread_supply_ids=list(dict.fromkeys(
                           [i["supply_id"] for i in state["failed"] if i.get("supply_id")] + (state["supplies"] or []))),
                       unresolved_product_rows=state["unmapped"])
