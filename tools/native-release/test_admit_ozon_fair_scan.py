@@ -9,7 +9,7 @@ class FairScanAdmissionTests(unittest.TestCase):
     def test_exact_controller_only_and_idempotence(self):
         root = Path(__file__).resolve().parents[2]
         old = subprocess.check_output(['git', '-C', str(root), 'show',
-            '1986629d57576ad8838ead5646e7757952a7be4e:tools/native-release/cd.py'])
+            '3fa3ee48d87f1d289478237837560cc88755f7c0:tools/native-release/cd.py'])
         expected = Path(__file__).with_name('cd.py').read_bytes().replace(b'\r\n', b'\n')
         new = admission.candidate(old)
         self.assertEqual(new, expected)

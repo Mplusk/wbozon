@@ -22,6 +22,8 @@ def settings():
         "max_delay": _integer("MCP_OZON_ACT_BACKOFF_MAX", 120, 1, 86400),
         "min_delay": _integer("MCP_OZON_ACT_MIN_DELAY", 1, 1, 3600),
         "interval": _integer("MCP_OZON_ACT_INTERVAL", 2, 1, 3600),
+        "throttle_base": _integer("MCP_OZON_ACT_THROTTLE_BASE", 60, 1, 86400),
+        "throttle_max": _integer("MCP_OZON_ACT_THROTTLE_MAX", 3600, 1, 86400),
         "http_timeout": _integer("MCP_OZON_ACT_HTTP_TIMEOUT", 30, 1, 120),
         "complete_ttl": _integer("MCP_OZON_ACT_COMPLETE_TTL", 86400, 1, 604800),
         "active_ttl": _integer("MCP_OZON_ACT_ACTIVE_TTL", 600, 1, 86400),
@@ -29,10 +31,11 @@ def settings():
         "retention_days": _integer("MCP_OZON_ACT_RETENTION_DAYS", 30, 1, 365),
         "event_retention_days": _integer("MCP_OZON_EVENT_RETENTION_DAYS", 7, 1, 365),
         "stall_seconds": _integer("MCP_OZON_ACT_STALL_SECONDS", 900, 60, 86400),
+        "priority_aging_seconds": _integer("MCP_OZON_ACT_PRIORITY_AGING_SECONDS", 60, 1, 86400),
         "queue_alert": _integer("MCP_OZON_ACT_QUEUE_ALERT", 20, 1, 10000),
         "rate_alert": _integer("MCP_OZON_ACT_RATE_ALERT", 5, 1, 10000),
     }
-    if result["max_delay"] < result["base_delay"]:
+    if result["max_delay"] < result["base_delay"] or result["throttle_max"] < result["throttle_base"]:
         raise ValueError("Invalid Ozon retry configuration")
     return result
 

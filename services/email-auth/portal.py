@@ -431,6 +431,8 @@ def provider_read(operation, args, creds, finance_gate_dir=None, *, dispatch=Non
     for name in ('SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HTTPS_PROXY', 'HTTP_PROXY',
                  'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy',
                  'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'MCP_OZON_ACCOUNT_INTERVAL', 'MCP_OZON_ACCOUNT_BURST',
+                 'MCP_OZON_ACCOUNT_BACKOFF_MAX', 'MCP_OZON_ACT_PRIORITY_AGING_SECONDS',
+                 'MCP_OZON_ACT_THROTTLE_BASE', 'MCP_OZON_ACT_THROTTLE_MAX',
                  'MCP_OZON_ACT_MAX_ATTEMPTS', 'MCP_OZON_ACT_BACKOFF_BASE', 'MCP_OZON_ACT_BACKOFF_MAX',
                  'MCP_OZON_ACT_MIN_DELAY', 'MCP_OZON_ACT_INTERVAL', 'MCP_OZON_ACT_HTTP_TIMEOUT',
                  'MCP_OZON_ACT_COMPLETE_TTL', 'MCP_OZON_ACT_ACTIVE_TTL', 'MCP_OZON_ACT_EMPTY_TTL',
@@ -1472,24 +1474,10 @@ class Portal:
                     def dispatch_acceptance(query, job):
                         snapshot = expansion_gateway._seller_mappings(self.finance_gate_dir)
                         deadline = time.monotonic() + 120
-                        acts = provider_read("ozon_supply_acts", query, account, self.finance_gate_dir,
+                        # The worker collects finance windows in the same encrypted checkpoint
+                        # as the acts. Only the saved result is paginated for the MCP client.
+                        return provider_read("ozon_supply_acts", query, account, self.finance_gate_dir,
                                              report_mappings=snapshot, report_deadline=deadline, acceptance_job=job)
-                        if not query.get('include_finance') or acts.get('job_state') not in ('completed', 'partial'):
-                            return acts
-                        import ozon_act_finance
-                        try:
-                            finance = provider_read('ozon_balance', {'date_from': query['date_from'],
-                                                    'date_to': query['date_to'], 'mode': 'details', 'limit': 100},
-                                                    account, self.finance_gate_dir, report_mappings=snapshot,
-                                                    report_deadline=deadline)
-                        except Exception as exc:
-                            issue, retryable, access = ozon_act_jobs._issue(exc)
-                            finance = {'status': 'pending' if retryable else 'provider_access_denied' if access else 'unavailable',
-                                       'items': [], 'source_complete': False, 'complete': False,
-                                       'retry_after_seconds': issue.get('retry_after_seconds'), 'source_issues': [issue]}
-                            if access:
-                                acts['job_state'] = 'paused'
-                        return ozon_act_finance.combine(acts, finance, query['date_from'], query['date_to'])
                     return reply(ozon_act_jobs.tick(store, dispatch_acceptance), json_response=True)
                 selection=args['dataset'] if op=='archive_market_day' else op
                 if op == "archive_market_day" and selection == "wb_orders":

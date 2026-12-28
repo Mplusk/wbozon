@@ -12,6 +12,9 @@ import market_history
 import seller_reports
 
 
+ACT_PRIORITIES = ("low", "normal", "high")
+
+
 VIEWS = {
     "wb_stocks_history": ("Дневные наблюдения остатков FBW по складам, транзит и покрытие истории.", "nm_id article warehouse_id date_from date_to group_by download_id", {}),
     "wb_tariffs": ("Тариф возврата, паллеты или транзита по дате и складу.", "date warehouse warehouse_id kind", {"kind":["return","pallet","transit"]}),
@@ -24,9 +27,17 @@ VIEWS = {
     "wb_seller_info": ("Рейтинг продавца, новости с фильтром по слову и закрывающие документы WB.", "date_from date_to query", {}),
     "ozon_compensations": ("Готовые отчёты о компенсациях и декомпенсациях за месяц.", "article sku date_from date_to month", {}),
     "ozon_buyout": ("Товары, выкупленные самим Ozon, по данным УПД.", "article sku date_from date_to month", {}),
-    "ozon_balance": ("Баланс Ozon, выплаты и движение денег с валютой. Данные бета-метода.", "date_from date_to month", {}),
+    "ozon_balance": ("Баланс Ozon, выплаты и движение денег с валютой. Данные бета-метода. "
+                     "Для следующей страницы повторите период и передайте next_cursor как cursor без старого task_id.",
+                     "date_from date_to month", {}),
     "ozon_wrong_volume": ("Измеренные Ozon габариты и вес товаров с расхождением.", "article sku", {}),
-    "ozon_supply_acts": ("Заявленное и принятое по SKU, расхождения и причины в актах поставок. По заявке или за период готовит результат в фоне.", "order_id supply_id article sku date_from date_to resume force_refresh discrepancies_only include_finance", {}),
+    "ozon_supply_acts": ("Заявленное и принятое по SKU, расхождения и причины в актах поставок. "
+                         "При запуске или возобновлении фонового задания задайте priority (по умолчанию normal). "
+                         "Для проверки статуса передайте task_id, для продолжения после паузы добавьте resume=true. "
+                         "С датами и include_finance=true добавляет услуги кабинета. Для следующей страницы актов "
+                         "и услуг передайте task_id и next_cursor как cursor. Итоги услуг относятся ко всем полученным строкам.",
+                         "order_id supply_id article sku date_from date_to resume force_refresh discrepancies_only include_finance",
+                         {"priority": ACT_PRIORITIES}),
     "ozon_removals": ("Вывоз товара и списания по дате, SKU и артикулу.", "article sku date_from date_to kind", {"kind":["from_stock","from_supply","decommissioned","all"]}),
     "ozon_promotions": ("Акции Ozon. С артикулом или SKU показывает товары-участники, кандидатов, цену по акции, обычную и предельную цены.", "article sku date_from date_to", {}),
     "ozon_competitor_prices": ("Ценовые стратегии, привязка товара и цена конкурента.", "article sku", {}),
@@ -172,6 +183,10 @@ class Reader:
             inputs["body"]=_coerce(inputs["body"],next(iter(spec["media"].values())),spec["definitions"])
         key=[op,inputs]
         with wire.progress("seller-view-source-v1",key) as (hit,save):
+            if hit and self.name == "ozon_supply_acts" and op == "ozon_post_v1_finance_balance":
+                import ozon_act_runtime
+                if ozon_act_runtime.refresh():
+                    hit = None
             if not hit:
                 if time.monotonic()+1>=self.deadline:raise SourceIssue(source=row["path"],status="pending",reason="request_deadline")
                 try:
@@ -287,17 +302,17 @@ class Reader:
         return [dict(row,article=str(article),**({field:identifier} if identifier is not None else {}))]
 
 
-def execute(name,args,creds,directory,deadline):
+def execute(name,args,creds,directory,deadline,*,full_balance=False):
     validate(name,args)
     r=Reader(name,args,creds,directory,deadline)
-    return render(r)
+    return render(r,full_balance=full_balance)
 
 
-def render(r,read=None):
+def render(r,read=None,*,full_balance=False):
     from market_specs import MOSCOW
     import seller_ozon_views, seller_wb_views
     args,name=r.args,r.name
-    identity={k:v for k,v in args.items() if k not in ("cursor","offset","task_id","limit","mode","resume","force_refresh","discrepancies_only")}
+    identity={k:v for k,v in args.items() if k not in ("cursor","offset","task_id","limit","mode","resume","force_refresh","discrepancies_only","priority")}
     task=hashlib.sha256(json.dumps([r.wire.scope,name,identity],sort_keys=True).encode()).hexdigest()[:24]
     if args.get("task_id",task)!=task:raise ValueError("Task belongs to a different request")
     cursor=str(args.get("cursor",args.get("offset",0)))
@@ -308,6 +323,10 @@ def render(r,read=None):
     offset=int(cursor)
     limit=args.get("limit",50 if args.get("mode","summary")=="summary" else 100)
     if args.get("mode","summary")=="summary":limit=min(50,limit)
+    # Internal consumers need the complete ledger before allocating expenses.
+    # This flag is never a public MCP argument.
+    if name == "ozon_balance" and full_balance:
+        offset, limit = 0, len(items)
     if name == "ozon_supply_acts":
         import ozon_act_runtime
         if ozon_act_runtime.active():
@@ -355,4 +374,7 @@ def render(r,read=None):
                  read_only=True,untrusted_data=True,**r.meta)
     if pending:payload["task_id"]=task
     if r.issues and not has_data:payload.update({k:v for k,v in r.issues[0].items() if k in ("http_status","required_subscription","required_category","retry_after_seconds","field","reason")})
+    if name == "ozon_supply_acts" and getattr(r, "financial_report", None) is not None:
+        import ozon_act_finance
+        payload = ozon_act_finance.combine(payload, r.financial_report, r.first.isoformat(), r.last.isoformat())
     return public_values(payload)

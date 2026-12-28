@@ -352,7 +352,8 @@ def enrich(name,args,data,wires,mapping,creds,directory,deadline):
             keys=seller_views.VIEWS[tool][1].split()
             product={k:v for k,v in selector.items() if k in keys}
             return market_composites.observed(lambda:seller_views.execute(tool, dict(product, **query),
-                creds[platform], directory, min(deadline-0.5,time.monotonic()+budget)))
+                creds[platform], directory, min(deadline-0.5,time.monotonic()+budget),
+                full_balance=tool == "ozon_balance"))
         if name == "unit_economics":
             import expansion_gateway
             def ledger(tool, query):
@@ -360,7 +361,7 @@ def enrich(name,args,data,wires,mapping,creds,directory,deadline):
                 return market_composites.observed(lambda:expansion_gateway.regulated_ozon(tool,query,wire))
             period = {k: args[k] for k in ("month", "date_from", "date_to") if k in args}
             if platform == "ozon":
-                balance = read("ozon_balance", dict(period, mode="details", limit=100), budget=12)
+                balance = read("ozon_balance", dict(period, mode="details"), budget=12)
             _units(row, read, period, ledger)
             if platform == "ozon":
                 _account_expense_estimate(row, balance, period)

@@ -9,12 +9,12 @@ import sys
 import tempfile
 import types
 
-STAGE = Path('/var/lib/3dprinta-ozon-acts-scheduler-v8')
+STAGE = Path('/var/lib/3dprinta-ozon-acts-scheduler-v9')
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
 SYSTEM = Path('/etc/systemd/system')
 ENVIRONMENT = Path('/etc/3dprinta-portal/acts-scheduler.env')
-INVENTORY = '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e'
-CONTROLLER = '1b40723b48902de8d8bf9175d2839706a5f42957a11277c439c8b3a2b3d66f13'
+INVENTORY = 'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307'
+CONTROLLER = '4d13b435f7efc7f87d05e6581c66dcab52b87c86e74ea6b16beed5a1989523f3'
 ARTIFACT = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 UNITS = {
     'wbozon-ozon-acts.service': 'bec1573797ca3b4e7accc71ad514867e43fecf1fdee9a901d54cd313bee33b84',

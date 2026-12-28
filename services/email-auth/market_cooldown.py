@@ -67,8 +67,9 @@ class _KnownScopeFailure(finance_gate.KnownProviderResponseError):
 
 class _LeasedResponse:
     """Keep the account semaphore until the response body is closed."""
-    def __init__(self, response, lease, observe=None):
+    def __init__(self, response, lease, observe=None, *, act_wait=0):
         self.response, self.lease, self.observe = response, lease, observe
+        self.act_wait = act_wait
         self.observed = False
 
     def _record(self, outcome):
@@ -183,6 +184,7 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
         raise finance_gate.GateError('storage_unavailable')
     url = req.full_url
     account = None
+    act_method = None
     request_started, network_sent = time.time(), False
     event_context = {}
     if provider == 'ozon' and urlsplit(url).hostname == 'api-seller.ozon.ru':
@@ -190,6 +192,8 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
         candidate = ozon_account_quota.Quota(directory, credentials, activate=True)
         account = candidate if candidate.enabled else None
         if account is not None:
+            if urlsplit(url).path in ozon_account_quota.ACT_METHODS:
+                act_method = urlsplit(url).path
             event_context = _event_context(req)
 
     def observe(outcome, *, status=None, headers=None, retry_after=None, source='ozon'):
@@ -223,12 +227,14 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
         except urllib.error.HTTPError as exc:
             exc.provider_replied = True
             if account is not None and exc.code == 429 and exc.headers is not None:
+                # Capture the actual provider hint before any local fallback
+                # or account pacing is applied to the effective retry time.
+                exc.ozon_provider_delay = ozon_account_quota.retry_delay(exc.headers, time.time(), fallback=None)
                 # finance_gate's durable file also needs the provider deadline
                 # when an HTTP-date arrives without a Date header. Its normal
                 # parser remains unchanged for financial operations.
                 parsed, _ = finance_gate.parse_retry_after(exc.headers)
                 if parsed is None:
-                    import ozon_account_quota
                     delay = ozon_account_quota.retry_delay(exc.headers, time.time())
                     if delay <= finance_gate.MAX_RETRY_SECONDS:
                         if 'Retry-After' in exc.headers:
@@ -253,7 +259,7 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                 if account.authorization_blocked():
                     observe('local_limiter', source='local_limiter')
                     raise AuthorizationRequired('authorization_required')
-                limited(account.check())
+                limited(account.check(acts=act_method is not None))
             try:
                 secrets = (credentials.get('api_key'), credentials.get('api_token'), credentials.get('client_secret'))
                 def method_request():
@@ -286,7 +292,8 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                 if account is not None and getattr(exc, 'provider_replied', False) and (
                         exc.code == 429 or exc.code in (500, 502, 503, 504) and
                         finance_gate._single_header(exc.headers, 'Retry-After') is not None):
-                    delay = account.record_429(exc.headers)
+                    delay = account.record_429(exc.headers, act_method=act_method if exc.code == 429 else None,
+                                               provider_delay=getattr(exc, 'ozon_provider_delay', None))
                     if isinstance(delay, (int, float)) and math.isfinite(delay):
                         exc.retry_after_seconds = math.ceil(delay)
                 if account is not None:
@@ -294,10 +301,20 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                             else "provider_429" if exc.code == 429 else "provider_5xx" if exc.code >= 500 else "permanent_error",
                             status=exc.code, headers=exc.headers, retry_after=getattr(exc, 'retry_after_seconds', None))
                 raise
+            act_wait = 0
+            if act_method and getattr(response, 'status', None) == 200:
+                # A confirmed HTTP 200 ends the throttle streak for this
+                # seller. Do this before releasing the shared host semaphore.
+                try:
+                    act_wait = account.act_success(act_method, getattr(response, 'headers', None))
+                except BaseException:
+                    response.close()
+                    raise
             if hasattr(response, '__enter__') and hasattr(response, '__exit__'):
                 return _LeasedResponse(response, lease.pop_all(),
                     (lambda outcome: observe(outcome, status=getattr(response, 'status', None),
-                                             headers=getattr(response, 'headers', None))) if account is not None else None)
+                                             headers=getattr(response, 'headers', None))) if account is not None else None,
+                    act_wait=act_wait)
             return response
     except finance_gate.GateError as exc:
         if exc.reason in ('busy', 'cooldown', 'retry_time_unknown'):

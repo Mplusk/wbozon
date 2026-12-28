@@ -117,6 +117,8 @@ MARKET_REPORT_SUCCESSORS = (
     'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928',
     # Continue acceptance orders with adaptive account pacing and trace identifiers.
     '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e',
+    # Shared act cooldown, queue priorities and paginated finance.
+    'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307',
 )
 
 

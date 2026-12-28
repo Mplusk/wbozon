@@ -126,21 +126,39 @@ def _buyouts(r):
                 r.wire.deadline=original_deadline
 
 
+def _balance_window(r, a, b):
+    dates = {"date_from": a.isoformat(), "date_to": b.isoformat()}
+    data = r.fetch(PAY, "balance", {"body": dates})
+    if not isinstance(data, dict) or data.get("has_next") or data.get("next_cursor"):
+        raise ValueError("Incomplete Ozon balance window")
+    total, flow = data["total"], data["cashflows"]
+    if not isinstance(total, dict) or not isinstance(flow, dict):
+        raise ValueError("Invalid Ozon balance window")
+    payments, services = total.get("payments"), flow.get("services")
+    if (payments is not None and not isinstance(payments, list)
+            or services is not None and not isinstance(services, list)):
+        raise ValueError("Invalid Ozon balance rows")
+    base = dict(dates, scope="account")
+    for kind in ("opening_balance", "closing_balance", "accrued"):
+        yield dict(base, kind=kind, **_money(total[kind]))
+    for payment in payments or []:
+        yield dict(base, kind="payment", **_money(payment))
+    for kind in ("sales", "returns"):
+        if flow.get(kind):
+            if not isinstance(flow[kind], dict):
+                raise ValueError("Invalid Ozon balance amount")
+            yield dict(base, kind=kind, **_money(flow[kind].get("amount")), fee=_money(flow[kind].get("fee")))
+    for service in services or []:
+        if not isinstance(service, dict):
+            raise ValueError("Invalid Ozon service row")
+        yield dict(base, kind="service", name=service.get("name"), type_id=service.get("type_id"),
+                   operation_id=service.get("operation_id"), **_money(service.get("amount")))
+
+
 def _balance(r):
-    r.meta["beta"]=True
-    for a,b in spans(r.first,r.last,30):
-        data=r.fetch(PAY,"balance",{"body":{"date_from":a.isoformat(),"date_to":b.isoformat()}})
-        total=data["total"];flow=data["cashflows"]
-        base={"scope":"account","date_from":a.isoformat(),"date_to":b.isoformat()}
-        for kind in ("opening_balance","closing_balance","accrued"):
-            yield dict(base,kind=kind,**_money(total[kind]))
-        for payment in total.get("payments") or []:yield dict(base,kind="payment",**_money(payment))
-        for kind in ("sales","returns"):
-            if flow.get(kind):
-                yield dict(base,kind=kind,**_money(flow[kind].get("amount")),fee=_money(flow[kind].get("fee")))
-        for service in flow.get("services") or []:
-            yield dict(base,kind="service",name=service.get("name"),type_id=service.get("type_id"),
-                       operation_id=service.get("operation_id"),**_money(service.get("amount")))
+    r.meta["beta"] = True
+    for a, b in spans(r.first, r.last, 30):
+        yield from list(_balance_window(r, a, b))
 
 
 def _removals(r):
@@ -360,9 +378,17 @@ def _acts(r):
             for entry in state["prefetch_attempts"].values():
                 if "terminal_issue" not in entry:
                     entry.update(attempts=0, retry_at=0)
+        finance_wait = False
+        if r.args.get("include_finance") and ozon_act_runtime.active():
+            import ozon_act_finance
+            # A long cooldown on the act method must not hide confirmed charges.
+            # Read through the same guarded transport, once per date window.
+            report = ozon_act_finance.collect(r, state, save, _balance_window)
+            r.financial_report = report
+            finance_wait = report["status"] in ("pending", "provider_access_denied")
         r.stamps.extend(state["stamps"])
         for _ in range(50):
-            if state["terminal"] or state["paused"]:
+            if state["terminal"] or state["paused"] or finance_wait:
                 break
             now = time.time()
             listing = not state["list_finished"]
@@ -526,7 +552,12 @@ def _acts(r):
         if state["retry_at"] > time.time():
             r.meta["next_attempt_at"] = ozon_act_policy.utc(state["retry_at"])
         if state["paused"]:
-            r.issues.append(dict(state["last_issue"] or {}, status="paused"))
+            issue = dict(state["last_issue"] or {}, status="paused")
+            wait = issue.get("retry_after_seconds")
+            remaining = ceil(state["retry_at"] - time.time())
+            if remaining > 0:
+                issue["retry_after_seconds"] = max(remaining, wait if type(wait) is int else 0)
+            r.issues.append(issue)
         elif not state["terminal"]:
             issue = dict(state["last_issue"] or {"source": "ozon_supply_acts"})
             issue.update(status="pending", retry_after_seconds=max(1, ceil(state["retry_at"] - time.time())))

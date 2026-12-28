@@ -17,6 +17,7 @@ import urllib.error
 
 import finance_gate
 import ozon_account_quota
+import ozon_act_finance
 import ozon_act_policy
 import seller_views
 
@@ -27,6 +28,9 @@ HEARTBEAT_SECONDS = 35
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 FILTERS = frozenset(("order_id", "supply_id", "article", "sku", "date_from", "date_to", "include_finance"))
 ACTIVE = ("queued", "running", "waiting_rate_limit", "retry_scheduled")
+WAITING = ("queued", "waiting_rate_limit", "retry_scheduled")
+PRIORITIES = seller_views.ACT_PRIORITIES
+DEFAULT_PRIORITY = PRIORITIES.index("normal")
 
 
 class InvalidTask(ValueError):
@@ -45,6 +49,9 @@ def _progress_signature(result):
                 "completed_supply_count": result.get("completed_supply_count"),
                 "unresolved_product_rows": result.get("unresolved_product_rows"),
                 "row_count": len(items) if isinstance(items, list) else None}
+    finance = result.get("financial_reconciliation")
+    if isinstance(finance, dict):
+        snapshot["finance_windows"] = finance.get("completed_windows")
     return hashlib.sha256(_json(snapshot)).hexdigest()
 
 
@@ -126,6 +133,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS ozon_act_progress (
                     task TEXT PRIMARY KEY, signature TEXT NOT NULL, updated REAL NOT NULL
                 );
+                -- Keep the original job row layout: older releases insert by position.
+                -- A job created before this migration or during rollback defaults to normal.
+                CREATE TABLE IF NOT EXISTS ozon_act_priority (
+                    task TEXT PRIMARY KEY, level INTEGER NOT NULL CHECK (level IN (0,1,2))
+                );
             """)
 
     def _connect(self):
@@ -149,6 +161,8 @@ class Store:
         given = {key: str(args[key]) if key in ("order_id", "supply_id", "sku") else args[key]
                  for key in FILTERS if key in args}
         now = time.time()
+        settings = ozon_act_policy.settings()
+        set_priority = supplied is None
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if supplied is not None:
@@ -165,6 +179,11 @@ class Store:
                 if args.get("force_refresh"):
                     raise InvalidTask("Start a new task to force refresh")
                 if args.get("resume") is True and row[5] == "paused":
+                    if db.execute("SELECT 1 FROM ozon_act_jobs WHERE scope=? AND owner=? AND query_key=? "
+                                  "AND state IN ('queued','running','waiting_rate_limit','retry_scheduled') LIMIT 1",
+                                  (self.scope, owner, row[3])).fetchone():
+                        raise InvalidTask("An active task already exists for this query")
+                    set_priority = True
                     payload["resume"] = True
                     payload["outer_attempts"] = 0
                     payload["finance_attempts"] = 0
@@ -187,8 +206,18 @@ class Store:
                     "FROM ozon_act_jobs WHERE scope=? AND owner=? AND query_key=? AND state IN (" + marks + ") "
                     "AND forced=? ORDER BY created LIMIT 1",
                     (self.scope, owner, query_key, *ACTIVE, int(forced))).fetchone()
+                if row is None:
+                    # Re-submitting filters (even with a new priority or force_refresh)
+                    # must not silently reset an exhausted attempt budget. Only the
+                    # newest generation can block a new query.
+                    row = db.execute(
+                        "SELECT task,scope,owner,query_key,forced,state,due,lease,lease_until,created,updated,version,payload,result "
+                        "FROM ozon_act_jobs WHERE task=(SELECT task FROM ozon_act_jobs "
+                        "WHERE scope=? AND owner=? AND query_key=? ORDER BY created DESC,rowid DESC LIMIT 1) "
+                        "AND state='paused' AND (updated>=? OR due>?)",
+                        (self.scope, owner, query_key, now - settings["retention_days"] * 86400, now)).fetchone()
                 if row is None and not forced:
-                    fresh = ozon_act_policy.settings()["complete_ttl"]
+                    fresh = settings["complete_ttl"]
                     row = db.execute(
                         "SELECT task,scope,owner,query_key,forced,state,due,lease,lease_until,created,updated,version,payload,result "
                         "FROM ozon_act_jobs WHERE scope=? AND owner=? AND query_key=? AND state='completed' "
@@ -208,7 +237,20 @@ class Store:
                            now, now, 0, encrypted, None)
                     db.execute("INSERT INTO ozon_act_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", row)
                     db.execute("INSERT INTO ozon_act_progress VALUES(?,?,?)", (task, "", now))
+            # Priority is a local scheduling hint, never a query filter or provider
+            # parameter. A poll by task_id is read-only even if it repeats the hint.
+            if set_priority and "priority" in args and row[5] in ACTIVE:
+                level = PRIORITIES.index(args["priority"])
+                db.execute("INSERT INTO ozon_act_priority(task,level) VALUES(?,?) "
+                           "ON CONFLICT(task) DO UPDATE SET level=excluded.level", (row[0], level))
+            else:
+                saved = db.execute("SELECT level FROM ozon_act_priority WHERE task=?", (row[0],)).fetchone()
+                level = saved[0] if saved else DEFAULT_PRIORITY
             result = self._view(db, row, args, now)
+            result["priority"] = PRIORITIES[level]
+            if row[5] in WAITING:
+                age = int(max(0, now - row[6]) // settings["priority_aging_seconds"])
+                result["effective_priority"] = PRIORITIES[min(len(PRIORITIES) - 1, level + age)]
         if result.get('stale') is True:
             try:
                 self.audit.observe('https://api-seller.ozon.ru/v1/supply-order/act/summary/get',
@@ -272,12 +314,22 @@ class Store:
         limit = args.get("limit", 50 if args.get("mode", "summary") == "summary" else 100)
         if args.get("mode", "summary") == "summary":
             limit = min(limit, 50)
+        # Both arrays use the same offset and immutable snapshot. Continue even
+        # when there are no readable acts but more service rows on the ledger.
+        services = finance.get("items", []) if isinstance(finance, dict) else []
+        if not isinstance(services, list):
+            raise finance_gate.ProviderResponseInvalid("Invalid acceptance finance result")
         next_cursor = None
-        if offset + limit < len(items):
+        if offset + limit < max(len(items), len(services)):
             if blob is None:
                 raise finance_gate.ProviderResponseInvalid("Missing acceptance snapshot")
             db.execute("INSERT OR IGNORE INTO ozon_act_snapshots VALUES(?,?,?,?)", (task, version, now, blob))
             next_cursor = f"{version}:{offset + limit}:{int(filtered)}"
+        if isinstance(finance, dict):
+            more = offset + limit < len(services)
+            coverage = finance.get("source_complete", finance.get("complete")) is True
+            finance.update(items=services[offset:offset + limit], next_cursor=next_cursor if more else None,
+                           source_complete=coverage, complete=coverage and not more)
         heartbeat = db.execute("SELECT updated FROM ozon_act_heartbeat WHERE scope=?", (self.scope,)).fetchone()
         scheduled = bool(heartbeat and 0 <= now - heartbeat[0] <= HEARTBEAT_SECONDS and state in ACTIVE)
         result.update(task_id=task, job_state=state, observed_at=_now(), items=items[offset:offset + limit],
@@ -300,13 +352,14 @@ class Store:
 
     def claim(self):
         now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
+        settings = ozon_act_policy.settings()
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR REPLACE INTO ozon_act_heartbeat VALUES(?,?)", (self.scope, now))
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ozon_request_events'").fetchone():
-                event_cutoff = now - ozon_act_policy.settings()["event_retention_days"] * 86400
+                event_cutoff = now - settings["event_retention_days"] * 86400
                 db.execute("DELETE FROM ozon_request_events WHERE started<?", (event_cutoff,))
-            cutoff = now - ozon_act_policy.settings()["retention_days"] * 86400
+            cutoff = now - settings["retention_days"] * 86400
             expired = [row[0] for row in db.execute(
                 "SELECT task FROM ozon_act_jobs WHERE scope=? AND state IN ('completed','partial','failed') "
                 "AND updated<? LIMIT 100", (self.scope, cutoff))]
@@ -314,19 +367,27 @@ class Store:
                 db.execute("DELETE FROM ozon_act_snapshots WHERE task=?", (task,))
                 db.execute("DELETE FROM ozon_act_checkpoints WHERE task=?", (task,))
                 db.execute("DELETE FROM ozon_act_progress WHERE task=?", (task,))
+                db.execute("DELETE FROM ozon_act_priority WHERE task=?", (task,))
                 db.execute("DELETE FROM ozon_act_jobs WHERE task=?", (task,))
             # A compatible rollback can remove old jobs without knowing this
             # additive table. Reclaim any such records in bounded batches.
             db.execute("DELETE FROM ozon_act_progress WHERE task IN "
                        "(SELECT p.task FROM ozon_act_progress p LEFT JOIN ozon_act_jobs j ON j.task=p.task "
                        "WHERE j.task IS NULL LIMIT 100)")
+            db.execute("DELETE FROM ozon_act_priority WHERE task IN "
+                       "(SELECT p.task FROM ozon_act_priority p LEFT JOIN ozon_act_jobs j ON j.task=p.task "
+                       "WHERE j.task IS NULL LIMIT 100)")
             running = db.execute("SELECT lease FROM ozon_act_jobs WHERE scope=? AND state='running'", (self.scope,)).fetchall()
             if any(_lease_live(row[0], mono, boot) for row in running):
                 return None
+            # Age only eligible time since the last due date. Every retry starts
+            # afresh, so a bulk task cannot retain an age advantage forever.
             row = db.execute(
-                "SELECT task,payload FROM ozon_act_jobs WHERE scope=? AND "
-                "((state IN ('queued','waiting_rate_limit','retry_scheduled') AND due<=?) OR "
-                "state='running') ORDER BY due,created LIMIT 1", (self.scope, now)).fetchone()
+                "SELECT j.task,j.payload FROM ozon_act_jobs j LEFT JOIN ozon_act_priority p ON p.task=j.task "
+                "WHERE j.scope=? AND j.state IN ('queued','waiting_rate_limit','retry_scheduled','running') "
+                "AND j.due<=? ORDER BY MIN(?,COALESCE(p.level,?)+CAST((?-j.due)/? AS INTEGER)) DESC,"
+                "j.due,j.created,j.rowid LIMIT 1",
+                (self.scope, now, len(PRIORITIES) - 1, DEFAULT_PRIORITY, now, settings["priority_aging_seconds"])).fetchone()
             if row is None:
                 return None
             lease = secrets.token_hex(16) + ":" + boot + ":" + repr(mono)
@@ -339,6 +400,10 @@ class Store:
         with closing(self._connect()) as db:
             counts = dict(db.execute("SELECT state,COUNT(*) FROM ozon_act_jobs WHERE scope=? GROUP BY state",
                                      (self.scope,)).fetchall())
+            levels = dict(db.execute(
+                "SELECT COALESCE(p.level,?),COUNT(*) FROM ozon_act_jobs j LEFT JOIN ozon_act_priority p ON p.task=j.task "
+                "WHERE j.scope=? AND j.state IN ('queued','running','waiting_rate_limit','retry_scheduled') GROUP BY 1",
+                (DEFAULT_PRIORITY, self.scope)).fetchall())
             row = db.execute("SELECT MIN(j.created),MIN(COALESCE(p.updated,j.updated)) "
                              "FROM ozon_act_jobs j LEFT JOIN ozon_act_progress p ON p.task=j.task "
                              "WHERE j.scope=? AND j.state IN ('queued','running','waiting_rate_limit','retry_scheduled')",
@@ -367,7 +432,12 @@ class Store:
         alerts += (["repeated_429"] if recent.get("provider_429", 0) >= settings["rate_alert"] else [])
         alerts += (["repeated_403"] if recent.get("provider_403", 0) >= settings["rate_alert"] else [])
         alerts += (["authorization_required"] if auth and auth[0] == self.credential else [])
+        throttle = self.audit.act_status()
+        if throttle.get("consecutive_429", 0) >= settings["rate_alert"]:
+            alerts.append("act_throttling")
         return {"state_counts": counts, "active_jobs": active, "oldest_wait_seconds": oldest,
+                "act_throttle": throttle,
+                "active_by_priority": {name: levels.get(i, 0) for i, name in enumerate(PRIORITIES)},
                 "scheduler": "available" if alive else "not_observed",
                 "alerts": alerts, "last_15_minutes": recent, "request_metrics": metrics,
                 "account_interval_seconds": self.audit.effective_interval()}
@@ -444,13 +514,16 @@ def execute_claim(store, claim, dispatch):
             issues = finance.get("source_issues") if isinstance(finance.get("source_issues"), list) else []
             local = bool(issues) and all(x.get("reason") in ("local_limiter", "request_deadline")
                                         for x in issues if isinstance(x, dict))
+            completed = finance.get("completed_windows")
+            if type(completed) is int and completed > payload.get("finance_windows", 0):
+                payload.update(finance_windows=completed, finance_attempts=0)
             if not local:
                 payload["finance_attempts"] = payload.get("finance_attempts", 0) + 1
             attempts = payload.get("finance_attempts", 0)
             if attempts >= ozon_act_policy.settings()["attempts"]:
                 result.update(job_state="paused", status="partial")
                 result.setdefault("source_issues", []).append(
-                    {"source": "/v1/finance/cash-flow-statement/list", "status": "paused",
+                    {"source": ozon_act_finance.SOURCE, "status": "paused",
                      "reason": "retry_budget_exhausted", "retryable": True})
             elif not local:
                 delay = ozon_act_policy.next_delay(max(1, attempts), result.get("retry_after_seconds"))

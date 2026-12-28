@@ -19,6 +19,20 @@ import time
 import finance_gate
 
 
+ACT_METHODS = ("/v1/supply-order/act/summary/get", "/v1/supply-order/act/product/get")
+
+
+def remaining_empty(headers):
+    """Keep only a validated zero/nonzero signal, never arbitrary provider text."""
+    value = finance_gate._single_header(headers, "Ratelimit-Remaining")
+    if value is None and isinstance(headers, dict):
+        matches = [v for k, v in headers.items() if str(k).lower() == "ratelimit-remaining"]
+        value = matches[0] if len(matches) == 1 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+        return int(value) == 0
+    return None
+
+
 def account_id(credentials):
     client = credentials.get("client_id")
     if not isinstance(client, str) or not client or len(client) > 256:
@@ -166,6 +180,10 @@ class Quota:
                    "at_mono REAL NOT NULL, boot TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_account_adaptive ("
                    "scope TEXT PRIMARY KEY, interval REAL NOT NULL, successes INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ozon_act_throttle ("
+                   "scope TEXT PRIMARY KEY, at_wall REAL NOT NULL, at_mono REAL NOT NULL, boot TEXT NOT NULL, "
+                   "delay REAL NOT NULL, streak INTEGER NOT NULL, method TEXT NOT NULL, "
+                   "provider_delay INTEGER, remaining_empty INTEGER)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_account_auth ("
                    "scope TEXT PRIMARY KEY, credential TEXT NOT NULL, observed REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ozon_request_events ("
@@ -181,7 +199,7 @@ class Quota:
                 correlation_id=None, task=None, order_id=None, supply_id=None, source="ozon", network_attempt=None):
         from urllib.parse import urlsplit
         path = urlsplit(url).path
-        method = path if path in ("/v1/supply-order/act/summary/get", "/v1/supply-order/act/product/get") else "other"
+        method = path if path in ACT_METHODS else "other"
         event_method = (path if re.fullmatch(r"/[A-Za-z0-9/_-]{1,180}", path) and
                         not any(secret in path for secret in self.secrets) else "other")
         # HTTP 408 is a transient provider timeout, not a permanent rejection.
@@ -273,15 +291,77 @@ class Quota:
                           else delay - mono)
         return max(0.0, wall + delay - now, monotonic_wait)
 
-    def check(self):
+    def check(self, *, acts=False):
         now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
         with closing(self._connect()) as db:
             row = db.execute("SELECT at_wall,at_mono,boot,delay,provider_cooldown FROM ozon_account_quota WHERE scope=?",
                              (self.scope,)).fetchone()
-        if row and not row[4]:
-            return 0
-        wait = self._remaining(row[:4] if row else None, now, mono, boot)
+            group = db.execute("SELECT at_wall,at_mono,boot,delay FROM ozon_act_throttle WHERE scope=?",
+                               (self.scope,)).fetchone() if acts else None
+        wait = max(self._remaining(row[:4] if row and row[4] else None, now, mono, boot),
+                   self._remaining(group, now, mono, boot))
         return None if not math.isfinite(wait) else max(0, math.ceil(wait))
+
+    def act_status(self):
+        import ozon_act_policy
+        now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT at_wall,at_mono,boot,delay,streak,method,provider_delay,remaining_empty "
+                             "FROM ozon_act_throttle WHERE scope=?", (self.scope,)).fetchone()
+        if not row:
+            return {"status": "not_observed"}
+        wait = self._remaining(row[:4], now, mono, boot)
+        return {"status": "cooldown" if wait else "eligible",
+                "last_observed_at": ozon_act_policy.utc(row[0]), "last_method": row[5],
+                "consecutive_429": row[4], "last_http_status": 429 if row[4] else 200,
+                "provider_retry_after_seconds": row[6],
+                "ratelimit_remaining_zero": None if row[7] is None else bool(row[7]),
+                "group_wait_seconds": math.ceil(wait) if math.isfinite(wait) else None,
+                "group_not_before": ozon_act_policy.utc(now + wait) if wait else None}
+
+    def _pace_acts(self, db, method, now, mono, boot, *, rejected, empty, provider_delay=None, delay=0):
+        """One persisted backoff for both act methods and all jobs of the seller."""
+        import ozon_act_policy
+        cfg = ozon_act_policy.settings()
+        floor, ceiling = cfg["throttle_base"], cfg["throttle_max"]
+        prior = db.execute("SELECT at_wall,at_mono,boot,delay,streak FROM ozon_act_throttle WHERE scope=?",
+                           (self.scope,)).fetchone()
+        streak = 0
+        if rejected:
+            if prior:
+                streak = prior[4]
+            else:
+                # On upgrade inherit recent actual denials, stopping at a real
+                # success. Cached reads and unrelated methods never reset this.
+                history = db.execute("SELECT outcome FROM ozon_request_events WHERE scope=? AND started>=? "
+                                     "AND method IN (?,?) AND network_attempt=1 AND outcome IN ('success','provider_429') "
+                                     "ORDER BY started DESC,rowid DESC LIMIT 20", (self.scope, now - 86400, *ACT_METHODS))
+                for (outcome,) in history:
+                    if outcome == "success":
+                        break
+                    streak += 1
+            streak += 1
+            if streak > 1:
+                delay = max(delay, ozon_act_policy.next_delay(streak, config={
+                    "base_delay": floor, "min_delay": floor, "max_delay": ceiling}))
+        if empty is True:
+            delay = max(delay, floor)
+        if prior:
+            delay = max(delay, self._remaining(prior[:4], now, mono, boot))
+        if (type(provider_delay) is not int or not 0 <= provider_delay <= finance_gate.MAX_RETRY_SECONDS or
+                any(secret in str(provider_delay) for secret in self.secrets)):
+            provider_delay = None
+        db.execute("INSERT OR REPLACE INTO ozon_act_throttle VALUES(?,?,?,?,?,?,?,?,?)",
+                   (self.scope, now, mono, boot, float(delay), streak, method, provider_delay, empty))
+        return delay
+
+    def act_success(self, method, headers):
+        if method not in ACT_METHODS:
+            raise ValueError("Unknown act method")
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._pace_acts(db, method, time.time(), time.monotonic(), finance_gate._boot_identity(),
+                                   rejected=False, empty=remaining_empty(headers))
 
     @staticmethod
     def _adaptive_value(row, base, ceiling):
@@ -329,7 +409,7 @@ class Quota:
                        (self.scope, tokens - 1, now, mono, boot))
         return 0
 
-    def record_429(self, headers):
+    def record_429(self, headers, *, act_method=None, provider_delay=None):
         now, mono, boot = time.time(), time.monotonic(), finance_gate._boot_identity()
         delay = retry_delay(headers, now)
         base, ceiling = configured_interval(), configured_adaptive_max()
@@ -366,4 +446,7 @@ class Quota:
                 stored = float("inf")
             db.execute("INSERT OR REPLACE INTO ozon_account_quota VALUES(?,?,?,?,?,?)",
                        (self.scope, now, mono, boot, stored, 1))
+            if act_method in ACT_METHODS:
+                delay = self._pace_acts(db, act_method, now, mono, boot, rejected=True,
+                                        empty=remaining_empty(headers), provider_delay=provider_delay, delay=delay)
         return delay

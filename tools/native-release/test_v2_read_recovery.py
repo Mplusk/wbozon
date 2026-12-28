@@ -68,7 +68,7 @@ class WafRetryReleaseTests(unittest.TestCase):
 
     def test_exact_ozon_trace_transition_and_tampered_cooldown(self):
         old_ref = '23050e4fba70b94f6b53984f8bcb4394319d514d'
-        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        new_ref = '3fa3ee48d87f1d289478237837560cc88755f7c0'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old, new = root / 'old', root / 'new'
@@ -83,6 +83,23 @@ class WafRetryReleaseTests(unittest.TestCase):
                     rollback.OZON_QUOTA_TRACE_CANDIDATE]):
                 with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
                     rollback.assert_next_sources(old, new, new_ref, root / 'mutated', rollback.OZON_QUOTA_TRACE_PARENT)
+
+    def test_exact_ozon_pages_transition_and_tampered_cooldown(self):
+        old_ref = '3fa3ee48d87f1d289478237837560cc88755f7c0'
+        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / 'old', root / 'new'
+            rollback.export_service(old_ref, old)
+            rollback.export_service(new_ref, new)
+            parent, approved = rollback.OZON_QUOTA_TRACE_CANDIDATE, rollback.OZON_PAGES_CANDIDATE
+            result = rollback.assert_next_sources(old, new, new_ref, root / 'check', parent)
+            self.assertEqual(result, (parent, approved))
+            with (new / 'market_cooldown.py').open('ab') as stream:
+                stream.write(b'\n# altered cooldown\n')
+            with patch.object(rollback, 'service_digest', side_effect=[parent, approved, approved]):
+                with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
+                    rollback.assert_next_sources(old, new, new_ref, root / 'mutated', parent)
 
 
 if __name__ == '__main__':

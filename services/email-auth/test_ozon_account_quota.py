@@ -1,4 +1,5 @@
 import email.utils
+import io
 from email.message import Message
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -139,6 +140,100 @@ class AccountQuotaTests(unittest.TestCase):
                 quota.observe('https://api-seller.ozon.ru/v1/seller/info', 'provider_429', status=429)
             self.assertGreaterEqual(quota.record_429({'Retry-After': '1'}), 16)
             self.assertEqual(quota.effective_interval(), 16)
+
+    def test_act_methods_share_pause_without_starving_other_reads(self):
+        now = [1700000000.]
+        sent = []
+        summary, product = [urllib.request.Request('https://api-seller.ozon.ru' + p)
+                            for p in ozon_account_quota.ACT_METHODS]
+        info = urllib.request.Request('https://api-seller.ozon.ru/v1/seller/info')
+        rotated = dict(self.first, api_key='replacement')
+        def request(req, *, reject=False, creds=None):
+            def send():
+                sent.append(req.full_url)
+                headers = Message()
+                headers['ratelimit-remaining'] = '0' if reject else '1'
+                if reject:
+                    headers['Retry-After'] = '1'
+                    raise urllib.error.HTTPError(req.full_url, 429, 'limited', headers, None)
+                result = Response()
+                result.status, result.headers = 200, headers
+                return result
+            with market_cooldown.request(self.directory, 'ozon', creds or self.first,
+                                         req, send, read_recovery=True):
+                pass
+        with patch.object(time, 'time', side_effect=lambda:now[0]), \
+             patch.object(time, 'monotonic', side_effect=lambda:now[0]), \
+             patch.object(finance_gate, '_boot_identity', return_value='a' * 64), \
+             patch('ozon_act_policy.random.random', return_value=1):
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                request(summary, reject=True)
+            self.assertEqual(rejected.exception.retry_after_seconds, 60)
+            rejected.exception.close()
+            now[0] += 2
+            request(info)
+            request(product, creds=self.second)
+            with self.assertRaises(market_cooldown.MethodLimited) as local:
+                request(product, creds=rotated)
+            self.assertEqual(local.exception.retry_after_seconds, 58)
+            self.assertEqual(len(sent), 3)
+            quota = ozon_account_quota.Quota(self.directory, rotated)
+            state = quota.act_status()
+            self.assertEqual(state['consecutive_429'], 1)
+            self.assertTrue(state['ratelimit_remaining_zero'])
+            self.assertEqual(state['provider_retry_after_seconds'], 1)
+            self.assertEqual(state['group_wait_seconds'], 58)
+            now[0] += 58
+            with self.assertRaises(urllib.error.HTTPError) as second:
+                request(product, reject=True)
+            self.assertEqual(second.exception.retry_after_seconds, 120)
+            second.exception.close()
+            quota.observe(summary.full_url, 'fresh_cache', source='fresh_cache', network_attempt=False)
+            self.assertEqual(quota.act_status()['consecutive_429'], 2)
+            now[0] += 121
+            request(summary)
+            self.assertEqual(quota.act_status()['consecutive_429'], 0)
+            self.assertEqual(quota.check(acts=True), 0)
+
+    def test_act_group_backfills_only_network_rejections_since_last_success(self):
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        method = ozon_account_quota.ACT_METHODS[0]
+        url = 'https://api-seller.ozon.ru' + method
+        for outcome in ('provider_429', 'success', 'provider_429', 'local_limiter', 'provider_429'):
+            quota.observe(url, outcome, network_attempt=outcome != 'local_limiter')
+        quota.observe('https://api-seller.ozon.ru/v3/product/list', 'success')
+        with patch('ozon_act_policy.random.random', return_value=1):
+            self.assertEqual(quota.record_429({'Retry-After': '2'}, act_method=method), 240)
+        self.assertEqual(quota.act_status()['consecutive_429'], 3)
+        self.assertGreaterEqual(quota.record_429({'Retry-After': '7200'}, act_method=method), 7200)
+        self.assertGreaterEqual(quota.check(acts=True), 7199)
+
+    def test_zero_remaining_on_success_and_invalid_settings(self):
+        quota = ozon_account_quota.Quota(self.directory, self.first)
+        quota.act_success(ozon_account_quota.ACT_METHODS[1], {'ratelimit-remaining': '0'})
+        self.assertGreaterEqual(quota.check(acts=True), 59)
+        self.assertEqual(quota.check(), 0)
+        self.assertEqual(quota.act_status()['last_http_status'], 200)
+        self.assertIsNone(ozon_account_quota.remaining_empty({'Ratelimit-Remaining': 'unknown'}))
+        with patch.dict('os.environ', {'MCP_OZON_ACT_THROTTLE_BASE': '600', 'MCP_OZON_ACT_THROTTLE_MAX': '59'}):
+            with self.assertRaises(ValueError):
+                quota.act_success(ozon_account_quota.ACT_METHODS[0], {})
+
+    def test_successful_final_slot_also_paces_legacy_wire_after_rollback(self):
+        wire = market_transport.Wire('ozon', self.first, self.directory, time.monotonic() + 30)
+        response = io.BytesIO(b'{"supplies_acts":[]}')
+        response.status, response.headers = 200, {'Ratelimit-Remaining': '0'}
+        root = 'https://api-seller.ozon.ru'
+        summary, product = ozon_account_quota.ACT_METHODS
+        with patch.object(wire.opener, 'open', return_value=response) as opener:
+            wire('POST', root + summary, body={'order_id': 123})
+            with wire.db() as db:
+                # Simulate the previous service, unaware of the new table.
+                db.execute("DELETE FROM ozon_act_throttle")
+            with self.assertRaises(market_cooldown.MethodLimited) as blocked:
+                wire('POST', root + product, body={'supply_id': 345})
+            self.assertGreaterEqual(blocked.exception.retry_after_seconds, 59)
+            self.assertEqual(opener.call_count, 1)
 
     def test_interrupted_activation_can_be_retried(self):
         with TemporaryDirectory() as folder:

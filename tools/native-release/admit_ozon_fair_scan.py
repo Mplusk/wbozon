@@ -1,4 +1,4 @@
-"""Admit only the reviewed Ozon fairness release on the verified production host."""
+"""Admit only the reviewed Ozon act cooldown, priorities and ledger pagination."""
 import hashlib
 import os
 import re
@@ -7,13 +7,12 @@ import stat
 import sys
 import types
 
-PREVIOUS = 'fd7e9acca96ad8015bb7ff590e7f901b12886ccaed100aecc6bc66b9a2073928'
-EARLIER = 'f060b02c39e6176fcbd683f6b52617dc6fe3109b760f3f8504dd74c151af559b'
-APPROVED = '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e'
-CONTROLLER_SHA = '9de15e96dd30dbedc4484f57b628b7ecec026e03b706552df82e9ceae6c9a3ef'
+PREVIOUS = '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e'
+APPROVED = 'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307'
+CONTROLLER_SHA = '1b40723b48902de8d8bf9175d2839706a5f42957a11277c439c8b3a2b3d66f13'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v8')
+STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v9')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -27,9 +26,8 @@ def digest(data):
 
 def candidate(current):
     previous = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    old_prefix = b"    # Continue acceptance orders and retain the Ozon provider trace identifier.\n"
-    new_prefix = b"    # Continue acceptance orders with adaptive account pacing and trace identifiers.\n"
-    anchor = previous + old_prefix + ("    '" + EARLIER + "',\n)\n").encode('ascii')
+    new_prefix = b"    # Shared act cooldown, queue priorities and paginated finance.\n"
+    anchor = previous + b")\n"
     successor = previous + new_prefix + ("    '" + APPROVED + "',\n)\n").encode('ascii')
     base = current.replace(successor, anchor, 1) if current.count(successor) == 1 else current
     if digest(base) != CONTROLLER_SHA or base.count(anchor) != 1:

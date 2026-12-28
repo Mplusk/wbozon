@@ -299,7 +299,7 @@ jobs:
           set -euo pipefail
           previous="$RUNNER_TEMP/ozon-quota-fast-previous"
           mkdir -p "$previous"
-          git -c core.autocrlf=false archive 2ff4278c29716ae319a85f994f5ac29aa0e88385:services/email-auth | tar -x -C "$previous"
+          git -c core.autocrlf=false archive 3fa3ee48d87f1d289478237837560cc88755f7c0:services/email-auth | tar -x -C "$previous"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_ozon_quota_pair.py \
             --python "$RUNNER_TEMP/native-candidate-venv/bin/python" --previous "$previous" \
             --candidate "$RUNNER_TEMP/native-candidate/service"
@@ -569,6 +569,9 @@ jobs:
           ozon_quota_active="$RUNNER_TEMP/ozon-quota-active/service"
           mkdir -p "$ozon_quota_active"
           git -c core.autocrlf=false archive 9ae33b76aa5ed939ce08c784c82b8e7e8d7ca81f:services/email-auth | tar -x -C "$ozon_quota_active"
+          ozon_fair_scan="$RUNNER_TEMP/ozon-fair-scan/service"
+          mkdir -p "$ozon_fair_scan"
+          git -c core.autocrlf=false archive 3fa3ee48d87f1d289478237837560cc88755f7c0:services/email-auth | tar -x -C "$ozon_fair_scan"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -628,6 +631,7 @@ jobs:
             --successor 8229f45f444109ae945623ba9577b956fcf87268 "$ozon_customer_active" \
             --successor 2ff4278c29716ae319a85f994f5ac29aa0e88385 "$ozon_quota_bridge" \
             --successor 9ae33b76aa5ed939ce08c784c82b8e7e8d7ca81f "$ozon_quota_active" \
+            --successor 3fa3ee48d87f1d289478237837560cc88755f7c0 "$ozon_fair_scan" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
             --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
@@ -791,7 +795,9 @@ jobs:
           check_pair "$ozon_customer_active" "$ozon_quota_bridge"
           ozon_quota_active="$RUNNER_TEMP/ozon-quota-active/service"
           check_pair "$ozon_quota_bridge" "$ozon_quota_active"
-          check_pair "$ozon_quota_active" "$packaged"
+          ozon_fair_scan="$RUNNER_TEMP/ozon-fair-scan/service"
+          check_pair "$ozon_quota_active" "$ozon_fair_scan"
+          check_pair "$ozon_fair_scan" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

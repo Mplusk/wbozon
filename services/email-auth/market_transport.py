@@ -790,6 +790,12 @@ class Wire:
                     read_recovery=not job and not token_request,
                 )
                 with response_context as response:
+                    # Preserve the last-slot pause in the previous release's
+                    # shared act slot too, even when this response was HTTP 200.
+                    if act_read and getattr(response_context, "act_wait", 0):
+                        with self.db() as db:
+                            db.execute("UPDATE quota SET until_at=MAX(until_at,?) WHERE k=?",
+                                       (time.time() + response_context.act_wait, quota))
                     try:
                         raw = response.read(MAX_REPORT + 1)
                     except TimeoutError:
@@ -849,7 +855,7 @@ class Wire:
                     raise
                 if exc.code == 429:
                     delay = exc.retry_after_seconds
-                    if delay is not None:
+                    if delay is not None and not act_read and exc.headers is not None:
                         if "Retry-After" in exc.headers:
                             del exc.headers["Retry-After"]
                         exc.headers["Retry-After"] = str(delay)

@@ -89,6 +89,12 @@ OZON_QUOTA_TRACE_MODULES = {
     'market_cooldown.py': ('4e2b3ec4ec441cbbaf9253f8462d943e7dfe6a1f5c272cdd990102a17f540969',
                            'df9edcc9e879815ce9047ce999e4d24fd99dd8755f8e129145cc0ecd7ccff834'),
 }
+OZON_PAGES_CANDIDATE = 'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307'
+OZON_PAGES_MODULES = {
+    'finance_gate.py': OZON_QUOTA_TRACE_MODULES['finance_gate.py'],
+    'market_cooldown.py': (OZON_QUOTA_TRACE_MODULES['market_cooldown.py'][1],
+                           '4cfde5180904dcb635a32d638477286d64a61cca00db3625a9910fae5a92db36'),
+}
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
     'ozon_stocks_analytics', 'ozon_turnover', 'ozon_delivery_time',
@@ -155,7 +161,9 @@ def assert_next_sources(deployed, candidate, candidate_ref, root, expected_paren
                              modules == OZON_QUOTA_ACTIVE_MODULES)
         ozon_quota_trace = (old_hash == OZON_QUOTA_TRACE_PARENT and new_hash == OZON_QUOTA_TRACE_CANDIDATE and
                             modules == OZON_QUOTA_TRACE_MODULES)
-        if not (historic or waf_retry or ozon_quota_bridge or ozon_quota_active or ozon_quota_trace):
+        ozon_pages = (old_hash == OZON_QUOTA_TRACE_CANDIDATE and new_hash == OZON_PAGES_CANDIDATE and
+                      modules == OZON_PAGES_MODULES)
+        if not (historic or waf_retry or ozon_quota_bridge or ozon_quota_active or ozon_quota_trace or ozon_pages):
             raise AssertionError('next candidate changed unreviewed shared cooldown modules')
     return old_hash, new_hash
 
