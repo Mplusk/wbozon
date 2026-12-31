@@ -173,6 +173,16 @@ def check(binary, root):
                 _,raw=request('/mcp',200,json.dumps(dict(jsonrpc='2.0',id=1,method=method)).encode(),**rpc)
                 if 'result' not in json.loads(raw):
                     raise AssertionError('missing RPC result')
+            names = {item['name'] for item in json.loads(raw)['result']['tools']}
+            if 'cost_inbox' not in names or any(name.startswith('wb_') for name in names):
+                raise AssertionError('unexpected marketplace in the public calculator catalog')
+            query = dict(jsonrpc='2.0',id=3,method='tools/call',params=dict(name='cost_inbox',arguments={}))
+            _,raw=request('/mcp',200,json.dumps(query).encode(),**rpc)
+            offers=json.loads(json.loads(raw)['result']['content'][0]['text'])
+            proposal, = offers['items']
+            if (proposal['product']['code'] != '300304' or
+                    {row['marketplace_id'] for row in proposal['product']['links']} != {'42','43'}):
+                raise AssertionError('inbox variants not preserved through MCP')
             message=dict(jsonrpc='2.0',id=2,method='tools/call',params=dict(name='cost_card',arguments=sample))
             _,raw=request('/mcp',200,json.dumps(message).encode(),**rpc)
             card=json.loads(json.loads(raw)['result']['content'][0]['text'])
