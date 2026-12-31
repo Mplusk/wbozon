@@ -18,13 +18,12 @@ import seller_insights
 import seller_ozon_views
 import seller_reports
 import seller_views
-import seller_wb_views
 import seller_workbooks
 
 
 class Contracts(unittest.TestCase):
     def test_all_scoped_tools_publish_read_interfaces(self):
-        self.assertEqual(len(seller_views.VIEWS),24)
+        self.assertEqual(len(seller_views.VIEWS),15)
         self.assertEqual(len(avito_mcp.PUBLIC_CONTRACTS.keys()-avito_mcp.CONTRACTS.keys()),8)
         for name in seller_views.VIEWS:
             props,_=market_specs.schema(name)
@@ -141,69 +140,9 @@ class Contracts(unittest.TestCase):
                          ("135", "13.5", {"cross_docking": "15"}))
         self.assertEqual(row["net_after_expenses"]["amount"], "150")
 
-    def test_wb_rating_requests_latest_closed_day_for_today(self):
-        reader = self.reader("wb_card_issues", {})
-        today = datetime.now(market_specs.MOSCOW).date()
-        reader.first = reader.last = today
-        reader.fetch = lambda *_: {"report": [], "data": {"quarantineGoods": []}}
-        requests = {}
-        def pages(group, choice, arguments, *_):
-            requests[choice] = arguments
-            return []
-        reader.pages = pages
-        list(seller_wb_views._card_issues(reader))
-        closed_day = (today-timedelta(days=1)).isoformat()
-        self.assertEqual(requests["item_rating"]["body"]["currentPeriod"], {"start":closed_day,"end":closed_day})
-        self.assertEqual(reader.meta["rating_period_requested"], {"start":today.isoformat(),"end":today.isoformat()})
-        reader.ids = {"101"}
-        list(seller_wb_views._card_issues(reader))
-        self.assertEqual(requests["content_recommendations"]["body"]["search"],"101")
 
-    def test_card_issues_summary_covers_all_rows_and_details_are_paginated(self):
-        reader = self.reader("wb_card_issues", {"limit":1})
-        card = {"nmId":101,"vendorCode":"fixture"}
-        reader.fetch = lambda group, choice, *_: {
-            "blocked":{"report":[card]},"price_quarantine":{"data":{"quarantineGoods":[card]}},
-        }[choice]
-        reader.pages = lambda group, choice, *_: {
-            "item_rating":[dict(card,isShadowed=True),dict(card,nmId=102,isShadowed=False)],
-            "content_recommendations":[card],
-        }[choice]
-        summary = seller_views.render(reader)
-        self.assertEqual(summary["counts"],dict(blocked=1,item_rating=2,shadowed=1,price_quarantine=1,content_recommendations=1))
-        self.assertEqual(summary["items"],[])
-        self.assertIsNone(summary["next_cursor"])
-        self.assertEqual(summary["total_rows"],5)
-        self.assertTrue(summary["complete"])
-        reader.args.update(mode="details",cursor="1")
-        details = seller_views.render(reader)
-        self.assertEqual(details["items"][0]["kind"],"item_rating")
-        self.assertEqual((len(details["items"]),details["next_cursor"]),(1,2))
 
-    def test_wb_news_matches_visible_words_and_returns_a_body_excerpt(self):
-        reader = self.reader("wb_seller_info", {"query":" aPi "})
-        news = [
-            {"id":1,"header":"Чат с покупателями","content":'<a href="https://example.test/API">Чат</a> https://example.test/api'},
-            {"id":2,"header":"Кроссплатформенный AppAPI","content":"<style>API</style><!-- API -->"},
-            {"id":3,"header":"Изменения в <b>API</b>"},
-            {"id":4,"header":"Новая выгрузка","content":"<p>Отчёт доступен через <b>API</b>.</p>"},
-        ]
-        for row in news:
-            row["date"]="2026-10-11T03:00:00+03:00"
-        reader.fetch = lambda group, choice, *_: {"data":news} if choice=="news" else {}
-        reader.pages = lambda *_: []
-        rows = [row for row in seller_wb_views._seller_info(reader) if row["kind"]=="news"]
-        self.assertEqual([row["news_id"] for row in rows],[3,4])
-        self.assertEqual(rows[1]["content_excerpt"],"Отчёт доступен через API.")
 
-    def test_wb_chat_message_time_is_an_iso_utc_timestamp(self):
-        reader = self.reader("wb_questions", {})
-        reader.ids.clear()
-        reader.pages = lambda *_: []
-        chats = [{"chatID":"fixture-chat","lastMessage":{"addTimestamp":1766138234889}},{"chatID":"empty"}]
-        reader.fetch = lambda group, choice, *_: {"result":chats} if choice=="chats" else {"data":{}}
-        self.assertEqual([row["last_message_at"] for row in seller_wb_views._questions(reader)],
-                         ["2025-12-19T09:57:14.889Z",None])
 
     def test_ozon_promotions_keep_actual_prices_separate_from_candidate_limits(self):
         reader = self.reader("ozon_promotions", {"article":"fixture"})

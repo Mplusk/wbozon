@@ -10,22 +10,22 @@ class BridgeActivityTests(unittest.TestCase):
     request=test_portal.Tests.request
     save=test_portal.Tests.save
 
-    def read(self, operation='wb_prices', auth=None, arguments=None):
+    def read(self, operation='ozon_products', auth=None, arguments=None):
         return self.request('/api/read','POST',{'operation':operation,'arguments':arguments or {}},auth=auth)
 
     def test_success_and_failures_are_shown_without_secrets(self):
         self.save()
         self.assertTrue(self.read(auth=self.token)['status'].startswith('200'))
-        self.assertEqual(self.vault.bridge_activity('bridge'),('wb_prices','ok',self.now))
+        self.assertEqual(self.vault.bridge_activity('bridge'),('ozon_products','ok',self.now))
         page=self.request()['body']
         self.assertIn('Последнее обращение другого подключённого клиента:',page)
-        self.assertIn('цены Wildberries, данные получены',page)
+        self.assertIn('товары Ozon, данные получены',page)
         self.assertNotIn('test-secret-value',page)
         self.now+=1
         self.app.gateway=lambda *args: (_ for _ in ()).throw(RuntimeError('sensitive upstream error'))
         self.assertTrue(self.read(auth=self.token)['status'].startswith('502'))
         page=self.request()['body']
-        self.assertIn('цены Wildberries, не удалось получить данные',page)
+        self.assertIn('товары Ozon, не удалось получить данные',page)
         self.assertNotIn('sensitive upstream error',page)
 
     def test_missing_key_and_no_unauthorised_or_bad_request_activity(self):
@@ -38,13 +38,13 @@ class BridgeActivityTests(unittest.TestCase):
 
     def test_browser_check_does_not_count_as_bridge(self):
         self.save()
-        self.request('/settings/check','POST',{'provider':'wb','csrf':self.csrf})
+        self.request('/settings/check','POST',{'provider':'ozon','csrf':self.csrf})
         self.assertIsNone(self.vault.bridge_activity('bridge'))
 
     def test_delayed_write_does_not_replace_newer_completion(self):
-        self.vault.record_bridge_activity('bridge','wb_prices','ok',100)
+        self.vault.record_bridge_activity('bridge','ozon_products','ok',100)
         self.vault.record_bridge_activity('bridge','ozon_products','failed',99)
-        self.assertEqual(self.vault.bridge_activity('bridge'),('wb_prices','ok',100))
+        self.assertEqual(self.vault.bridge_activity('bridge'),('ozon_products','ok',100))
 
     def test_new_operations_keep_activity_readable_by_the_previous_release(self):
         token=secrets.token_urlsafe(32)
@@ -61,7 +61,7 @@ class BridgeActivityTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.vault.record_bridge_activity(source,op,'ok',self.now)
         previous=self.vault.bridge_activity('bridge')
-        self.vault.record_bridge_activity('bridge','wb_prices','ok',previous[2]-1)
+        self.vault.record_bridge_activity('bridge','ozon_products','ok',previous[2]-1)
         self.assertEqual(self.vault.bridge_activity('bridge'),previous)
 
     def test_distinct_mcp_token_and_activity(self):
@@ -69,11 +69,11 @@ class BridgeActivityTests(unittest.TestCase):
         mcp_token=secrets.token_urlsafe(32)
         self.app.mcp_token_hash=hashlib.sha256(mcp_token.encode()).hexdigest()
         self.assertTrue(self.read(auth=mcp_token)['status'].startswith('200'))
-        self.assertEqual(self.vault.bridge_activity('mcp'),('wb_prices','ok',self.now))
+        self.assertEqual(self.vault.bridge_activity('mcp'),('ozon_products','ok',self.now))
         self.now+=1
         self.assertTrue(self.read(auth=self.token)['status'].startswith('200'))
-        self.assertEqual(self.vault.bridge_activity('mcp'),('wb_prices','ok',self.now-1))
-        self.assertEqual(self.vault.bridge_activity('bridge'),('wb_prices','ok',self.now))
+        self.assertEqual(self.vault.bridge_activity('mcp'),('ozon_products','ok',self.now-1))
+        self.assertEqual(self.vault.bridge_activity('bridge'),('ozon_products','ok',self.now))
         self.assertIn('Последнее обращение MCP:',self.request()['body'])
 
     def test_mcp_hash_validation_and_default_compatibility(self):

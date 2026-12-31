@@ -233,46 +233,6 @@ class CheckedPriceGatewayTests(unittest.TestCase):
         self.assertEqual(check['verification']['status'],'matches_current')
         self.assertFalse(check['verification']['causality_confirmed'])
 
-    def test_wb_personal_only_and_short_read_cooldown(self):
-        def token(kind, test=False):
-            payload=base64.urlsafe_b64encode(json.dumps({'acc':kind,'t':test}).encode()).decode().rstrip('=')
-            return 'test.'+payload+'.test'
-        self.vault.save('wb',{'api_token':token(1)})
-        key,auth=self.app.external_keys.create('wb-test',secrets.token_urlsafe(16),self.now,'catalog_operations')
-        reads=[]
-        def gateway(operation,args,creds):
-            if operation=='market_api_read':
-                reads.append(args['operation_id'])
-                if len(reads)==1:
-                    raise finance_gate.GateError('cooldown',1)
-                return {'operation_id':'wb_prices_list','http_status':200,'data':{'error':False,'data':{'listGoods':[
-                    {'nmID':123,'currencyIsoCode4217':'RUB','editableSizePrice':False,'discount':0,
-                     'sizes':[{'price':500}]}]}}}
-            return {'operation_status':'accepted','http_status':200}
-        self.app.gateway=gateway
-        params={'market':'wb','action':'set_price','input':{'nm_id':123,'price':550},'request_id':secrets.token_urlsafe(16)}
-        result=self.call(auth,'market_price_promo_propose',params)
-        self.assertEqual(result['status'],'action_unavailable')
-        self.assertIn('персональный',result['reason'])
-        self.assertFalse(reads)
-        self.vault.save('wb',{'api_token':token(4,True)})
-        self.assertEqual(self.call(auth,'market_price_promo_propose',params)['status'],'action_unavailable')
-        self.assertFalse(reads)
-        self.vault.save('wb',{'api_token':token(4)})
-        with patch.object(actions.time,'sleep') as sleep:
-            result=self.call(auth,'market_price_promo_propose',params)
-        self.assertEqual(result['status'],'pending')
-        self.assertEqual(len(reads),2)
-        self.assertEqual(sleep.call_count,1)
-        form={'action':'approve','pid':result['proposal_id'],'csrf':self.csrf,'confirm':'yes',
-              'fingerprint':actions.fingerprint(result['preview']['operation_id'],result['preview']['input'])}
-        with patch.object(actions.time,'sleep') as sleep:
-            self.assertIn('303',self.request('/settings/catalog','POST',form)['status'])
-        self.assertEqual(len(reads),3)
-        self.assertTrue(any(call.args[0]>=1 for call in sleep.call_args_list))
-        checked=self.call(auth,'market_price_promo_check',{'proposal_id':result['proposal_id']})
-        self.assertEqual(checked['verification']['status'],'unknown')
-        self.assertEqual(checked['verification']['reason'],'upload_id_unavailable')
 
     def test_exact_previous_release_cannot_approve_checked_pending_or_unknown(self):
         key,token,args,pending,form=self.setup_checked()

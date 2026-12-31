@@ -14,7 +14,7 @@ class ReportJobTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.gate = str(Path(directory.name) / ".ozon-finance-gates")
-        self.creds = {"wb": {"category_keys": {"wb_finance": {"api_token": "finance-one"}}}}
+        self.creds = {"ozon": {"client_id": "1", "api_key": "finance-one"}}
         self.args = {"article": "sample", "month": "2026-10"}
         self.started = []
         self.finish = threading.Event()
@@ -42,7 +42,7 @@ class ReportJobTests(unittest.TestCase):
     def test_exact_task_survives_a_second_caller_and_is_bound_to_finance_credentials(self):
         task = self.read()["task_id"]
         self.assertEqual(self.read(**self.args, task_id=task)["task_id"], task)
-        other = {"wb": {"category_keys": {"wb_finance": {"api_token": "finance-two"}}}}
+        other = {"ozon": {"client_id": "1", "api_key": "finance-two"}}
         with self.assertRaises(report_jobs.InvalidTask):
             report_jobs.run("unit_economics", dict(self.args, task_id=task), other, self.gate, self.dispatch)
         self.finish.set()
@@ -60,11 +60,11 @@ class ReportJobTests(unittest.TestCase):
 
     def test_mapping_change_invalidates_pending_and_completed_financial_queries(self):
         path = Path(self.gate).parent / "supply-articles.json"
-        path.write_text('{"sku":1}', encoding="utf8")
+        path.write_text('{"alias":{"ozon_offer_id":"first"}}', encoding="utf8")
         task = self.read()["task_id"]
         self.finish.set()
         self.poll(**dict(self.args, task_id=task))
-        path.write_text('{"sku":2}', encoding="utf8")
+        path.write_text('{"alias":{"ozon_offer_id":"second"}}', encoding="utf8")
         with self.assertRaises(report_jobs.InvalidTask):
             self.read(**dict(self.args, task_id=task))
         self.assertTrue(self.poll(**self.args)["complete"])
@@ -117,7 +117,7 @@ class ReportJobTests(unittest.TestCase):
                     "source_issues": [{"http_status": 429, "retry_after_seconds": 32}]}
         with patch.object(report_jobs, "WAIT_SECONDS", 2), patch.object(report_jobs, "MAX_BACKGROUND_SECONDS", 20), patch("time.time", return_value=now) as clock:
             def read(**extra):
-                return report_jobs.run("wb_funnel_history", dict(self.args, **extra), self.creds, self.gate, provider)
+                return report_jobs.run("ozon_fbs_orders", dict(self.args, **extra), self.creds, self.gate, provider)
             receipt = read()["task_id"]
             clock.return_value = now + 10
             for given in (receipt, "native-id", None):
@@ -141,12 +141,12 @@ class ReportJobTests(unittest.TestCase):
             completed.set()
             return {"status": "ready", "complete": True, "items": []}
         with patch.object(report_jobs, "WAIT_SECONDS", 0.5), patch.object(report_jobs, "MIN_RETRY_SECONDS", 0.02):
-            initial = report_jobs.run("wb_funnel_history", self.args, self.creds, self.gate, dispatch)
+            initial = report_jobs.run("ozon_fbs_orders", self.args, self.creds, self.gate, dispatch)
             self.assertEqual(initial["reason"], "retry_scheduled")
             self.assertTrue(initial["background_retry"])
             self.assertTrue(completed.wait(3), "report did not continue without polling")
             for _ in range(100):
-                result = report_jobs.run("wb_funnel_history", dict(self.args, task_id=initial["task_id"]), self.creds, self.gate, dispatch)
+                result = report_jobs.run("ozon_fbs_orders", dict(self.args, task_id=initial["task_id"]), self.creds, self.gate, dispatch)
                 if result.get("complete"): break
                 time.sleep(0.01)
             self.assertTrue(result["complete"])
@@ -182,7 +182,7 @@ class ReportJobTests(unittest.TestCase):
             return {"status": "pending", "task_id": "native-id", "source_issues": [
                 {"status": "rate_limited", "retry_after_seconds": 3600, "http_status": 429}]}
         with patch.object(report_jobs, "WAIT_SECONDS", 1):
-            result = report_jobs.run("wb_funnel_history", self.args, self.creds, self.gate, dispatch)
+            result = report_jobs.run("ozon_fbs_orders", self.args, self.creds, self.gate, dispatch)
         self.assertEqual(result["reason"], "retry_later")
         self.assertFalse(result["background_retry"])
         self.assertEqual(result["retry_after_seconds"], 3600)
@@ -194,7 +194,7 @@ class ReportJobTests(unittest.TestCase):
             calls.append(args)
             return {"status": "pending", "source_issues": [{"status": "source_unavailable"}]}
         with patch.object(report_jobs, "WAIT_SECONDS", 1):
-            result = report_jobs.run("wb_funnel_history", self.args, self.creds, self.gate, dispatch)
+            result = report_jobs.run("ozon_fbs_orders", self.args, self.creds, self.gate, dispatch)
         self.assertEqual(result["reason"], "retry_later")
         self.assertFalse(result["background_retry"])
         self.assertEqual(len(calls), 1)
@@ -202,7 +202,7 @@ class ReportJobTests(unittest.TestCase):
     def test_cached_receipt_does_not_claim_a_worker_after_a_crash(self):
         import expansion_gateway
         from market_transport import Wire, _id
-        name = 'wb_funnel_history'
+        name = 'ozon_fbs_orders'
         wire = Wire('mcp-report', self.creds, self.gate, time.monotonic())
         mappings = expansion_gateway._seller_mappings(self.gate)
         scope = _id([wire.scope, 'mcp-public-report-v2', name, self.args, mappings])
@@ -243,8 +243,8 @@ class ReportJobTests(unittest.TestCase):
     def test_worker_uses_mapping_snapshot_even_if_configuration_is_replaced_twice(self):
         import expansion_gateway
         mapping = Path(self.gate).parent / "supply-articles.json"
-        old = {"sample": {"ozon_offer_id": "from-A", "wb_vendor_code": "wb-A"}}
-        new = {"sample": {"ozon_offer_id": "from-B", "wb_vendor_code": "wb-B"}}
+        old = {"sample": {"ozon_offer_id": "from-A"}}
+        new = {"sample": {"ozon_offer_id": "from-B"}}
         mapping.write_text(json.dumps(old))
         reached = threading.Event()
         changes = []

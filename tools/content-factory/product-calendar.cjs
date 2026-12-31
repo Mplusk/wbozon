@@ -25,7 +25,7 @@ function chooseProduct(rows, selection, scheduled) {
   const nonblank = (value, limit) => typeof value === 'string' && value.trim().length > 0 &&
     [...value].length <= limit;
   const url = item.reference_image_url;
-  const image = /^https:\/\/(?:[a-z0-9-]+\.)*(?:ozone\.ru|ozon\.ru|wbbasket\.ru|wbstatic\.net|wb\.ru|sidzen\.shop)\/.+/i;
+  const image = /^https:\/\/(?:[a-z0-9-]+\.)*(?:ozone\.ru|ozon\.ru|sidzen\.shop)\/.+/i;
   if (item.product_key !== key || !['pilot','active'].includes(item.status) ||
       !nonblank(item.product_name,200) || !nonblank(item.verified_facts,8000) ||
       typeof url !== 'string' || [...url].length > 2048 || !url.startsWith('https://') ||
@@ -46,11 +46,10 @@ function caption(draft, product) {
   const sku = product.marketplace_sku;
   if (typeof sku !== 'string' || !/^[1-9][0-9]{0,31}$/.test(sku)) return text;
   const market = String(product.marketplace || '').trim().toLowerCase();
-  const label = {ozon:'Ozon', wildberries:'Wildberries', wb:'Wildberries'}[market];
-  if (!['Ozon','Wildberries'].includes(label)) return text;
+  if (market !== 'ozon') return text;
   const shop = product.product_key === 'ozon:300023' && product.offer_id === '300023' && sku === '6453074399' ?
     'На sidzen.shop: найдите по артикулу 300023.\n' : '';
-  return text + '\n\n' + shop + 'На ' + label + ': найдите по артикулу ' + sku + '.';
+  return text + '\n\n' + shop + 'На Ozon: найдите по артикулу ' + sku + '.';
 }
 
 function build(workflow) {

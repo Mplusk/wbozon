@@ -48,7 +48,7 @@ class OAuthPortalIntegrationTests(unittest.TestCase):
 
     def mcp(self,token):
         return self.call('/mcp','POST',{'jsonrpc':'2.0','id':1,'method':'tools/call',
-            'params':{'name':'wb_prices','arguments':{'limit':1}}},json_body=True,token=token)
+            'params':{'name':'ozon_products','arguments':{'limit':1}}},json_body=True,token=token)
 
     def test_expired_authorization_ticket_is_rejected(self):
         raw_key=self.create_owner_key()
@@ -102,7 +102,7 @@ class OAuthPortalIntegrationTests(unittest.TestCase):
     def test_three_clients_code_pkce_rotation_and_revocation(self):
         raw_key=self.create_owner_key()
         key_id=self.app.external_keys.list_active()[0][0]
-        self.vault.save('wb',{'api_token':'synthetic-wb-secret'})
+        self.vault.save('ozon',{'client_id':'123', 'api_key':'synthetic-seller-secret'})
         resource='https://3dprinta.shop/mcp'
         for path in ('/.well-known/oauth-protected-resource/mcp','/.well-known/oauth-authorization-server'):
             result=self.call(path)
@@ -159,8 +159,8 @@ class OAuthPortalIntegrationTests(unittest.TestCase):
                 self.assertTrue(self.call('/oauth/token','POST',form)['status'].startswith('400'))
                 success=self.mcp(access)
                 self.assertTrue(success['status'].startswith('200'),success['body'])
-                self.assertNotIn('synthetic-wb-secret',success['body'])
-                self.assertEqual(self.calls[-1][0],'wb_prices')
+                self.assertNotIn('synthetic-seller-secret',success['body'])
+                self.assertEqual(self.calls[-1][0],'ozon_products')
                 rotation={'grant_type':'refresh_token','client_id':client_id,'refresh_token':refresh,'resource':resource}
                 rotated=self.call('/oauth/token','POST',rotation)
                 self.assertTrue(rotated['status'].startswith('200'),rotated['body'])

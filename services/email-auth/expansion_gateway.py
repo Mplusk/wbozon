@@ -7,8 +7,7 @@ import hashlib
 from pathlib import Path
 import urllib.error
 import time
-from datetime import date,datetime,timedelta,timezone
-from urllib.parse import urlsplit
+from datetime import date,datetime,timezone
 
 import finance_gate
 import market_specs
@@ -21,37 +20,22 @@ import ozon_expansion
 import ozon_mcp
 import ozon_performance
 import supply_plan
-import wb_expansion
 
 
 def provider(name):
     if name == "ozon_ads":
         return "performance"
-    return "wb" if name.startswith("wb_") else "ozon"
+    return "ozon"
 
 
 def credentials(vault, name, *, include_avito=False):
     if name in market_health.COMPOSITE:
-        keys={p:c for p in ("wb","ozon","performance") if (c:=vault.read(p))}
-        extras={p:c for p in market_health.WB_CATEGORIES if (c:=vault.read(p))}
-        if extras:
-            keys["wb"]=dict(keys.get("wb") or next(iter(extras.values())),category_keys=extras)
+        keys={p:c for p in ("ozon","performance") if (c:=vault.read(p))}
         if include_avito and name in ("article_map", "unit_economics", "sales_drop_check"):
             avito = vault.read("avito")
             if keys or avito:
                 keys["avito"] = avito
         return keys
-    if name.startswith("wb_"):
-        preferred=market_health.WB_TOOLS.get(name)
-        if name == "wb_card_issues":
-            # This view reads analytics, prices and content through separate categories.
-            creds = vault.read("wb") or vault.read(preferred)
-        else:
-            creds=(vault.read(preferred) if preferred else None) or vault.read("wb")
-        extras={p:c for p in market_health.WB_CATEGORIES if (c:=vault.read(p))}
-        if extras:
-            return dict(creds or next(iter(extras.values())),category_keys=extras)
-        return creds
     creds = vault.read(provider(name))
     if name == "ozon_ads" and creds:
         seller = vault.read("ozon")
@@ -67,7 +51,7 @@ def _seller_mappings(directory):
     # Alias to seller codes is private deployment data. MCP input cannot select a filename.
     snapshot = request_seller_mappings.get()
     if snapshot is not None:
-        return snapshot
+        return _supported_mappings(snapshot)
     file = Path(directory).parent / "supply-articles.json"
     try:
         with file.open("rb") as stream:
@@ -76,7 +60,13 @@ def _seller_mappings(directory):
         return {}
     if len(raw) > 65536:
         raise ValueError("Invalid mapping file")
-    return json.loads(raw)
+    return _supported_mappings(json.loads(raw))
+
+
+def _supported_mappings(mappings):
+    fields = market_specs.FIELDS["mapping"]["properties"]
+    return {key: {field: value for field, value in row.items() if field in fields}
+            for key, row in mappings.items() if isinstance(row, dict) and row.get("ozon_offer_id")}
 
 
 def _mapping(args, directory):
@@ -85,37 +75,15 @@ def _mapping(args, directory):
     mappings = _seller_mappings(directory)
     needle=args["article"].casefold().strip()
     candidates=[v for k,v in mappings.items() if k.casefold().strip()==needle or
-                needle in (str(v.get("ozon_offer_id","")).casefold(),str(v.get("wb_vendor_code","")).casefold())]
+                needle == str(v.get("ozon_offer_id","")).casefold()]
     mapping=candidates[0] if candidates and all(v==candidates[0] for v in candidates) else None
     if mapping is not None:
         market_specs.validate("article_map", {"article":args["article"],"mapping":mapping})
     return mapping
 
 
-class CategoryWire(Wire):
-    def __init__(self,provider,creds,directory,deadline):
-        super().__init__(provider,{k:v for k,v in creds.items() if k!="category_keys"},directory,deadline)
-        self.category_keys=creds.get("category_keys",{})
-        self.sources={}
-
-    def recover_interrupted_statistics(self, name="wb_orders"):
-        source = self.sources.get("wb_statistics")
-        return source.recover_interrupted_statistics(name) if source else super().recover_interrupted_statistics(name)
-
-    def __call__(self,method,url,**params):
-        category=market_health.HOST_KEYS.get(urlsplit(url).hostname.split(".")[0])
-        chosen=self.category_keys.get(category)
-        if chosen and chosen!=self.creds:
-            if category not in self.sources:
-                self.sources[category]=Wire("wb",chosen,self.gate_dir,self.deadline)
-                self.sources[category].fetch_times=self.fetch_times
-            self.sources[category].deadline = self.deadline
-            return self.sources[category](method,url,**params)
-        return super().__call__(method,url,**params)
-
-
 def make_wire(p,c,directory,deadline):
-    return CategoryWire(p,c,directory,deadline) if p=="wb" and "category_keys" in c else Wire(p,c,directory,deadline)
+    return Wire(p,c,directory,deadline)
 
 
 def regulated_ozon(name,args,wire):
@@ -163,78 +131,43 @@ def regulated_ozon(name,args,wire):
         return value
 
 
-def _wb_identity(wire, article=None, nm=None):
-    body = {
-        "settings": {
-            "cursor": {"limit": 100},
-            "filter": {"textSearch": str(nm) if nm is not None else article, "withPhoto": -1},
-        }
-    }
-    data = wire(
-        "POST",
-        "https://content-api.wildberries.ru/content/v2/get/cards/list",
-        body=body,
-        interval=1,
-        ttl=1800,
-    )
-    cards = market_specs.rows(data.get("cards"))
-    found = [
-        r
-        for r in cards
-        if (nm is None or str(r.get("nmID")) == str(nm))
-        and (article is None or r.get("vendorCode") == article)
-    ]
-    if len(found) != 1 or (nm is None and (data.get("cursor") or {}).get("total", len(cards)) >= 100):
-        return None
-    return {"article": found[0].get("vendorCode"), "nm_id": found[0].get("nmID")}
-
-
 def _enrich(name, args, data, request):
     if not data.get("items"):
         return
-    if name not in ("ozon_ads", "ozon_sku_daily", "ozon_reviews", "ozon_review_info", "wb_ads", "wb_acceptance_report"):
+    if name not in ("ozon_ads", "ozon_sku_daily", "ozon_reviews", "ozon_review_info"):
         return
     try:
-        if name.startswith("wb_"):
-            unresolved = {r.get("nm_id") for r in data["items"] if r.get("nm_id") and not r.get("article")}
-            for nm in sorted(unresolved, key=str)[:5]:
-                identity = _wb_identity(request, nm=nm)
-                if identity:
-                    for row in data["items"]:
-                        if row.get("nm_id") == nm:
-                            row["article"] = row["vendor_code"] = identity["article"]
-        else:
-            unresolved = list(
-                dict.fromkeys(
-                    str(r["sku"])
-                    for r in data["items"]
-                    if r.get("sku") is not None and not r.get("article")
-                )
+        unresolved = list(
+            dict.fromkeys(
+                str(r["sku"])
+                for r in data["items"]
+                if r.get("sku") is not None and not r.get("article")
             )
-            if not unresolved:
+        )
+        if not unresolved:
+            return
+        subset = unresolved[:100]
+        try:
+            raw = request("POST", ozon_expansion.BASE + "/v3/product/info/list", body={"sku": subset}, ttl=1800)
+            info = ozon_details._products({"skus": subset}, raw, None)
+            if info["conflicts"] or info["unmatched_row_indices"]:
                 return
-            subset = unresolved[:100]
-            try:
-                raw = request("POST", ozon_expansion.BASE + "/v3/product/info/list", body={"sku": subset}, ttl=1800)
-                info = ozon_details._products({"skus": subset}, raw, None)
-                if info["conflicts"] or info["unmatched_row_indices"]:
+            mapping = {sku: card["offer_id"] for card in info["items"] for sku in card["sku_candidates"]}
+        except finance_gate.GateError as exc:
+            if exc.reason != "retry_time_unknown":
+                raise
+            raw = request("POST", ozon_expansion.BASE + "/v4/product/info/attributes",
+                          body={"filter": {"sku": subset, "visibility": "ALL"}, "limit": 100}, ttl=1800)
+            mapping = {}
+            for card in market_specs.rows(raw.get("result")):
+                sku, offer = str(card.get("sku")), card.get("offer_id")
+                if sku not in subset or not offer or (sku in mapping and offer != mapping[sku]):
                     return
-                mapping = {sku: card["offer_id"] for card in info["items"] for sku in card["sku_candidates"]}
-            except finance_gate.GateError as exc:
-                if exc.reason != "retry_time_unknown":
-                    raise
-                raw = request("POST", ozon_expansion.BASE + "/v4/product/info/attributes",
-                              body={"filter": {"sku": subset, "visibility": "ALL"}, "limit": 100}, ttl=1800)
-                mapping = {}
-                for card in market_specs.rows(raw.get("result")):
-                    sku, offer = str(card.get("sku")), card.get("offer_id")
-                    if sku not in subset or not offer or (sku in mapping and offer != mapping[sku]):
-                        return
-                    mapping[sku] = offer
-            for row in data["items"]:
-                sku = str(row.get("sku"))
-                if not row.get("article") and sku in mapping:
-                    row["article"] = row["offer_id"] = mapping[sku]
+                mapping[sku] = offer
+        for row in data["items"]:
+            sku = str(row.get("sku"))
+            if not row.get("article") and sku in mapping:
+                row["article"] = row["offer_id"] = mapping[sku]
     except (
         urllib.error.URLError,
         TimeoutError,
@@ -243,281 +176,8 @@ def _enrich(name, args, data, request):
         finance_gate.ProviderResponseTooLarge,
     ):
         data["identity_enrichment"] = "unavailable"
-    if any(r.get("article") is None and (r.get("nm_id") or r.get("sku")) for r in data["items"]):
+    if any(r.get("article") is None and r.get("sku") for r in data["items"]):
         data["identity_enrichment"] = "incomplete"
-
-
-def _wb_finance_report_key(args):
-    return [args.get(k) for k in ("article", "nm_id", "sku", "date_from", "date_to")]
-
-
-def _finance_by_report(args, wire):
-    import market_catalog
-    creds = getattr(wire, "category_keys", {}).get("wb_finance", wire.creds)
-    src = Wire("wb", creds, wire.gate_dir, wire.deadline)
-    start, end = (date.fromisoformat(args[k]) for k in ("date_from", "date_to"))
-    monday = start - timedelta(days=start.weekday())
-    sunday = min(end + timedelta(days=6-end.weekday()), datetime.now(market_specs.MOSCOW).date())
-    def read(op, inputs):
-        return market_catalog.transfer("market_api_read", {"operation_id": op, "input": inputs},
-                                       creds, src.gate_dir, src.deadline)
-
-    identity = _wb_finance_report_key(args)
-    with src.progress("wb-finance-by-report-v2", identity) as (previous, save):
-        now = time.time()
-        refresh_interval = 86400 if end < datetime.now(market_specs.MOSCOW).date()-timedelta(days=7) else 1800
-        initial = {"reports": None, "index": 0, "cursor": 0, "rows": [], "unallocated": 0}
-        state = previous or initial
-        if not previous and hasattr(src, "progress_snapshot"):
-            old = src.progress_snapshot("wb-finance-by-report-v1", identity)
-            if old.get("last_ready", {}).get("complete"):
-                snapshot = old["last_ready"]
-                if old.get("verified_at") and old.get("rows"):
-                    snapshot = dict(snapshot, items=wb_expansion.finance_summary(old["rows"]))
-                state = dict(initial, last_ready=snapshot)
-                save(state, 30*86400)
-        if state.get("verified_at") and now >= state["verified_at"] + refresh_interval:
-            state = dict(initial, last_ready=state["last_ready"])
-            save(state, 30*86400)
-        def refreshing(status, delay=None):
-            snapshot = state.get("last_ready")
-            if snapshot:
-                return dict(snapshot, refresh_status="pending", refresh_reason=status, retry_after_seconds=delay)
-            return market_specs.result([], complete=False, status=status, retry_after_seconds=delay)
-        if state["reports"] is None:
-            result = market_composites.observed(lambda: read("wb_post_api_finance_sales_reports_list",
-                        {"body": {"dateFrom": monday.isoformat(), "dateTo": sunday.isoformat(), "limit": 1000, "period": "weekly"}}))
-            if result.get("http_status") not in (200, 204) or "data" not in result:
-                return refreshing(result.get("status", "report_list_unavailable"), result.get("retry_after_seconds"))
-            records = market_specs.rows(result["data"] or [])
-            if len(records) == 1000:
-                return market_specs.result([], complete=False, status="report_list_truncated")
-            reports = {}
-            for row in records:
-                rid = row.get("reportId")
-                lo, hi = (date.fromisoformat(row[k]) for k in ("dateFrom", "dateTo"))
-                if type(rid) is not int or rid <= 0 or hi < lo or rid in reports:
-                    raise ValueError("Invalid WB report identity or interval")
-                if hi >= start and lo <= end:
-                    reports[rid] = [rid, lo.isoformat(), hi.isoformat()]
-            state["reports"] = list(reports.values())
-            save(state, 30*86400 if state.get("last_ready") else 86400)
-        failure = {}
-        for _ in range(8):
-            if state["index"] == len(state["reports"]) or time.monotonic() + 2 >= src.deadline:
-                break
-            rid, lo, hi = state["reports"][state["index"]]
-            result = market_composites.observed(lambda: read("wb_post_api_finance_sales_reports_detailed_reportid", {
-                "path": {"reportId": rid}, "body": {"rrdId": state["cursor"], "limit": 250,
-                "fields": sorted(set(wb_expansion.FIN_FIELDS.values()) | {"vendorCode", "sku", "nmId"})}}))
-            if result.get("http_status") == 204:
-                state.update(index=state["index"]+1, cursor=0)
-            elif result.get("http_status") == 200:
-                records = market_specs.rows(result["data"])
-                cursor = state["cursor"]
-                selected = []
-                for row in records:
-                    if row.get("reportId") != rid or type(row.get("rrdId")) is not int or row["rrdId"] <= cursor:
-                        raise ValueError("Unexpected or repeated WB financial row")
-                    cursor = row["rrdId"]
-                    if start <= date.fromisoformat(row["rrDate"][:10]) <= end:
-                        selected.append(row)
-                if not records:
-                    failure = {"status": "empty_page_without_end_marker"}
-                    break
-                items, unallocated = wb_expansion.finance_rows(selected, args)
-                state["rows"].extend(items)
-                state["unallocated"] += len(unallocated)
-                state["cursor"] = cursor
-            else:
-                failure = {k: result[k] for k in ("status", "http_status", "retry_after_seconds") if k in result}
-                break
-            if len(state["rows"]) > 20000:
-                return market_specs.result([], complete=False, status="narrow_period_or_select_article")
-            save(state, 30*86400 if state.get("last_ready") else 86400)
-        covered = set()
-        for _, lo, hi in state["reports"][:state["index"]]:
-            covered.update(market_history.days_between(max(start.isoformat(),lo), min(end.isoformat(),hi)))
-        wanted = market_history.days_between(start.isoformat(), end.isoformat())
-        missing = [d for d in wanted if d not in covered]
-        done = state["index"] == len(state["reports"])
-        complete = done and not missing
-        if complete and state.get("summary_version") == 2 and state.get("verified_at"):
-            return state["last_ready"]
-        if not complete and state.get("last_ready"):
-            if done:
-                state["reports"] = None
-                state.update(index=0, cursor=0, rows=[], unallocated=0)
-                save(state, 30*86400)
-            return refreshing(failure.get("status", "partial_report_coverage" if done else "pending"),
-                              failure.get("retry_after_seconds"))
-        response = market_specs.result(wb_expansion.finance_summary(state["rows"]), complete=complete,
-                    status="ready" if complete else failure.get("status", "partial_report_coverage" if done else "pending"),
-                    source="wb_financial_reports_by_id", summary_scope="requested_period" if complete else "observed_rows_only",
-                    rows_observed=len(state["rows"]), reports_completed=state["index"], reports_listed=len(state["reports"]),
-                    missing_dates=missing, unallocated_rows=state["unallocated"],
-                    retry_after_seconds=failure.get("retry_after_seconds"), period_from=start.isoformat(), period_to=end.isoformat())
-        if complete:
-            response.update(data_as_of=market_history.utc(), refresh_status="ready")
-            state.update(verified_at=now, last_ready=response, summary_version=2)
-            save(state, 30*86400)
-        elif done:
-            save(state, 1800)
-        return response
-
-
-def _finance_period(args, wire):
-    """Resume at the last confirmed rrdId; totals only become final after HTTP 204."""
-    finance_creds = getattr(wire, "category_keys", {}).get("wb_finance")
-    if finance_creds and finance_creds != wire.creds:
-        finance_wire = Wire("wb", finance_creds, wire.gate_dir, wire.deadline)
-        finance_wire.fetch_times = wire.fetch_times
-        wire = finance_wire
-    snapshot = None
-    if hasattr(wire, "progress_snapshot"):
-        checkpoint = wire.progress_snapshot("wb-finance-by-report-v2", _wb_finance_report_key(args))
-        saved = checkpoint.get("last_ready") or {}
-        if (saved.get("complete") and saved.get("source") == "wb_financial_reports_by_id" and
-                (saved.get("period_from"), saved.get("period_to")) == (args["date_from"], args["date_to"])):
-            snapshot = saved
-            closed = date.fromisoformat(args["date_to"]) < datetime.now(market_specs.MOSCOW).date() - timedelta(days=7)
-            if (checkpoint.get("summary_version") == 2 and checkpoint.get("verified_at") and
-                    time.time() - checkpoint["verified_at"] < (86400 if closed else 1800)):
-                return snapshot
-    query = {k: v for k, v in args.items() if k not in ("mode", "cursor")}
-    # A v2 checkpoint can have been created under the general token while the
-    # upstream request used a different financial account. Its owner is unverifiable.
-    with wire.progress("wb-finance-v3", query) as (state, save):
-        state = state or {"cursor": 0, "rows": [], "unallocated": 0, "done": False}
-        issues = []
-        for _ in range(12):
-            if state["done"]:
-                break
-            try:
-                page = wb_expansion._finance(dict(query, cursor=state["cursor"],limit=5000), wire)
-            except finance_gate.GateError as exc:
-                if snapshot and exc.reason in ("busy", "cooldown", "retry_time_unknown"):
-                    return dict(snapshot, refresh_status="pending", refresh_reason=exc.reason,
-                                retry_after_seconds=exc.retry_after_seconds)
-                if exc.reason != "retry_time_unknown":
-                    raise
-                return _finance_by_report(args, wire)
-            except urllib.error.HTTPError as exc:
-                if exc.code != 429:
-                    raise
-                if snapshot:
-                    wait, _ = finance_gate.parse_retry_after(exc.headers)
-                    exc.close()
-                    return dict(snapshot, refresh_status="pending", refresh_reason="provider_rate_limited",
-                                retry_after_seconds=wait if wait is not None else 60)
-                issues.append(
-                    {"code": "method_cooldown", "retry_after_seconds": exc.headers.get("Retry-After")}
-                )
-                exc.close()
-                break
-            if page.get("issues"):
-                issues.extend(page["issues"])
-                break
-            state["rows"].extend(page["items"])
-            state["unallocated"] += len(page.get("unallocated", []))
-            state["done"] = page["complete"]
-            state["cursor"] = page["next_cursor"]
-            if len(state["rows"]) > 20000:
-                return market_specs.result([], complete=False, issues=["narrow_period_or_select_article"])
-            save(state, 1800 if state["done"] else 7 * 86400)
-        data = wb_expansion.finance_summary(state["rows"]) if state["done"] else []
-        return market_specs.result(
-            data,
-            complete=state["done"],
-            status="ready" if state["done"] else "pending",
-            issues=issues,
-            progress_cursor=state["cursor"],
-            rows_observed=len(state["rows"]),
-            unallocated_rows=state["unallocated"],
-            unit_basis="sold_units_before_returns",
-            summary_scope="requested_period" if state["done"] else "pending_period",
-            cost_coverage="allocated_rows_only",
-            period_from=args["date_from"],
-            period_to=args["date_to"],
-        )
-
-
-def _wb_daily_totals(name,args,wire):
-    query={k:v for k,v in args.items() if k not in ("limit","offset","mode","archive","group_by")}
-    with wire.progress("wb-period-summary-v2",[name,query]) as (saved,save):
-        state=saved or {"next":None,"events":{},"done":False,"seen":[]}
-        # Older saved rows do not distinguish a missing isCancel from false.
-        # A newer revision read during rollback must also be verified again.
-        known_cancellations = state.setdefault('observed_cancellations', {}) if name == 'wb_orders' else {}
-        status="pending"
-        delay=None
-        for _ in range(12):
-            if state["done"] or time.monotonic()+2>=wire.deadline: break
-            cursor=state["next"]
-            source=dict(query,limit=2000)
-            if cursor is not None: source["cursor"]=cursor
-            try:
-                page=wb_expansion._stats(name,source,wire)
-            except finance_gate.GateError as exc:
-                if exc.reason not in ('busy', 'cooldown', 'retry_time_unknown'):
-                    raise
-                status, delay = exc.reason, exc.retry_after_seconds
-                break
-            except TimeoutError:
-                if not state['events']:
-                    raise
-                status = 'provider_timeout'
-                break
-            except urllib.error.HTTPError as exc:
-                if exc.code!=429: raise
-                delay,_=finance_gate.parse_retry_after(exc.headers)
-                exc.close()
-                break
-            for row in page["items"]:
-                key=row.get("sale_id" if name=="wb_sales" else "srid")
-                if not key: return market_specs.result([],complete=False,status="missing_event_id")
-                value=[row.get("article"),row["date"][:10],row.get("warehouse"),row.get("region"),row.get("event_type","cancelled" if row.get("cancelled") else "order"),row["quantity"],row.get("last_change")]
-                prior=state["events"].get(key)
-                if prior and prior!=value and (not value[-1] or not prior[-1] or value[-1]<=prior[-1]):
-                    return market_specs.result([],complete=False,status="conflicting_event_revision")
-                state["events"][key]=value
-                if name == 'wb_orders' and type(row.get('cancelled')) is bool:
-                    known_cancellations[key] = [value[-1], value[4]]
-                else:
-                    known_cancellations.pop(key, None)
-            marker=page["next_cursor"]
-            if page.get("issues") or (marker is not None and marker in state["seen"]):
-                status="nonadvancing_source"
-                break
-            if len(state["events"])>50000: return market_specs.result([],complete=False,status="narrow_period")
-            state.update(next=marker,done=page["complete"])
-            if marker is not None: state["seen"].append(marker)
-            save(state,1800 if state["done"] else 86400)
-            if marker is None and not state["done"]:
-                status = page.get("status", "incomplete")
-                break
-        def observed_events():
-            for key, (article, day, warehouse, region, event, units, revision) in state['events'].items():
-                if name == 'wb_orders' and known_cancellations.get(key) != [revision, event]:
-                    event = 'cancellation_unknown'
-                yield article, day, warehouse, region, event, units
-
-        if "group_by" in args:
-            events = ((a,d,e,q) for a,d,_,_,e,q in observed_events())
-            through = min(datetime.now(market_specs.MOSCOW).date().isoformat(), args["date_to"])
-            days = market_history.days_between(args["date_from"], through) if state["done"] else []
-            items = market_history.grouped_orders(args, events, days)
-        else:
-            groups={}
-            for article,day,warehouse,region,event,units in observed_events():
-                key=article,day,warehouse,region,event
-                groups[key]=groups.get(key,0)+units
-            items=[{"article":a,"date":d,"warehouse":w,"region":r,"event":e,"units":q} for (a,d,w,r,e),q in sorted(groups.items(),key=str)]
-        offset,limit=args.get("offset",0),args.get("limit",100)
-        more=offset+limit<len(items)
-        return market_specs.result(items[offset:offset+limit],offset+limit if more else None,
-             complete=state["done"] and not more,status="ready" if state["done"] else status,
-             retry_after_seconds=delay,summary_scope="observed_period",date_basis="event_date_moscow")
 
 
 def _ozon_order_counts(wire, args, skus):
@@ -611,12 +271,7 @@ def _order_share(name, args, data, wire):
         "period_to": args["date_to"],
     }
     output = data["order_share"]
-    wb = name == "wb_ads"
-    output["basis"] = (
-        "direct_ad_units_over_funnel_ordered_units"
-        if wb
-        else "CPC_export_orders_compared_to_unique_FBO_FBS_orders_and_ordered_units"
-    )
+    output["basis"] = "CPC_export_orders_compared_to_unique_FBO_FBS_orders_and_ordered_units"
     output["interpretation"] = (
         "Атрибуция площадки по выбранным отчётным датам. Окно после рекламного контакта может выходить за границы периода заказов."
     )
@@ -627,17 +282,8 @@ def _order_share(name, args, data, wire):
         output["status"] = "seller_api_required_for_denominator"
         return
     try:
-        if wb:
-            key = "nm_id"
-            total = wb_expansion.read(
-                "wb_funnel", {k: args[k] for k in ("date_from", "date_to", "nm_id")}, wire
-            )
-            items = total["items"]
-            counts = {str(r["nm_id"]): r["order_count"] for r in items}
-            issue = None if total["complete"] and len(items) == len(counts) else "incomplete_funnel"
-        else:
-            key = "sku"
-            counts, issue = _ozon_order_counts(wire, args, {r[key] for r in facts})
+        key = "sku"
+        counts, issue = _ozon_order_counts(wire, args, {r[key] for r in facts})
     except (
         urllib.error.URLError,
         TimeoutError,
@@ -653,9 +299,8 @@ def _order_share(name, args, data, wire):
     output["status"] = issue or "ready"
     for fact in facts:
         count = counts.get(fact[key])
-        unit_count = count if wb else (count or {}).get("units")
-        if not wb:
-            count = (count or {}).get("orders")
+        unit_count = (count or {}).get("units")
+        count = (count or {}).get("orders")
         numerator = fact["direct_attributed"]
         valid = (
             not issue
@@ -670,7 +315,7 @@ def _order_share(name, args, data, wire):
                 fact,
                 total_orders_or_units=count,
                 ordered_units=unit_count,
-                unique_orders=None if wb else count,
+                unique_orders=count,
                 percent=str(Decimal(numerator) * 100 / count) if valid else None,
             )
         )
@@ -688,22 +333,14 @@ def _summary(name, data):
     if data.get("status") == "choose_campaign_ids":
         data["summary_scope"] = "campaign_directory"
         return
-    if name in ("wb_funnel", "ozon_sku_daily"):
-        data["summary_scope"] = "returned_products" if name == "wb_funnel" else "returned_sku_days"
+    if name == "ozon_sku_daily":
+        data["summary_scope"] = "returned_sku_days"
         return
     if name in (
-        "wb_stocks",
-        "wb_paid_storage",
-        "wb_acceptance_report",
-        "wb_ads",
         "ozon_ads",
         "ozon_fbo_postings_geo",
     ):
         values = {
-            "wb_stocks": ("quantity",),
-            "wb_paid_storage": ("amount",),
-            "wb_acceptance_report": ("amount", "quantity"),
-            "wb_ads": ("spend", "orders", "ordered_units", "ordered_amount", "views", "clicks"),
             "ozon_ads": (
                 "spend",
                 "orders",
@@ -716,11 +353,7 @@ def _summary(name, data):
             "ozon_fbo_postings_geo": ("quantity",),
         }[name]
         groups = {}
-        keys = ("article", "nm_id", "sku", "currency") + {
-            "wb_stocks": ("warehouse", "kind"),
-            "wb_paid_storage": ("date", "warehouse_id", "warehouse", "delivery_id"),
-            "wb_acceptance_report": ("supply_id", "gi_create_date"),
-            "wb_ads": ("campaign_id", "placement", "conversion_type", "payment_type", "date"),
+        keys = ("article", "sku", "currency") + {
             "ozon_ads": ("campaign_id", "tax_basis", "date"),
             "ozon_fbo_postings_geo": ("date", "warehouse_id", "cluster_from", "cluster_to", "city"),
         }[name]
@@ -737,7 +370,7 @@ def _summary(name, data):
                 else:
                     groups[group][k] += n
         data["items"] = [dict(zip(keys, group), **totals) for group, totals in groups.items()]
-    elif name in ("ozon_reviews", "wb_feedbacks"):
+    elif name == "ozon_reviews":
         data["items"] = [
             {
                 "reviews_in_page": len(items),
@@ -745,17 +378,8 @@ def _summary(name, data):
                 "mean_rating": data.get("mean_rating"),
             }
         ]
-    elif name in ("wb_orders", "wb_sales"):
-        data["items"] = data.get("summary", [])
-    elif name == "wb_finance_report" and "summary" in data:
-        data["items"] = data["summary"]
-        data["cost_coverage"] = "allocated_rows_only"
-    elif name in ("wb_supply_goods", "ozon_supply_items"):
-        fields = (
-            ("quantity", "accepted_quantity", "ready_for_sale_quantity")
-            if name == "wb_supply_goods"
-            else ("declared_quantity",)
-        )
+    elif name == "ozon_supply_items":
+        fields = ("declared_quantity",)
         data["page_quantities"] = {
             field: sum(row[field] for row in items)
             if all(type(row.get(field)) is int for row in items)
@@ -804,20 +428,13 @@ def execute(name, args, creds, directory, deadline):
         return ozon_development.read(name,args,creds,directory,deadline)
     if name in market_specs.seller_views.VIEWS:
         return market_specs.seller_views.execute(name,args,creds,directory,deadline)
-    if (name=="wb_retentions" and args.get("retention_type","all")!="penalty" or
-            name=="wb_ads" and (args.get("report") in ("clusters","bids","balance") or
-                (args.get("nm_id") or args.get("article")) and not args.get("campaign_ids") and args.get("report","auto") in ("auto","statistics"))):
-        import seller_wb_views
-        market_specs.validate(name,args)
-        reader=market_specs.seller_views.Reader(name,args,creds,directory,deadline)
-        return market_specs.seller_views.render(reader,seller_wb_views.retentions if name=="wb_retentions" else seller_wb_views.advertising)
     if name in market_specs.seller_reports.GROUPS:
         return market_specs.seller_reports.execute(name,args,creds,directory,deadline)
     market_specs.validate(name, args)
     with localcontext() as ctx:
         ctx.prec = 128
         if name in market_health.COMPOSITE:
-            wires = {p: make_wire(p,c,directory,deadline) for p,c in creds.items() if p in ("ozon","wb")}
+            wires = {p: make_wire(p,c,directory,deadline) for p,c in creds.items() if p == "ozon"}
             if name in ("unit_economics","sales_drop_check") and "performance" in creds:
                 wires["performance"]=Wire("performance",creds["performance"],directory,deadline)
             mapping=_mapping(args,directory)
@@ -835,15 +452,13 @@ def execute(name, args, creds, directory, deadline):
                     # Historical settlement lines identify the seller's own codes, including retired cards.
                     # Only the private seller mapping can supply a selector when the current catalog is unavailable.
                     if mapping and "mapping" not in args:
-                        for p, field in (("ozon", "ozon_offer_id"), ("wb", "wb_vendor_code")):
-                            if p in missing and p in wires and mapping.get(field) and (p != "wb" or mapping.get("wb_nm_id")):
+                        for p, field in (("ozon", "ozon_offer_id"),):
+                            if p in missing and p in wires and mapping.get(field):
                                 verified[p], selectors[field] = wires[p], mapping[field]
-                                if p == "wb":
-                                    selectors["wb_nm_id"] = mapping["wb_nm_id"]
-                                elif "performance" in wires:
+                                if "performance" in wires:
                                     verified["performance"] = wires["performance"]
                                 missing.pop(p)
-                    data = market_composites.accounting(args, verified, selectors, _finance_period, regulated_ozon)
+                    data = market_composites.accounting(args, verified, selectors, regulated_ozon)
                     data.update(report="unit_economics", mapping=selectors or None, unavailable_marketplaces=missing)
                     data["catalog_verification_issues"] = catalog_issues
                     data["mapping_basis"] = "seller_configured_codes_and_financial_row_identifiers" if catalog_issues and selectors and mapping and "mapping" not in args else "verified_catalogs"
@@ -871,73 +486,22 @@ def execute(name, args, creds, directory, deadline):
             wire = make_wire(p, account, directory, deadline)
             used_wires=[wire]
             seller_wire = None
-            if name in ("wb_orders","wb_sales","ozon_sku_daily","wb_finance_report"):
+            if name == "ozon_sku_daily":
                 first=date.fromisoformat(args["date_from"])
                 last=date.fromisoformat(args["date_to"])
-                today = datetime.now(market_specs.MOSCOW).date()
-                archive_required = (args.get("archive") or (last-first).days>=90 or
-                    (p=="wb" and name!="wb_finance_report" and first<today-timedelta(days=90)))
-                closed_orders = name == "wb_orders" and last < today and "cursor" not in args and "archive" not in args
-                if archive_required or closed_orders:
+                if args.get("archive") or (last-first).days>=90:
                     archive=market_history.History(directory)
                     owner=market_history.scope(p,wire.creds)
                     authorized = archive.authorized(wire.creds,owner)
-                    if archive_required and not authorized:
+                    if not authorized:
                         return market_specs.result([],complete=False,data_as_of=None,status="archive_access_not_yet_verified")
-                    if authorized:
-                        use_archive = archive_required
-                        if not use_archive:
-                            coverage = archive.coverage(owner, name)
-                            use_archive = all(day in coverage for day in market_history.days_between(args["date_from"], args["date_to"]))
-                        if use_archive:
-                            data=market_history.historical_read(archive,owner,name,args)
-                            data.update(tool=name,read_only=True,untrusted_data=True)
-                            if name == "wb_orders":
-                                covered = not data["missing_dates"] and not data.get("issues")
-                                data.update(date_basis="event_date_moscow", statistics_status="preliminary", cursor_parameter="offset",
-                                            status="ready" if covered else "partial",
-                                            summary_scope="returned_page" if data["next_cursor"] is not None else "requested_period" if covered else "observed_period")
-                            return data
+                    data=market_history.historical_read(archive,owner,name,args)
+                    data.update(tool=name,read_only=True,untrusted_data=True)
+                    return data
             try:
-                if name in ("wb_supplies","ozon_supply_orders") and "article" in args:
+                if name == "ozon_supply_orders" and "article" in args:
                     import supply_history
                     data=supply_history.report(name,args,wire)
-                elif p == "wb":
-                    if name in ("wb_acceptance_report","wb_ads","wb_region_sales","wb_returns_report","wb_search_queries","wb_funnel") and "article" in args:
-                        if name == "wb_ads" and (
-                            not args.get("campaign_ids")
-                            or args.get("report") in ("campaigns", "spend_ledger")
-                        ):
-                            return market_specs.result(
-                                [], complete=False, status="campaign_statistics_required_for_article"
-                            )
-                        try:
-                            exact = _wb_identity(wire, args["article"], args.get("nm_id"))
-                        except urllib.error.HTTPError as exc:
-                            exc.required_category = "Контент"
-                            raise
-                        if not exact:
-                            return market_specs.result(
-                                [], complete=False, status="unverified_article_mapping"
-                            )
-                        args = dict(args, nm_id=exact["nm_id"])
-                    if name in ("wb_orders","wb_sales") and (args.get("mode")=="summary" or "group_by" in args) and "cursor" not in args and ("article" in args or "nm_id" in args):
-                        data=_wb_daily_totals(name,args,wire)
-                    elif (
-                        name == "wb_finance_report"
-                        and args.get("mode") == "summary"
-                        and "cursor" not in args
-                    ):
-                        data = _finance_period(args, wire)
-                    else:
-                        source_args = (
-                            {k: v for k, v in args.items() if k != "article"} if name == "wb_ads" else args
-                        )
-                        data = wb_expansion.read(name, source_args, wire)
-                        if name in ("wb_acceptance_report", "wb_ads") and "article" in args:
-                            for row in data["items"]:
-                                if str(row.get("nm_id")) == str(args["nm_id"]):
-                                    row["article"] = row["vendor_code"] = args["article"]
                 elif p == "performance":
                     seller_wire = (
                         Wire("ozon", creds["seller_lookup"], directory, deadline)
@@ -989,16 +553,12 @@ def execute(name, args, creds, directory, deadline):
                     raise
                 exc.close()
                 category = (
-                    wb_expansion.CATEGORIES.get(name)
-                    if p == "wb"
-                    else (
                         "Ozon Performance"
                         if p == "performance"
                         else "Управление отзывами или Premium Pro"
                         if name.startswith("ozon_review")
                         else "Ozon Seller API"
                     )
-                )
                 return market_specs.result(
                     [],
                     complete=False,
@@ -1007,7 +567,7 @@ def execute(name, args, creds, directory, deadline):
                     required_category=getattr(exc, "required_category", category),
                     **({"required_subscription":"Управление отзывами или Premium Pro"} if name.startswith("ozon_review") else {}),
                     message="Проверьте доступ текущего ключа к категории "
-                    + str(getattr(exc, "required_category", category) or "WB API"),
+                    + str(getattr(exc, "required_category", category)),
                 )
             if name == "ozon_cash_flow" and data.get("rate_limited"):
                 delay = data.get("retry_after_seconds")

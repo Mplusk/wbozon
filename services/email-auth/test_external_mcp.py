@@ -39,7 +39,7 @@ class ExternalMCPTests(unittest.TestCase):
     def test_read_only_tool_list_and_matching_validation(self):
         out=self.request(self.rpc('tools/list'),headers={'HTTP_MCP_PROTOCOL_VERSION':'2025-11-25'})
         tools=out['body']['result']['tools']
-        self.assertEqual({t['name'] for t in tools}, {'ozon_products','ozon_product_info','ozon_product_marking','ozon_accrual_types','ozon_accrual_day','ozon_posting_accruals','ozon_article_summary','ozon_realization_article_month','ozon_return_events','ozon_prices','ozon_orders_analytics','ozon_posting_status','ozon_posting_candidates','wb_products','wb_prices','wb_commissions','wb_box_tariffs','wb_sales_summary',
+        self.assertEqual({t['name'] for t in tools}, {'ozon_products','ozon_product_info','ozon_product_marking','ozon_accrual_types','ozon_accrual_day','ozon_posting_accruals','ozon_article_summary','ozon_realization_article_month','ozon_return_events','ozon_prices','ozon_orders_analytics','ozon_posting_status','ozon_posting_candidates',
             'ozon_unallocated_accruals','ozon_fbo_supply_orders','ozon_fbo_supply_details','ozon_fbo_supply_items','ozon_fbo_volume_allocation'}
             | (set(mcp.market_specs.TOOLS) - mcp.market_specs.seller_reports.GROUPS.keys()))
         self.assertTrue(all(t['annotations']['readOnlyHint'] and not t['annotations']['destructiveHint'] for t in tools))
@@ -49,10 +49,10 @@ class ExternalMCPTests(unittest.TestCase):
         out=self.request({'jsonrpc':'2.0','method':'notifications/initialized'})
         self.assertEqual(out['status'],'202 Accepted');self.assertIsNone(out['body']);self.assertFalse(self.calls)
     def test_tool_call_returns_real_callback_result(self):
-        params={'name':'wb_prices','arguments':{'limit':1,'offset':10}}
+        params={'name':'ozon_products','arguments':{'limit':1}}
         out=self.request(self.rpc('tools/call',params,ident='client-id'))
         self.assertEqual(out['body']['id'],'client-id')
-        self.assertEqual(self.calls,[('key-id','wb_prices',params['arguments'])])
+        self.assertEqual(self.calls,[('key-id','ozon_products',params['arguments'])])
         self.assertTrue(json.loads(out['body']['result']['content'][0]['text'])['read_only'])
 
     def test_new_marking_tool_is_read_only_and_dispatches_skus(self):
@@ -91,7 +91,7 @@ class ExternalMCPTests(unittest.TestCase):
         self.assertNotIn('synthetic-api-key', json.dumps(response))
     def test_order_reports_accept_period_and_reject_invalid_arguments(self):
         period={'date_from':'2026-11-02', 'date_to':'2026-11-08'}
-        for name in ('ozon_orders_analytics','wb_sales_summary'):
+        for name in ('ozon_orders_analytics',):
             with self.subTest(name=name):
                 out=self.request(self.rpc('tools/call',{'name':name,'arguments':period}))
                 self.assertNotIn('isError',out['body']['result'])
@@ -111,14 +111,14 @@ class ExternalMCPTests(unittest.TestCase):
         self.assertEqual(len(self.calls),before)
     def test_seller_errors_are_safe_and_not_jsonrpc_errors(self):
         def fail(*_): raise mcp.MCPToolError('provider_access_denied', http_status=403)
-        out=self.request(self.rpc('tools/call',{'name':'wb_prices'}),execute=fail)
+        out=self.request(self.rpc('tools/call',{'name':'ozon_products'}),execute=fail)
         self.assertTrue(out['body']['result']['isError'])
         details=json.loads(out['body']['result']['content'][0]['text'])
         self.assertEqual(details['error'],'provider_access_denied')
         self.assertEqual(details['http_status'],403)
         self.assertTrue(details['read_only'] and details['untrusted_data'])
         def fail_sensitive(*_): raise Exception('SENSITIVE-TOKEN')
-        out=self.request(self.rpc('tools/call',{'name':'wb_prices'}),execute=fail_sensitive)
+        out=self.request(self.rpc('tools/call',{'name':'ozon_products'}),execute=fail_sensitive)
         self.assertNotIn('SENSITIVE-TOKEN',json.dumps(out))
         self.assertTrue(out['body']['result']['isError'])
     def test_authentication_required_and_revocation_is_immediate(self):
@@ -143,13 +143,13 @@ class ExternalMCPTests(unittest.TestCase):
             self.assertTrue(self.request(value)['status'].startswith('400'))
         self.assertTrue(self.request(raw=b'not JSON')['status'].startswith('400'))
         self.assertTrue(self.request(raw=b'x'*(mcp.MAX_BODY+1))['status'].startswith('400'))
-        out=self.request(self.rpc('tools/call',{'name':'wb_prices','arguments':{'url':'http://internal/'}}))
+        out=self.request(self.rpc('tools/call',{'name':'ozon_products','arguments':{'url':'http://internal/'}}))
         self.assertTrue(out['body']['result']['isError'])
-        out=self.request(self.rpc('tools/call',{'name':'wb_delete','arguments':{}}))
+        out=self.request(self.rpc('tools/call',{'name':'ozon_delete','arguments':{}}))
         self.assertEqual(out['body']['error']['code'],-32602)
         self.assertFalse(self.calls)
     def test_tool_arguments_whitelist_does_not_allow_browser_lookup(self):
-        out=self.request(self.rpc('tools/call',{'name':'wb_prices','arguments':{'limit':1,'nm_id':123}}))
+        out=self.request(self.rpc('tools/call',{'name':'ozon_products','arguments':{'limit':1,'bad_id':123}}))
         self.assertTrue(out['body']['result']['isError']);self.assertFalse(self.calls)
     def modern(self,method,params=None,headers=None):
         data=dict(params or {})
@@ -174,16 +174,16 @@ class ExternalMCPTests(unittest.TestCase):
         self.assertEqual(call['body']['result']['resultType'],'complete')
         self.assertEqual(self.calls,[('key-id','ozon_products',{'limit':1})])
     def test_modern_headers_must_match_the_message(self):
-        for mismatch in ({'HTTP_MCP_METHOD':'tools/list'}, {'HTTP_MCP_NAME':'wb_products'},
+        for mismatch in ({'HTTP_MCP_METHOD':'tools/list'}, {'HTTP_MCP_NAME':'ozon_prices'},
                          {'HTTP_MCP_PROTOCOL_VERSION':'2025-11-25'}):
             with self.subTest(mismatch=mismatch):
-                result=self.modern('tools/call',{'name':'wb_prices','arguments':{}},mismatch)
+                result=self.modern('tools/call',{'name':'ozon_products','arguments':{}},mismatch)
                 self.assertEqual(result['status'],'400 Bad Request')
                 self.assertEqual(result['body']['error']['code'],-32020)
         self.assertFalse(self.calls)
     def test_modern_encoded_name_and_missing_client_capabilities(self):
-        encoded='=?base64?d2JfcHJpY2Vz?='
-        out=self.modern('tools/call',{'name':'wb_prices','arguments':{}},{'HTTP_MCP_NAME':encoded})
+        encoded='=?base64?b3pvbl9wcm9kdWN0cw==?='
+        out=self.modern('tools/call',{'name':'ozon_products','arguments':{}},{'HTTP_MCP_NAME':encoded})
         self.assertEqual(out['status'],'200 OK')
         data=self.rpc('server/discover',{'_meta':{'io.modelcontextprotocol/protocolVersion':mcp.MODERN}})
         out=self.request(data,headers={'HTTP_MCP_PROTOCOL_VERSION':mcp.MODERN,'HTTP_MCP_METHOD':'server/discover'})

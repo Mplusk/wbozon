@@ -17,7 +17,7 @@ from ui import CALCULATOR_CSP, document
 
 BASE = "/settings?tab=calculator"
 LABELS = {"draft": "Черновик", "active": "В работе", "archived": "Архив",
-          "ozon": "Ozon", "wb": "Wildberries", "site": "Сайт",
+          "ozon": "Ozon", "site": "Сайт",
           "material": "Материалы", "printer": "Принтеры", "packaging": "Расходники",
           "component": "Комплектующие", "components": "Комплектующие",
           "box": "Коробки", "marking": "Маркировка", "settings": "Общие настройки",
@@ -156,7 +156,7 @@ def _inbox_search(store, query):
         return ""
     return ('<div class="calc-panel"><h3>Найдено во входящих</h3>'
             '<p>Точное совпадение полного артикула или SKU. Эти предложения ожидают подтверждения; соответствующие привязки ещё не все добавлены в калькулятор.</p>' +
-            table(("Товар", "Артикул маркетплейса", "SKU / nmID"), found) +
+            table(("Товар", "Артикул маркетплейса", "SKU"), found) +
             '<p>' + anchor('Открыть входящие', view='inbox') + '</p></div>')
 
 
@@ -191,7 +191,7 @@ def _product_list(store, query):
         item += "<small>" + h(card["article"]) + "</small></div></div>"
         channels = " ".join('<span class="calc-chip">' + h(LABELS[k]) + "</span>" for k in
                             sorted({link["marketplace"] for link in card["links"]}))
-        row_margins = [margins.get((card["article"], market), {}) for market in ("ozon", "wb")]
+        row_margins = [margins.get((card["article"], market), {}) for market in ("ozon",)]
         historical = store.uniform(card["article"], last.replace(day=1).isoformat(), last.isoformat()) if any(row_margins) else None
         codes, ids = _market_identifiers(card["links"])
         rows.append((item, h(LABELS[card["status"]]), currency(amount), channels, codes, ids,
@@ -203,7 +203,7 @@ def _product_list(store, query):
             '">Добавить товар</a></div>' +
             '<p class="calc-muted">Товары маркетплейсов, ожидающие подтверждения, находятся в разделе ' +
             anchor('Входящие', view='inbox') + '.</p>' + filters +
-            (table(("Товар", "Статус", "₽ за штуку", "Привязки", "Артикул маркетплейса", "SKU / nmID", "Ozon · " + month, "WB · " + month), rows) if rows else empty) +
+            (table(("Товар", "Статус", "₽ за штуку", "Привязки", "Артикул маркетплейса", "SKU", "Ozon · " + month), rows) if rows else empty) +
             _inbox_search(store, query))
 
 
@@ -238,7 +238,7 @@ def _links(card):
         return ('<div class="calc-input-row">' +
                 select("Площадка", "link_market", [("", "—")] + [(k, LABELS[k]) for k in catalog.MARKETS], item.get("marketplace")) +
                 control("Код товара", "link_code", item.get("code")) +
-                control("SKU или nmID", "link_id", item.get("marketplace_id")) +
+                control("SKU", "link_id", item.get("marketplace_id")) +
                 '<button class="calc-secondary" type="button" data-cost-remove aria-label="Удалить строку привязки">Удалить строку</button></div>')
     return _rows("links", row({}), [row(item) for item in card.get("links", [])])
 
@@ -518,33 +518,16 @@ def _inbox(store, csrf):
     lines = []
     for item in store.inbox():
         product = item["product"]
-        categories = {"new": "Новый товар", "changed": "Изменение карточки", "missing": "Пропал из каталога", "dimensions": "Габариты"}
-        basis = {"exact_article": "Совпал код", "similar_article": "Похожий артикул", "similar_title": "Похожее название",
-                 "no_unique_match": "Создать новый артикул", "catalog_change": "Сверка каталогов",
-                 "create_article": "Создать новый артикул", "same_marketplace_code": "Совпали коды на обеих площадках",
-                 "same_catalog_title": "Совпали уникальные названия", "conflicting_articles": "Нужно выбрать внутренний артикул",
-                 "absent_from_complete_scan": "Полная загрузка каталога", "package_comparison": "Сверка упаковки",
-                 "provider_wrong_volume": "Ozon отметил габариты. Единицы измерения не переданы"}
-        number = h(item["id"])
-        detail = ", ".join(FIELDS.get(k, k) for k in item["fields"])
-        markets = ", ".join(LABELS[key] for key in item.get("marketplaces", [item["marketplace"]]))
-        origins = []
-        for key, remote in item.get("marketplace_products", {}).items():
-            dimensions = remote["dimensions"]
-            sides = [dimensions.get(field) for field in ("length_cm", "width_cm", "height_cm")]
-            size = (" · " + " × ".join(sides) + " см") if all(sides) else ""
-            weight = (" · " + dimensions["weight_g"] + " г") if "weight_g" in dimensions else ""
-            origins.append(f"{LABELS[key]} {remote['code']}{size}{weight}")
-        target = "Укажите артикул" if item["basis"] == "conflicting_articles" else item["suggested_article"] or product["code"]
-        links = product.get("links") or [{"marketplace": item["marketplace"], "code": product["code"]}]
-        codes, ids = _market_identifiers(links)
-        lines.append((f'<input type="checkbox" name="id" value="{number}" aria-label="Выбрать предложение {number}">',
-                      h(markets), h(categories[item["kind"]]), h(product["name"]) + "<small>" +
-                      ("<br>".join(h(source) for source in origins) or h(product["code"])) + "</small>", h(target), codes, ids,
-                      h(basis.get(item["basis"], item["basis"])) + (" · " + h(detail) if detail else "")))
+        code = product["code"]
+        target = item["suggested_article"]
+        note = "Выберите карточку" if not target else (
+            "Привязать к карточке" if item["basis"] == "exact_article" else "Создать карточку")
+        name = product.get("name")
+        lines.append((f'<input type="checkbox" name="id" value="{h(item["id"])}" aria-label="Выбрать {h(code)}">',
+                      h(code), h(name if name and name != code else "Без названия"), h(note)))
     if not lines:
-        return '<h2>Входящие</h2><p class="calc-muted">Предложений на подтверждение нет.</p>'
-    options = table(("Выбор", "Площадки", "Предложение", "Карточка", "Внутренний артикул", "Артикул маркетплейса", "SKU / nmID", "Основание"), lines)
+        return '<h2>Входящие</h2><p class="calc-muted">Нет новых товаров Ozon для привязки.</p>'
+    options = table(("Выбор", "Артикул Ozon", "Товар", "Действие"), lines)
     products = store.products()
     choices = [("", "Не выбрано")] + [(p["article"], p["article"] + " — " + p["name"] +
               (" (архив)" if p["status"] == "archived" else "")) for p in products]

@@ -13,15 +13,9 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token):
         raise RuntimeError("Archive client token is unavailable")
     datasets = (
-        "wb_orders",
         "ozon_sku_daily",
         "ozon_posting_sku_daily",
-        "wb_sales",
-        "wb_finance_report",
         "ozon_availability",
-        "wb_availability",
-        "wb_warehouse_daily",
-        "wb_funnel_daily",
     )
     requests = (("calculator", "sync_cost_catalog", {}),) if sys.argv[1:] == ["--calculator-sync"] else (
         (dataset, "archive_market_day", {"dataset": dataset}) for dataset in datasets)

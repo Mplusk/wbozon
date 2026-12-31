@@ -12,20 +12,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-WB = "https://dev.wildberries.ru/api/swagger/yaml/ru/"
 SOURCES = {
     "ozon_seller": "https://docs.ozon.com/api/seller/swagger.json",
-    **{
-        doc: WB + doc + ".yaml"
-        for doc in (
-            "07-orders-fbw",
-            "08-promotion",
-            "10-rates",
-            "11-analytics",
-            "12-reports",
-            "13-finances",
-        )
-    },
 }
 
 
@@ -84,7 +72,7 @@ def main():
             public,
             {
                 k: {f: v.get(f) for f in ("source", "checked_at", "status", "last_success", "changed_at")}
-                for k, v in records.items()
+                for k, v in records.items() if k in SOURCES
             },
         )
 

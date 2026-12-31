@@ -119,6 +119,8 @@ MARKET_REPORT_SUCCESSORS = (
     '9af623b898cbdfa2231b8beec84c7b090ff2b3ed58e1bb48d5a89d023fdd241e',
     # Shared act cooldown, queue priorities and paginated finance.
     'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307',
+    # One inbox row per Ozon article and retirement of the secondary seller catalog.
+    '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627',
 )
 
 

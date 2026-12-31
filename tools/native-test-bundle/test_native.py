@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with sqlite3.connect(root/'auth.sqlite') as c:c.execute('INSERT INTO sessions VALUES (?,?,?)',(hashlib.sha256(sid.encode()).hexdigest(),time.time()+43200,csrf))
         headers={'Cookie':'__Host-sid='+sid,'Origin':'https://3dprinta.shop','Content-Type':'application/x-www-form-urlencoded'}
         assert request('/settings',headers=headers)[0]==200
-        form=urllib.parse.urlencode({'provider':'wb','csrf':csrf,'api_token':'synthetic-test-token'}).encode()
+        form=urllib.parse.urlencode({'provider':'avito','client_id':'fixture','csrf':csrf,'client_secret':'synthetic-test-token'}).encode()
         assert request('/settings','POST',form,{**headers,'Origin':'https://evil.example'})[0]==403
         assert request('/settings','POST',form,headers)[0]==200
         assert b'synthetic-test-token' not in request('/settings',headers=headers)[1]

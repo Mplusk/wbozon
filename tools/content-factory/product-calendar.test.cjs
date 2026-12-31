@@ -6,8 +6,8 @@ const {chooseProduct,caption,KEY,CLAIM,READER} = require('./product-calendar.cjs
 const first = {product_key:'ozon:300023', marketplace:'Ozon', offer_id:'300023',marketplace_sku:'6453074399',
   product_name:'Настольный светильник',status:'pilot',verified_facts:'Проверено по карточке.',
   reference_image_url:'https://ir-20.ozone.ru/s3/reference.jpg'};
-const second = {...first,product_key:'wb:fixture',product_name:'Кашпо',marketplace:'Wildberries',
-  offer_id:'fixture',marketplace_sku:'99001',status:'active',reference_image_url:'https://basket-03.wbbasket.ru/ref.webp'};
+const second = {...first,product_key:'other:fixture',product_name:'Кашпо',marketplace:'Other',
+  offer_id:'fixture',marketplace_sku:'99001',status:'active',reference_image_url:'https://ir.ozone.ru/ref.webp'};
 const monday = {scheduled_at:'2026-11-30T12:00:00+03:00',media_type:'image'};
 const friday = {scheduled_at:'2026-12-04T16:45:00+03:00',media_type:'reel'};
 const manual = {product_key:first.product_key,manual_plan:monday};
@@ -40,7 +40,7 @@ test('lookup requires a single usable row and an HTTPS reference from an approve
 
 test('purchase details follow the selected product and marketplace', () => {
   assert.match(caption('Идея',first),/sidzen\.shop.*300023\.\nНа Ozon:.*6453074399\./);
-  assert.equal(caption('Идея',second),'Идея\n\nНа Wildberries: найдите по артикулу 99001.');
+  assert.equal(caption('Идея',second),'Идея');
   assert.equal(caption('Идея',{...first,marketplace_sku:''}),'Идея');
   assert.equal(caption('Идея',{...first,marketplace:'иной'}),'Идея');
 });

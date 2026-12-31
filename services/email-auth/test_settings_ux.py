@@ -37,8 +37,8 @@ class SettingsUXTests(unittest.TestCase):
     save = test_portal.Tests.save
     def test_empty_state_is_not_connection_success(self):
         page=self.request()['body']
-        self.assertEqual(page.count('Ключ: не добавлен.'),2)
-        self.assertEqual(page.count('Соединение с маркетплейсом: не проверено.'),2)
+        self.assertEqual(page.count('Ключ: не добавлен.'),1)
+        self.assertEqual(page.count('Соединение с маркетплейсом: не проверено.'),1)
         self.assertIn('Обращений MCP пока не зафиксировано.',page)
         self.assertIn('Это не проверка текущего подключения MCP.',page)
         self.assertNotIn('настроено',page)
@@ -55,12 +55,12 @@ class SettingsUXTests(unittest.TestCase):
 
     def test_labels_and_mobile_semantics(self):
         page=self.request()['body']
-        for text in ('lang="ru"','name="viewport"','Client ID','API-ключ Ozon','API-токен Wildberries','for="ozon-client_id"','id="ozon-client_id"'):
+        for text in ('lang="ru"','name="viewport"','Client ID','API-ключ Ozon','for="ozon-client_id"','id="ozon-client_id"'):
             self.assertIn(text,page)
-        self.assertEqual(page.count('type="password"'),8)
+        self.assertEqual(page.count('type="password"'),6)
         self.assertIn('for="yandex-backup-token"',page)
         self.assertIn('for="avito-secret"',page)
-        self.assertIn('for="category-token"', page)
+        self.assertNotIn('for="category-token"', page)
         for field in ('client_id','client_secret'):
             self.assertIn('for="performance-'+field+'"',page)
 

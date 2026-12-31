@@ -29,7 +29,6 @@ DOWNLOAD_ID = {"type": "string", "pattern": r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4})
 OFFSET = integer(0, 10000000)
 FIELDS = {
     "article": TEXT,
-    "nm_id": ID,
     "sku": ID,
     "product_id": ID,
     "skus": array(ID, 100),
@@ -79,7 +78,6 @@ FIELDS = {
     "include_seller_reply": {"type":"boolean"},
     "task_id": TEXT,
     "download_id": DOWNLOAD_ID,
-    "wb_stock_history_id": DOWNLOAD_ID,
     "campaign_ids": array(ID, 50),
     "include_funnel": {"type": "boolean"},
     "include_order_share": {"type": "boolean"},
@@ -96,7 +94,7 @@ FIELDS = {
     "target_price": {"type":"string", "pattern":r"^(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$", "maxLength":15},
     "currency": {"type":"string", "pattern":r"^[A-Z]{3}$", "maxLength":3},
     "previous_from": DATE, "previous_to": DATE,
-    "query": TEXT, "nm_ids": array(ID, 50), "vendor_codes": array(TEXT, 50),
+    "query": TEXT,
     "group_by": choices("day", "week"),
     "retention_type": choices("all", "penalty", "deduction","measurement_penalty","measurement","antifraud"),
     "return_status": choices("archive", "active"),
@@ -107,12 +105,12 @@ FIELDS = {
     "probe_arguments":{"type":"object","additionalProperties":True},
     "refresh_capabilities": {"type":"boolean"},
     "archive": {"type":"boolean"},
-    "date": DATE, "marketplace": choices("ozon", "wb", "site"),
+    "date": DATE, "marketplace": choices("ozon", "site"),
     "product_status": choices("draft", "active", "archived"), "has_cost": {"type": "boolean"},
     "mapping": {
         "type": "object",
-        "properties": {"ozon_offer_id": TEXT, "wb_vendor_code": TEXT, "wb_nm_id": ID,"avito_item_id":ID,"avito_article":TEXT},
-        "required": ["ozon_offer_id", "wb_vendor_code"],
+        "properties": {"ozon_offer_id": TEXT,"avito_item_id":ID,"avito_article":TEXT},
+        "required": ["ozon_offer_id"],
         "additionalProperties": False,
     },
 }
@@ -125,38 +123,8 @@ TOOLS = {
                   "product_status has_cost marketplace query limit offset", ""),
     "cost_history": ("Версии расчёта себестоимости товара за период.",
                      "article marketplace date_from date_to limit offset", "article"),
-    "cost_inbox": ("Предложения по товарам с привязками Ozon и WB, габаритами и журналом последних синхронизаций.",
+    "cost_inbox": ("Новые товары Ozon, по одной записи на непривязанный артикул. В каждой записи сохранены все SKU.",
                    "limit offset", ""),
-    "wb_supplies": (
-        "Поставки FBW за период по дате создания. Склады, даты, статус и коэффициент из деталей.",
-        "date_from date_to status_ids warehouse_id limit offset article",
-        "date_from date_to",
-    ),
-    "wb_supply_goods": (
-        "Состав одной поставки WB, поступление в продажу, фактическая приёмка и короба.",
-        "supply_id is_preorder article nm_id limit offset",
-        "supply_id",
-    ),
-    "wb_stocks": (
-        "Остатки WB по складам. Транзит к покупателю и возвраты выделены отдельно. Незавершённый отчёт можно продолжить.",
-        "article nm_id task_id limit offset",
-        "",
-    ),
-    "wb_orders": (
-        "Заказы по дате, складу и региону. За полностью архивированные закрытые дни возвращает подтверждённые записи и время снимка. Для сводки по артикулу за 90 дней передайте group_by=day и limit=100. archive=false выбирает текущую ленту в доступном периоде.",
-        "date_from date_to article nm_id cursor limit offset archive group_by",
-        "date_from date_to",
-    ),
-    "wb_sales": (
-        "События продаж и возвратов WB за период, по дням и складам.",
-        "date_from date_to article nm_id cursor limit offset archive",
-        "date_from date_to",
-    ),
-    "wb_acceptance_slots": (
-        "Доступность опубликованных WB коэффициентов приёмки на 14 дней. include_warehouses добавляет справочник складов FBW.",
-        "warehouse_id include_warehouses",
-        "",
-    ),
     "ozon_supply_orders": (
         "Заявки FBO с деталями, складами и интервалами. Период относится к началу таймслота.",
         "date_from date_to states limit cursor offset article",
@@ -261,21 +229,6 @@ TOOLS = {
         "Сравнение текущей цены продавца с заданной целью в рублях. Причина отклонения и прибыль неизвестны, "
         "пока не подтверждены все расходы. Ничего не меняет.",
         "article product_id sku target_price currency", "target_price currency"),
-    "wb_finance_report": (
-        "Детализация реализации WB с расходами и показателями на проданную единицу по артикулу и валюте. Категория Финансы.",
-        "date_from date_to article nm_id cursor limit offset archive",
-        "date_from date_to",
-    ),
-    "wb_paid_storage": (
-        "Фактические расходы на хранение WB, отчёт за период до 8 дней.",
-        "date_from date_to article nm_id task_id limit offset",
-        "date_from date_to",
-    ),
-    "wb_acceptance_report": (
-        "Платная приёмка WB по товару и поставке за период до 31 дня.",
-        "date_from date_to article nm_id task_id limit offset",
-        "date_from date_to",
-    ),
     "ozon_cash_flow": (
         "Финансовый отчёт Ozon по расчётным периодам. Фактические выплаты выделены по валютам.",
         "date_from date_to page limit",
@@ -287,24 +240,9 @@ TOOLS = {
         "date_from date_to",
     ),
     "ozon_clusters": ("Кластеры Ozon. По умолчанию показывает количество складов. Для списка складов укажите cluster_id и mode=details.", "cluster_type cluster_id offset limit", ""),
-    "wb_funnel": (
-        "Воронка WB по дням или календарным неделям. Для продолжения передайте next_cursor в cursor. Длинный период доступен по дням через агрегаты WB. Готовый CSV DETAIL_HISTORY_REPORT можно прочитать по download_id и group_by=day.",
-        "date_from date_to article nm_id nm_ids group_by limit offset cursor download_id",
-        "date_from date_to",
-    ),
-    "wb_ads": (
-        "Кампании WB, списания и статистика по товару. include_order_share сопоставляет прямые рекламные единицы с заказанными единицами воронки WB.",
-        "date_from date_to campaign_ids article nm_id report limit offset cursor task_id include_order_share",
-        "date_from date_to",
-    ),
     "ozon_ads": (
         "Кампании и отчёты CPC по SKU и периоду через Ozon Performance. include_order_share сверяет прямые заказы с уникальными order_id FBO и FBS по SKU через Seller API.",
         "date_from date_to campaign_ids article sku task_id limit offset include_order_share",
-        "date_from date_to",
-    ),
-    "wb_feedbacks": (
-        "Отзывы и оценки в выбранном разделе WB. Средний рейтинг рассчитывается по показанной выборке.",
-        "date_from date_to article nm_id report_scope limit offset",
         "date_from date_to",
     ),
     "ozon_reviews": (
@@ -329,21 +267,16 @@ TOOLS = {
     "ozon_rating": ("Текущие группы рейтингов продавца Ozon и индекс локализации по датам.", "", ""),
     "supply_plan": (
         "План по складам и кластерам с учётом срока доставки и страхового запаса. Отправления одного заказа Ozon объединяются по номеру. min_batch_units — минимальная партия в штуках, по умолчанию 2. Для поставок по одной штуке укажите 1.",
-        "article horizon_days mapping lead_time_days safety_stock_percent bulk_order_min_units min_batch_units wb_stock_history_id",
+        "article horizon_days mapping lead_time_days safety_stock_percent bulk_order_min_units min_batch_units",
         "article horizon_days",
     ),
-    "article_map": ("Точные артикулы и все найденные SKU Ozon и nmID WB по артикулу, названию или настроенной паре. Неоднозначные совпадения показаны отдельно.", "article mapping", "article"),
+    "article_map": ("Точные артикулы и все найденные SKU Ozon по артикулу, названию или настроенной паре. Неоднозначные совпадения показаны отдельно.", "article mapping", "article"),
     "unit_economics": ("Расчёт по артикулу за месяц. net_after_expenses — сумма после расходов площадки. Если маржа отсутствует, production_cost_status и margin_status объясняют причину. Ручная себестоимость вводится с валютой.", "article month cost_per_unit currency mapping", "article month"),
     "sales_drop_check": ("Сопоставить заказы, воронку, наличие, рекламу и отзывы товара за два периода. Различает наблюдения, пробелы и возможные объяснения.", "article date_from date_to previous_from previous_to mapping", "article date_from date_to previous_from previous_to"),
-    "mcp_health": ("Проверки с текущими токенами, разрешения Ozon и подписка WB Джем. Для обновления прав передайте refresh_capabilities. Для проверки метода передайте tool_name и probe_arguments.", "tool_name probe_arguments refresh_capabilities", ""),
+    "mcp_health": ("Проверки с текущими токенами, разрешения Ozon. Для обновления прав передайте refresh_capabilities. Для проверки метода передайте tool_name и probe_arguments.", "tool_name probe_arguments refresh_capabilities", ""),
     "ozon_stocks_analytics": ("Остатки FBO, транзит, среднесуточные продажи и запас в днях по кластерам и складам. С датами показывает историю снимков.", "sku skus cluster_id warehouse_id article date_from date_to offset limit", ""),
     "ozon_turnover": ("Оборачиваемость, среднесуточные продажи и текущий запас товара из отчёта Ozon.", "sku skus article offset limit", ""),
     "ozon_delivery_time": ("Доля локальных продаж по кластерам назначения. Ozon не публикует фактическую длительность доставки покупателю в этом отчёте.", "date_from date_to article sku cluster_id limit offset", "date_from date_to"),
-    "wb_retentions": ("Отчёты WB об удержаниях, причины и суммы по указанному виду; при доступности источника возвращает артикул.", "date_from date_to article nm_id retention_type limit offset cursor task_id", "date_from date_to"),
-    "wb_region_sales": ("Заказы по регионам назначения и текущим статусам из ленты WB за последние 31 день.", "date_from date_to article nm_id limit offset snapshot_time", "date_from date_to"),
-    "wb_returns_report": ("Возвраты товаров продавцу, даты и состояние по артикулу.", "date_from date_to article nm_id return_status limit offset", "date_from date_to"),
-    "wb_ads_finance": ("Списания, пополнения и документы рекламы WB. Кампании и документы не распределяются автоматически между артикулами.", "date_from date_to campaign_ids document limit offset", "date_from date_to"),
-    "wb_search_queries": ("Поисковые запросы и позиции товара. Нужны категория Аналитика и подписка Джем.", "date_from date_to nm_id nm_ids article search_limit limit", "date_from date_to"),
 }
 
 
@@ -356,13 +289,13 @@ for _view, (_description, _keys, _enums) in seller_views.VIEWS.items():
     TOOLS[_view]=(_description, "", "")
 
 FAST_SELLER_READS = frozenset({
-    "wb_questions", "wb_claims", "wb_seller_info", "ozon_supply_acts",
+    "ozon_supply_acts",
     "ozon_promotions", "ozon_competitor_prices",
 })
 RESUMABLE_READS = (frozenset(seller_views.VIEWS) - FAST_SELLER_READS) | {
-    "unit_economics", "sales_drop_check", "supply_plan", "wb_retentions", "wb_ads",
-    "ozon_reviews", "ozon_delivery_time", "wb_acceptance_slots", "ozon_stocks_by_cluster", "ozon_funnel_daily",
-    "ozon_stocks_analytics", "ozon_sku_daily", "wb_orders", "wb_sales",
+    "unit_economics", "sales_drop_check", "supply_plan",
+    "ozon_reviews", "ozon_delivery_time", "ozon_stocks_by_cluster", "ozon_funnel_daily",
+    "ozon_stocks_analytics", "ozon_sku_daily",
 }
 for _name in RESUMABLE_READS:
     _description, _keys, _required = TOOLS[_name]
@@ -457,18 +390,8 @@ def validate(name, args):
                 raise ValueError("Invalid chat identifier or cursor")
         if "from_message_id" in args and int(args["from_message_id"]) > 18446744073709551615:
             raise ValueError("Message identifier exceeds uint64")
-    if name == "wb_funnel":
-        if "cursor" in args and (not args.get("group_by") or "offset" in args):
-            raise ValueError("Use a grouped funnel cursor without offset")
-        if "download_id" in args and (args.get("group_by") != "day" or "article" in args and "nm_id" not in args):
-            raise ValueError("Use a daily detail CSV with nm_id for a seller article")
-    if name == "wb_orders" and "group_by" in args:
-        if not ("article" in args or "nm_id" in args) or "cursor" in args or args.get("mode") == "details":
-            raise ValueError("Grouped orders require a product selector and summary pagination")
     if "sku" in args and "skus" in args and {str(args["sku"])} != set(map(str, args["skus"])):
         raise ValueError("Conflicting SKU selectors")
-    if "nm_id" in args and "nm_ids" in args and {str(args["nm_id"])} != set(map(str,args["nm_ids"])):
-        raise ValueError("Conflicting WB selectors")
     if name != "ozon_margin_guard" and ("cost_per_unit" in args) != ("currency" in args):
         raise ValueError("Unit cost requires its currency")
     if "probe_arguments" in args and (not args.get("tool_name") or args["tool_name"]=="mcp_health"):
@@ -480,13 +403,9 @@ def validate(name, args):
     if "date_from" in args:
         days = (date.fromisoformat(args["date_to"]) - date.fromisoformat(args["date_from"])).days + 1
         limit = {
-            "wb_paid_storage": 8,
-            "wb_acceptance_report": 31,
-            "wb_ads": 31,
-            "wb_ads_finance": 31,
             "ozon_ads": 62,
         }.get(name, 365)
-        if name in ("wb_orders","wb_sales","ozon_sku_daily","ozon_funnel_daily","wb_finance_report"):
+        if name in ("ozon_sku_daily","ozon_funnel_daily"):
             limit=1827
         if not 1 <= days <= limit:
             raise ValueError("Period out of range")
@@ -496,7 +415,7 @@ def validate(name, args):
         raise ValueError("At most ten campaigns per report")
     if args.get("include_order_share") and (
         not args.get("campaign_ids")
-        or not any(k in args for k in ("sku", "article", "nm_id"))
+        or not any(k in args for k in ("sku", "article"))
         or args.get("report", "statistics") in ("campaigns", "spend_ledger")
     ):
         raise ValueError("Order share requires a product and campaign statistics")
@@ -512,13 +431,6 @@ def direct_attribution(items, product_key, metric):
             raise ValueError("Advertising row without identity")
         key = str(campaign), str(product)
         total = totals.setdefault(key, 0)
-        if product_key == "nm_id":
-            kind = row.get("conversion_type")
-            if kind in ("associated", "multicard"):
-                continue
-            if kind != "direct":
-                totals[key] = None
-                continue
         identity = (*key, row.get("date"), row.get("placement"))
         count = money(row.get(metric))
         if identity in seen or count is None or count < 0 or count != count.to_integral_value():
@@ -550,7 +462,7 @@ def result(items, cursor=None, *, complete=None, **extra):
 
 
 def matches(row, args):
-    return all(str(row.get(k)) == str(args[k]) for k in ("article", "sku", "nm_id") if k in args)
+    return all(str(row.get(k)) == str(args[k]) for k in ("article", "sku") if k in args)
 
 
 def money(value):

@@ -23,12 +23,6 @@ def required_env(name):
 
 
 def make_request(marketplace):
-    if marketplace == "wb":
-        return urllib.request.Request(
-            "https://common-api.wildberries.ru/ping",
-            headers={"Authorization": required_env("WB_API_TOKEN")},
-            method="GET",
-        )
     if marketplace == "ozon":
         # This POST reads a single product; it does not change the catalog.
         body = json.dumps({"filter": {"visibility": "ALL"}, "last_id": "", "limit": 1}).encode()
@@ -45,7 +39,7 @@ def make_request(marketplace):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Проверить доступ к API, не выводя ключи и данные кабинета.")
-    parser.add_argument("marketplace", choices=("wb", "ozon"))
+    parser.add_argument("marketplace", choices=("ozon",))
     args = parser.parse_args(argv)
     try:
         request = make_request(args.marketplace)

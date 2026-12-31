@@ -12,7 +12,7 @@ import zipfile
 
 from market_https import VerifiedHTTPS
 from seller_views import SourceIssue,amount
-from wb_mcp import NoRedirect
+from market_transport import NoRedirect
 
 
 def _download(url,deadline):

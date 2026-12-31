@@ -18,9 +18,9 @@ KEY_CALLS = 180
 TOOL_CALLS = 60
 TOKEN_PATTERN = re.compile(r'mcp_[A-Za-z0-9_-]{43}\Z')
 ID_PATTERN = re.compile(r'(?:(?:av|all|cr|cp|rv|oc|op)_)?[0-9a-f]{24}\Z')
-ACCESS_LABELS = {'marketplaces': 'Ozon и Wildberries', 'avito': 'Авито', 'all': 'Ozon, Wildberries и Авито',
-                 'catalog_read':'Полный каталог Ozon и WB · чтение',
-                 'catalog_operations':'Полный каталог Ozon и WB · чтение и запросы на изменение',
+ACCESS_LABELS = {'marketplaces': 'Ozon', 'avito': 'Авито', 'all': 'Ozon и Авито',
+                 'catalog_read':'Полный каталог Ozon · чтение',
+                 'catalog_operations':'Полный каталог Ozon · чтение и запросы на изменение',
                  'catalog_reviews':'Отзывы Ozon · чтение и отправка ответов через MCP',
                  'catalog_ozon_content':'Ozon · карточки и изображения',
                  'catalog_ozon_prices':'Ozon · цены и акции'}
@@ -221,8 +221,8 @@ def render_section(store, csrf, origin, *, can_create=True):
         '<div class="settings-field"><label for="external-mcp-name">Название приложения</label>'
         '<input id="external-mcp-name" type="text" name="name" maxlength="60" placeholder="Например, Claude" required></div>'
         '<div class="settings-field"><label for="mcp-account-access">Площадки для этого ключа</label>'
-        '<select id="mcp-account-access" name="access"><option value="marketplaces">Ozon и Wildberries</option>'
-        '<option value="avito">Авито</option><option value="all">Ozon, Wildberries и Авито</option>'+options+'</select></div>'
+        '<select id="mcp-account-access" name="access"><option value="marketplaces">Ozon</option>'
+        '<option value="avito">Авито</option><option value="all">Ozon и Авито</option>'+options+'</select></div>'
         '<p class="settings-help">Полный каталог может содержать данные заказов, документы и сведения о покупателях. '
         'Запросы полного каталога подтверждаются в разделе <a href="/settings/catalog">Операции маркетплейсов</a>. '
         'Для карточек и цен Ozon можно выдать приложению отдельные права. Каждое изменение подтверждается в кабинете. '

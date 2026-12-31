@@ -39,13 +39,8 @@ def worker(directory, credentials):
 def method_key(provider, credentials, url):
     parts = urlsplit(url)
     path = re.sub(r'^/v[0-9]+/posting/(fbs|fbo)/list$', r'/posting/\1/list', parts.path)
-    path = re.sub(r'^(/api/v1/supplies)/[0-9]+(?=/|$)', r'\1/{supply}', path)
-    path = re.sub(r'/tasks/[^/]+/', '/tasks/{task}/', path)
     path = re.sub(r'^/api/client/statistics/(?!report$)[^/]+$', '/api/client/statistics/{task}', path)
-    if parts.hostname == 'feedbacks-api.wildberries.ru':
-        path = '/api/v1/feedbacks'
-    # There is one WB vault per portal. Token rotation must respect the same deadline.
-    account = 'cabinet' if provider == 'wb' else str(credentials.get('client_id') or 'cabinet')
+    account = str(credentials.get('client_id') or 'cabinet')
     if account.isascii() and account.isdigit():
         account = account.lstrip('0') or '0'
     return json.dumps([provider, account, parts.hostname, path], ensure_ascii=True, separators=(',', ':'))
@@ -240,10 +235,6 @@ def request(directory, provider, credentials, req, send, *, before_send=None, re
                         if 'Retry-After' in exc.headers:
                             del exc.headers['Retry-After']
                         exc.headers['Retry-After'] = str(delay)
-            if provider == 'wb' and exc.code == 429 and exc.headers is not None and 'Retry-After' not in exc.headers:
-                retry = finance_gate._single_header(exc.headers, 'X-Ratelimit-Retry')
-                if isinstance(retry, str) and retry.isascii() and retry.isdigit() and len(retry) < 10:
-                    exc.headers['Retry-After'] = retry
             raise
 
     root = str(Path(directory).parent / '.market-method-gates')
@@ -337,7 +328,7 @@ def legacy_open(opener, req, timeout):
         # Pure projection callers may inject an opener without starting a worker.
         return opener.open(req, timeout=timeout)
     directory, credentials = active
-    provider = 'wb' if 'api_token' in credentials else 'ozon'
+    provider = 'ozon'
     deadline = time.monotonic() + timeout
     def send():
         remaining = deadline - time.monotonic()

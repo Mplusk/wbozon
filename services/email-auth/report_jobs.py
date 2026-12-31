@@ -23,7 +23,7 @@ MAX_BACKGROUND_SECONDS = 125
 MAX_JOBS = 4
 MAX_WORKERS = 2
 MIN_RETRY_SECONDS = 5
-DIRECT_OFFSET_REPORTS = frozenset(("wb_stocks", "wb_paid_storage", "wb_acceptance_report", "ozon_ads"))
+DIRECT_OFFSET_REPORTS = frozenset(("ozon_ads",))
 
 
 class InvalidTask(ValueError):
@@ -311,10 +311,6 @@ def run(name, args, creds, directory, dispatch, observe=None, *, deadline_aware=
                     result["value"].pop("task_id")  # Restart with the current seller mapping.
                     finished.set()
                     return
-                if name in ("wb_orders", "wb_sales", "wb_sales_summary", "wb_supplies") and (
-                        value.get("status") in ("rate_limited", "cooldown", "busy", "retry_time_unknown")
-                        or value.get("http_status") == 429):
-                    value = dict(value, provider_status=value.get("status"), status="pending")
                 ttl = _ttl(name, args, value)
                 next_task = value.get("task_id")
                 pending = value.get("status") == "pending"

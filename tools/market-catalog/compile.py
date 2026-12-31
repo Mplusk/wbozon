@@ -1,8 +1,7 @@
 """Compile reviewed routes against pinned vendor OpenAPI documents, offline.
 
 python compile.py DIRECTORY_WITH_SOURCES --output services/email-auth/market_routes.jsonl
-Input filenames and original SHA-256 digests are in sources.json. WB YAML
-requires PyYAML at build time only. The service never downloads a specification.
+Input filenames and original SHA-256 digests are in sources.json.
 """
 import argparse
 import hashlib
@@ -94,11 +93,7 @@ def main():
         raw = (args.directory/src['filename']).read_bytes()
         if hashlib.sha256(raw).hexdigest()!=src['sha256']:
             raise ValueError(f'Source digest mismatch: {key}')
-        if src['filename'].endswith('.json'):
-            docs[key] = json.loads(raw)
-        else:
-            import yaml
-            docs[key] = yaml.safe_load(raw)
+        docs[key] = json.loads(raw)
     ledger = [json.loads(line) for line in (HERE/'review.jsonl').read_text(encoding='utf-8').splitlines()]
     by_id = {row['operation_id']:row for row in ledger}
     if len(by_id) != len(ledger):
@@ -127,11 +122,6 @@ def main():
                 if row['host'] not in {urlsplit(s['url']).hostname for s in servers}:
                     raise ValueError('Host differs from vendor operation: '+row['operation_id'])
                 row['contract'] = contract(document,path_item,operation)
-                if row['operation_id']=='wb_post_api_search_report_product_search_texts':
-                    # The two overlapping intervals apply to different WB subscriptions.
-                    # They are alternatives for the seller account, not exclusive JSON types.
-                    limit = row['contract']['definitions']['TextLimit']
-                    limit['anyOf'] = limit.pop('oneOf')
                 if row['operation_id']=='ozon_list_comments':
                     # The vendor's second oneOf branch must require its filter;
                     # otherwise a review_id also matches an absent filter.

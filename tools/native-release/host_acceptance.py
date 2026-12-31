@@ -27,6 +27,11 @@ from cd import Transaction
 from release_host import Host, atomic_json, command, digest
 
 
+def report_providers(service):
+    # The rollback suite also replays the immutable, historical two-provider releases.
+    return ('ozon', 'wb') if (Path(service) / 'wb_mcp.py').is_file() else ('ozon',)
+
+
 def driver(cfg, name, sha, fault):
     host = Host(cfg)
     class Inject(Transaction):
@@ -46,7 +51,7 @@ def driver(cfg, name, sha, fault):
             if fault == 'reports-after-open':
                 host.barrier(journal['txn'], journal['mark'], False)
                 client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                for provider in ('ozon', 'wb'):
+                for provider in report_providers(host.root / 'releases' / release / 'service'):
                     with client.open('http://127.0.0.1:' + str(host.port) + '/market-limit-' + provider,
                                      timeout=8) as r:
                         if r.read() != b'recorded':
@@ -306,7 +311,7 @@ def suite(python, gate_source, baseline_service=None, candidate_service=None, ma
             until(lambda: checked(old), 140)
             if interrupted_finance:
                 assert request('/check-interrupted-finance') == b'held' and finance_snapshot() == snapshot
-            for provider in ('ozon', 'wb'):
+            for provider in report_providers(candidate_service):
                 response = request('/market-limit-' + provider)
                 assert response == b'held', (
                     f'cooldown after rollback: provider={provider}, '
@@ -333,7 +338,7 @@ def suite(python, gate_source, baseline_service=None, candidate_service=None, ma
                 assert request('/check-interrupted-finance') == b'held' and finance_snapshot() == snapshot
                 print('PASS interrupted Ozon finance read stays blocked with identical state and epoch through '
                       'activation, rollback and redeployment', flush=True)
-            for provider in ('ozon', 'wb'):
+            for provider in report_providers(candidate_service):
                 response = request('/market-limit-' + provider)
                 assert response == b'held', (
                     f'cooldown after redeployment: provider={provider}, '
@@ -341,7 +346,7 @@ def suite(python, gate_source, baseline_service=None, candidate_service=None, ma
                     f'pair={baseline_service} -> {candidate_service}'
                 )
                 assert (data / ('attempts-' + provider)).read_text().splitlines() == ['attempt']
-            print('PASS Ozon and WB deadlines survive a post-admission systemd rollback and redeployment', flush=True)
+            print('PASS active provider deadlines survive a post-admission systemd rollback and redeployment', flush=True)
             if seeded_keys:
                 snapshots = list((state/'backups').glob('*/vault.sqlite.avito-keys'))
                 assert snapshots

@@ -52,79 +52,6 @@ class CatalogTests(unittest.TestCase):
     def key(self,access):
         return self.app.external_keys.create(access,secrets.token_urlsafe(16),self.now,access)
 
-    @staticmethod
-    def wb_token(kind, category, seller='fixture-seller', expires=None):
-        claims = dict(acc=kind, sid=seller, s=1 << category, t=False,
-                      exp=int(time.time())+900 if expires is None else expires)
-        segment = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
-        return {'api_token':'fixture.'+segment+'.signature'}
-
-    def test_restricted_wb_reads_select_a_compatible_key_only_for_the_same_seller(self):
-        rating = catalog.find_route('wb_get_api_common_rating')
-        recs = catalog.find_route('wb_post_api_content_recommendations_list')
-        personal = self.wb_token(3,7)
-        service = self.wb_token(4,7)
-        other_seller = self.wb_token(4,7,seller='other-seller')
-        self.vault.save('wb_feedback',personal)
-        self.vault.save('wb',service)
-        self.assertEqual(catalog.read_credentials(self.vault,rating),service)
-        self.vault.save('wb',other_seller)
-        self.assertEqual(catalog.read_credentials(self.vault,rating),personal)
-        self.assertEqual(catalog.wb_read_access_issue(recs,service)['reason'],'wb_token_category_required')
-        self.assertEqual(catalog.wb_read_access_issue(rating,self.wb_token(4,7,expires=1))['reason'],'wb_token_expired')
-
-    def test_personal_wb_rating_token_is_reported_locally_without_an_http_request(self):
-        op = 'wb_get_api_common_rating'
-        creds = self.wb_token(3,7)
-        with patch('urllib.request.OpenerDirector.open') as send:
-            result = catalog.transfer('market_api_read',{'operation_id':op,'input':{}},creds,
-                                      self.app.finance_gate_dir,time.monotonic()+5)
-            debug = seller_reports.execute('wb_seller_information',{'report':'seller_rating','input':{}},creds,
-                                           self.app.finance_gate_dir,time.monotonic()+5)
-        send.assert_not_called()
-        self.assertEqual(result['access_issue']['reason'],'wb_token_type_required')
-        self.assertEqual(result['access_issue']['credential_type'],'Персональный')
-        self.assertEqual(result['access_issue']['supported_token_types'],['Сервисный'])
-        self.assertIsNone(result['http_status'])
-        self.assertFalse(result['complete'])
-        self.assertEqual(debug['status'],'provider_access_denied')
-
-    def test_recommendations_report_actual_wb_denial_without_guessing_subscription_state(self):
-        op = 'wb_post_api_content_recommendations_list'
-        creds = self.wb_token(3,1)
-        reply = io.BytesIO(json.dumps({'detail':creds['api_token']}).encode())
-        rejection = urllib.error.HTTPError('',403,'Forbidden',Message(),reply)
-        with patch('urllib.request.OpenerDirector.open',side_effect=rejection) as send:
-            result = catalog.transfer('market_api_read',{'operation_id':op,'input':{'body':{'limit':1}}},
-                                      creds,self.app.finance_gate_dir,time.monotonic()+5)
-        send.assert_called_once()
-        issue = result['access_issue']
-        self.assertEqual(issue['reason'],'content_recommendations_access_required')
-        self.assertEqual(issue['http_status'],403)
-        self.assertTrue(issue['category_allowed_by_token'])
-        self.assertEqual(issue['subscription_status'],'unverified')
-        self.assertIn('Джем',issue['required_subscription'])
-        self.assertNotIn(creds['api_token'],json.dumps(result))
-        self.assertTrue(reply.closed)
-
-    def test_compatible_wb_rating_and_recommendations_can_return_real_fields(self):
-        fixtures = (
-            ('wb_get_api_common_rating',self.wb_token(4,7),{}, {'valuation':4.7,'feedbackCount':10}),
-            ('wb_post_api_content_recommendations_list',self.wb_token(3,1),{'body':{'limit':1}},
-             {'data':[{'nmId':123,'recomNms':[456]}],'next':0}),
-        )
-        for operation, creds, inputs, data in fixtures:
-            with self.subTest(operation=operation):
-                response = io.BytesIO(json.dumps(data).encode())
-                response.status = 200
-                response.headers = Message()
-                response.headers['Content-Type'] = 'application/json'
-                with patch('urllib.request.OpenerDirector.open',return_value=response) as send:
-                    result = catalog.transfer('market_api_read',{'operation_id':operation,'input':inputs},creds,
-                                              self.app.finance_gate_dir,time.monotonic()+5)
-                self.assertEqual(send.call_args.args[0].get_header('Authorization'),creds['api_token'])
-                self.assertEqual(result['data'],data)
-
     def call(self,token,name,args):
         body=json.loads(self.mcp({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':name,'arguments':args}},token)['body'])
         if 'error' in body:
@@ -132,9 +59,9 @@ class CatalogTests(unittest.TestCase):
         return json.loads(body['result']['content'][0]['text'])
 
     def setup_action(self):
-        self.vault.save('wb',{'api_token':'synthetic-wb-permission'})
+        self.vault.save('ozon',{'client_id':'123','api_key':'synthetic-seller-permission'})
         key,token=self.key('catalog_operations')
-        args={'operation_id':'wb_get_adv_start','input':{'query':{'id':1}},'request_id':secrets.token_urlsafe(16)}
+        args={'operation_id':'ozon_product_archive','input':{'body':{'product_id':[1]}},'request_id':secrets.token_urlsafe(16)}
         result=self.call(token,'market_api_propose',args)
         pid=result['proposal_id']
         form={'action':'approve','pid':pid,'csrf':self.csrf,'confirm':'yes',
@@ -159,12 +86,12 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((cutoff['lifecycle'], cutoff['sunset_date']), ('deprecated', '2026-12-20'))
 
     def test_catalogue_and_strict_authorization(self):
-        self.assertEqual(len(catalog.routes()),813)
+        self.assertEqual(len(catalog.routes()),500)
         identifiers=list(catalog.routes())
         for operation in (identifiers[0],identifiers[len(identifiers)//2],identifiers[-1]):
             self.assertEqual(catalog.find_route(operation),catalog.routes()[operation])
         self.assertIsNone(catalog.find_route('absent_operation'))
-        self.assertEqual(catalog.routes()['wb_get_adv_start']['category'],'write')
+        self.assertEqual(catalog.routes()['ozon_product_archive']['category'],'write')
         self.assertEqual(catalog.routes()['ozon_post_v1_fbp_order_direct_timeslot_edit']['category'],'write')
         for access,expected in [('marketplaces',set()),('avito',set()),('all',set()),
                                 ('catalog_read',set(catalog.READ_TOOLS)),('catalog_operations',set(catalog.PUBLIC_TOOLS)-
@@ -182,9 +109,9 @@ class CatalogTests(unittest.TestCase):
         _,token=self.key('catalog_read')
         data=self.call(token,'market_api_search',{'market':'ozon','limit':1})
         self.assertEqual((len(data['operations']),data['next_offset']),(1,1))
-        meta=self.call(token,'market_api_describe',{'operation_id':'wb_get_adv_start'})
+        meta=self.call(token,'market_api_describe',{'operation_id':'ozon_product_archive'})
         self.assertEqual(meta['category'],'write')
-        denied=self.call(token,'market_api_read',{'operation_id':'wb_get_adv_start','input':{'query':{'id':1}}})
+        denied=self.call(token,'market_api_read',{'operation_id':'ozon_product_archive','input':{'body':{'product_id':[1]}}})
         self.assertEqual(denied.get('error'),'invalid_arguments')
         self.assertFalse(self.calls)
 
@@ -196,7 +123,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('403',self.request('/settings/catalog','POST',dict(form,csrf='wrong'))['status'])
         self.assertIn('401',self.request('/settings/catalog','POST',form,cookie=False)['status'])
         self.assertIn('409',self.request('/settings/catalog','POST',dict(form,confirm='no'))['status'])
-        self.assertIn('wb_get_adv_start',self.request('/settings/catalog')['body'])
+        self.assertIn('ozon_product_archive',self.request('/settings/catalog')['body'])
         self.assertFalse(self.calls)
         self.app.gateway=lambda op,a,c:(self.calls.append(op) or {'operation_status':'accepted','http_status':202})
         self.assertIn('303',self.request('/settings/catalog','POST',form)['status'])
@@ -225,56 +152,6 @@ class CatalogTests(unittest.TestCase):
         alias=catalog.routes()['ozon_update_stocks']
         params={'body':{'stocks':[{'offer_id':'example','stock':1,'warehouse_id':1}]}}
         self.assertEqual(actions.fingerprint(alias['operation_id'],params),actions.fingerprint(alias['alias_of'],params))
-        rating=catalog.routes()['wb_get_api_analytics_banned_products_shadowed']
-        with self.assertRaisesRegex(ValueError,'documented filter'):
-            catalog.validate_inputs(rating,{'body':{'onlyShadowedNms':False}})
-
-    def test_digital_credentials_are_isolated_for_reads_proposals_and_public_catalogue(self):
-        self.vault.save('wb',{'api_token':'ordinary-seller'})
-        self.vault.save('wb_write',{'api_token':'ordinary-writer'})
-        public=catalog.routes()['wb_get_api_catalog']
-        row=catalog.routes()['wb_get_api_offers_author']
-        change=catalog.routes()['wb_post_api_offers']
-        creds=catalog.read_credentials(self.vault,public)
-        self.assertIsNone(catalog.build_request(public,{},creds).get_header('Authorization'))
-        self.assertIsNone(catalog.read_credentials(self.vault,row))
-        with self.assertRaises(actions.ActionError):
-            actions.Store(self.app).account(change)
-        with self.assertRaises(ValueError):
-            catalog.build_request(row,{},self.vault.read('wb'))
-        self.vault.save('wb_digital',{'digital_token':'synthetic-digital'})
-        self.assertEqual(actions.Store(self.app).account(change)[:2],('wb_digital',{'digital_token':'synthetic-digital'}))
-        self.assertEqual(catalog.build_request(row,{},catalog.read_credentials(self.vault,row)).get_header('Authorization'),
-                         'Bearer synthetic-digital')
-        self.assertTrue(actions.publication(change))
-        self.assertIsNone(catalog.build_request(public,{},catalog.read_credentials(self.vault,public)).get_header('Authorization'))
-        self.assertEqual(self.request('/settings','POST',{'csrf':self.csrf,'provider':'wb_digital',
-                         'digital_token':'Bearer synthetic-new'})['status'],'200 OK')
-        self.assertEqual(self.vault.read('wb_digital'),{'digital_token':'synthetic-new'})
-
-    def test_digital_files_and_activation_keys(self):
-        creds={'digital_token':'synthetic-digital'}
-        row=catalog.routes()['wb_get_api_content_download_uri']
-        args={'path':{'uri':'vol19/924/document/content'}}
-        req=catalog.build_request(row,args,creds)
-        self.assertEqual(req.full_url,'https://devapi-digital.wildberries.ru/api/v1/content/download/vol19/924/document/content')
-        self.assertEqual(req.get_header('Range'),'bytes=0-368639')
-        for bad in ('../foo','//outside.test/file','vol/%2e%2e/foo','https://elsewhere.test/file'):
-            with self.subTest(bad=bad),self.assertRaises(ValueError):
-                catalog.build_request(row,{'path':{'uri':bad}},creds)
-        with self.assertRaises(ValueError):
-            catalog.build_request(row,dict(args,header={'Range':'bytes=0-9999999'}),creds)
-        response=io.BytesIO(b'{"items":[{"id":2,"value":"one-use-key"}],"total":1}')
-        response.status=200
-        response.headers=Message()
-        response.headers['Content-Type']='application/json'
-        args={'operation_id':'wb_get_api_keys_api_keys_redeemed','input':{}}
-        with patch('urllib.request.OpenerDirector.open',return_value=response),patch('market_transport.Wire.admit_catalog'), \
-             patch.object(catalog.market_cooldown,'request',wraps=catalog.market_cooldown.request) as guard:
-            result=catalog.transfer('market_api_read',args,creds,self.app.finance_gate_dir,time.monotonic()+5)
-        self.assertEqual(guard.call_args.args[2],{'api_token':'synthetic-digital'})
-        self.assertEqual(result['data'],{'items':[{'id':2}],'total':1})
-
     def test_ambiguous_outcome_blocks_equivalent_replay_and_pause(self):
         _,token,args,pid,form=self.setup_action()
         def failed(op,a,c):
@@ -296,7 +173,7 @@ class CatalogTests(unittest.TestCase):
         self.now+=301
         self.assertIn('403',self.request('/settings/catalog','POST',form)['status'])
         self.now-=301
-        self.vault.save('wb',{'api_token':'replacement-wb'})
+        self.vault.save('ozon',{'client_id':'123','api_key':'replacement-key'})
         self.assertIn('409',self.request('/settings/catalog','POST',form)['status'])
         self.assertFalse(self.calls)
         store=actions.Store(self.app)
@@ -310,30 +187,19 @@ class CatalogTests(unittest.TestCase):
             with actions.transmission(ticket,args): self.fail('duplicate transport')
 
     def test_destination_input_and_multipart(self):
-        r=catalog.routes()['wb_fbs_stock_update']
-        inputs={'path':{'warehouseId':2},'body':{'stocks':[{'chrtId':1,'amount':5}]}}
+        r=catalog.routes()['ozon_product_archive']
+        inputs={'body':{'product_id':[1]}}
         with self.assertRaises(ValueError):
-            catalog.build_request(dict(r,host='other.invalid'),inputs,{'api_token':'fixture'})
+            catalog.build_request(dict(r,host='other.invalid'),inputs,{'client_id':'123','api_key':'fixture'})
         with self.assertRaises(ValueError):
-            catalog.build_request(r,dict(inputs,path={'warehouseId':'../..'}),{'api_token':'fixture'})
+            catalog.build_request(r,dict(inputs,path={'warehouseId':'../..'}),{'client_id':'123','api_key':'fixture'})
         self.assertEqual(actions.fingerprint(r['operation_id'],inputs),
                          actions.fingerprint(r['operation_id'],dict(inputs,media_type='application/json')))
-        row=catalog.routes()['wb_post_content_media_file']
-        upload={'body':{'uploadfile':'YWJj'},'files':{'uploadfile':{'name':'picture.png','type':'image/png'}},
-                'header':{'X-Nm-Id':'42','X-Photo-Number':1}}
-        req=catalog.build_request(row,upload,{'api_token':'fixture'})
-        self.assertIn(b'filename="picture.png"',req.data)
-        self.assertIn(b'image/png',req.data)
-        spec=catalog.routes()['wb_post_api_search_report_product_search_texts']['contract']
-        for value in (10,31):
-            catalog._check(value,spec['definitions']['TextLimit'],spec['definitions'])
-        with self.assertRaises(ValueError):
-            catalog._check(101,spec['definitions']['TextLimit'],spec['definitions'])
 
     def test_response_redaction_and_provider_outcomes(self):
-        credentials={'api_token':'secret-token'}
-        row='wb_get_adv_start'
-        args={'operation_id':row,'request_id':'Z'*20,'input':{'query':{'id':1}}}
+        credentials={'client_id':'123','api_key':'secret-token'}
+        row='ozon_product_archive'
+        args={'operation_id':row,'request_id':'Z'*20,'input':{'body':{'product_id':[1]}}}
         for raw,status,expected in [(b'{"error":true}',200,'denied'),(b'{"items":[{"errors":["value"]}]}',207,'unknown'),
                                     (b'{"queued":true}',202,'accepted')]:
             response=io.BytesIO(raw)

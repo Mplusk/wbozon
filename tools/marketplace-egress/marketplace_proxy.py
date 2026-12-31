@@ -12,15 +12,8 @@ import time
 
 HOST = '127.0.0.1'
 PORT = 18761
-ALLOWED = frozenset(('api-seller.ozon.ru', 'ir-20.ozone.ru', 'cdn1.ozone.ru', 'discounts-prices-api.wildberries.ru',
-                     'content-api.wildberries.ru', 'common-api.wildberries.ru',
-                     'seller-analytics-api.wildberries.ru','supplies-api.wildberries.ru',
-                     'statistics-api.wildberries.ru','finance-api.wildberries.ru','feedbacks-api.wildberries.ru',
-                     'advert-api.wildberries.ru','documents-api.wildberries.ru','api-performance.ozon.ru',
-                     'dev.wildberries.ru','docs.ozon.com','api.avito.ru',
-                     'marketplace-api.wildberries.ru','buyer-chat-api.wildberries.ru',
-                     'advert-media-api.wildberries.ru','dp-calendar-api.wildberries.ru',
-                     'returns-api.wildberries.ru','user-management-api.wildberries.ru','devapi-digital.wildberries.ru'))
+ALLOWED = frozenset(('api-seller.ozon.ru', 'ir-20.ozone.ru', 'cdn1.ozone.ru',
+                     'api-performance.ozon.ru', 'docs.ozon.com', 'api.avito.ru'))
 MAX_CLIENTS = 8
 MAX_HEADERS = 8192
 HEADER_TIMEOUT = 5

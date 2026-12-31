@@ -117,11 +117,11 @@ class RestoreAdminTests(unittest.TestCase):
             self.assertTrue(result['status'].startswith('303'))
             broker.assert_called_once_with({'action': 'resume'})
 
-    def test_hold_blocks_ozon_wb_and_avito_workers_before_dispatch(self):
+    def test_hold_blocks_ozon_and_avito_workers_before_dispatch(self):
         from pathlib import Path
         marker = Path(self.tmp.name) / 'hold'
         marker.touch()
-        for operation in ('ozon_products', 'wb_prices', 'avito_get_chats_v2'):
+        for operation in ('ozon_products', 'ozon_prices', 'avito_get_chats_v2'):
             output = io.StringIO()
             with self.subTest(operation=operation), patch.object(market_cooldown, 'BOOTSTRAP_HOLD', marker), \
                     patch('sys.stdin', io.StringIO(json.dumps({'operation': operation}))), patch('sys.stdout', output):

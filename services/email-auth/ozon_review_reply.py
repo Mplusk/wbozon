@@ -133,7 +133,7 @@ def review_row(raw, article=None):
     offer = raw.get("offer_id") or article
     row.update(review_id=raw["id"] if valid_id(raw.get("id")) else None,
                sku_exact=str(sku) if type(sku) in (str,int) else None,
-               offer_id=offer, article=offer, nm_id=None, seller_reply_present=None,
+               offer_id=offer, article=offer, seller_reply_present=None,
                photos_amount=media_count(raw,"photos"), videos_amount=media_count(raw,"videos"))
     eligibility(row)
     return row

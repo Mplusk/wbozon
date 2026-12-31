@@ -18,7 +18,7 @@ from uuid import uuid4
 from market_specs import MOSCOW, money, result
 
 STATUSES = ("draft", "active", "archived")
-MARKETS = ("ozon", "wb", "site")
+MARKETS = ("ozon", "site")
 COST_FIELDS = ("materials", "printing", "defects", "components", "packaging", "marking", "labor", "other")
 PURCHASE_UNITS = ("pcs", "m", "g")
 REFERENCES = {
@@ -141,10 +141,21 @@ def _link(row):
     elif ident not in (None, ""):
         ident = str(ident)
         if not re.fullmatch(r"[1-9][0-9]{0,18}", ident) or int(ident) > 2**63 - 1:
-            raise CatalogError("Укажите корректный SKU или nmID.")
+            raise CatalogError("Укажите корректный SKU.")
     else:
         ident = None
     return {"marketplace": market, "code": code, "marketplace_id": ident}
+
+
+def visible_product(data):
+    """Project historical cards onto the enabled channels without rewriting old versions."""
+    links = [link for link in data["links"] if link["marketplace"] in MARKETS]
+    # Drop photos imported from a retired CDN in the view only. Keep originals in history.
+    def active_photo(url):
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        return not any(host == suffix or host.endswith("." + suffix)
+                       for suffix in ("wbbasket.ru", "wbstatic.net", "wb.ru", "wildberries.ru"))
+    return dict(data, links=links, photos=[url for url in data.get("photos", []) if active_photo(url)])
 
 
 def product(data):
@@ -622,7 +633,7 @@ class Store:
 
     def products(self):
         with self.connect() as conn:
-            return [dict(json.loads(r["data"]), revision=r["revision"])
+            return [dict(visible_product(json.loads(r["data"])), revision=r["revision"])
                     for r in conn.execute("SELECT data,revision FROM cost_products ORDER BY article")]
 
     def resolve(self, identifier, marketplace=None):
@@ -642,6 +653,7 @@ class Store:
         if not row:
             return None
         data = json.loads(row["snapshot"])
+        data["product"] = visible_product(data["product"])
         if redact_exact:
             data["calculation"].pop("exact", None)
         return dict(data, version=row["id"], effective_from=row["effective"], recorded_at=row["at"], reason=row["reason"])
@@ -687,6 +699,8 @@ class Store:
                 "SELECT id,effective FROM cost_versions WHERE article=? ORDER BY effective DESC,id DESC", (article,)))
             match = {str(i): json.loads(snapshot) for i, snapshot in conn.execute(
                 "SELECT id,snapshot FROM cost_versions WHERE article=? AND id IN (?,?)", (article, first_id, second_id))}
+        for snapshot in match.values():
+            snapshot["product"] = visible_product(snapshot["product"])
         return choices, match
 
     def changed_after(self, article, first, last):
@@ -711,17 +725,16 @@ class Store:
     def margins(self, month):
         with self.connect() as conn:
             return {(r["article"], r["market"]): dict(json.loads(r["data"]), saved_at=r["saved_at"]) for r in
-                    conn.execute("SELECT * FROM cost_margins WHERE month=?", (month,))}
+                    conn.execute("SELECT * FROM cost_margins WHERE month=? AND market='ozon'", (month,))}
 
     def inbox(self, status="pending"):
+        from cost_sync import pending
         with self.connect() as conn:
-            rows = conn.execute("SELECT * FROM cost_inbox WHERE status=? ORDER BY id DESC", (status,)).fetchall()
-        result = [dict(json.loads(r["data"]), id=r["id"], observed_at=r["at"], status=r["status"]) for r in rows]
-        for item in result:
-            if status == "pending" and item["kind"] == "new" and item["basis"] in ("similar_title", "similar_article"):
-                item["suggested_article"] = item["product"]["code"]
-                item["basis"] = "create_article"
-        return result
+            if status == "pending":
+                conn.execute("BEGIN")
+                return list(pending(conn))
+            rows = conn.execute("SELECT * FROM cost_inbox WHERE status=? AND market='ozon' ORDER BY id DESC", (status,))
+            return [dict(json.loads(r["data"]), id=r["id"], observed_at=r["at"], status=r["status"]) for r in rows]
 
     def journal(self, limit=100):
         with self.connect() as conn:
@@ -759,10 +772,12 @@ class Store:
                 rows = conn.execute("""SELECT kind,id,data FROM cost_references
                     UNION ALL SELECT 'product',article,data FROM cost_products""")
                 for count, (kind, ident, raw) in enumerate(rows, 1):
-                    if kind != "product":
-                        data = json.loads(raw)
+                    data = json.loads(raw)
+                    if kind == "product":
+                        data = visible_product(data)
+                    else:
                         data.setdefault("code", ident)
-                        raw = _json(data)
+                    raw = _json(data)
                     sheet.writerow((kind, _csv_id(ident), raw))
                     if count > CSV_EXPORT_ROWS or output.tell() > CSV_EXPORT_BYTES:
                         raise CatalogError("Каталог превышает лимит выгрузки CSV. Файл не создан.")

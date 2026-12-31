@@ -1,7 +1,7 @@
 """Cross-marketplace reports. Identity, monetary basis and unavailable sources stay explicit."""
 
 import calendar
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, Inexact, localcontext
 import hashlib
 import time
@@ -12,7 +12,6 @@ import market_history
 from market_specs import money, result
 import ozon_expansion
 import ozon_performance
-import wb_expansion
 
 
 def observed(fn):
@@ -45,33 +44,7 @@ def observed(fn):
 
 def identity(args, wires, mapping):
     query = args["article"]
-    wb, oz = wires.get("wb"), wires.get("ozon")
-
-    def cards():
-        code = mapping["wb_vendor_code"] if mapping else query
-        body = {"settings": {"filter": {"textSearch": code, "withPhoto": -1}, "cursor": {"limit": 100}}}
-        raw = wb(
-            "POST", "https://content-api.wildberries.ru/content/v2/get/cards/list", body=body, ttl=1800
-        )
-        cards = raw["cards"]
-        return result(
-            [
-                {"article": c.get("vendorCode"), "nm_id": c.get("nmID"), "name": c.get("title")}
-                for c in cards
-                if (
-                    c.get("vendorCode") == code
-                    or (not mapping and query.casefold() in str(c.get("title", "")).casefold())
-                )
-                and (
-                    not mapping
-                    or not mapping.get("wb_nm_id")
-                    or str(c.get("nmID")) == str(mapping["wb_nm_id"])
-                )
-            ],
-            complete=(raw.get("cursor") or {}).get("total", len(cards)) < 100,
-        )
-
-    wb_data = observed(cards) if wb else result([], complete=False, status="not_configured")
+    oz = wires.get("ozon")
     offer = mapping["ozon_offer_id"] if mapping else query
 
     def ozon():
@@ -91,28 +64,16 @@ def identity(args, wires, mapping):
         )
 
     oz_data = observed(ozon) if oz else result([], complete=False, status="not_configured")
-    confirmed = bool(
-        oz_data.get("complete")
-        and wb_data.get("complete")
-        and len(wb_data["items"]) == len(oz_data["items"]) == 1
-        and (mapping or wb_data["items"][0]["article"] == oz_data["items"][0]["article"])
-    )
-    verified = (
-        {
-            "ozon_offer_id": oz_data["items"][0]["article"],
-            "wb_vendor_code": wb_data["items"][0]["article"],
-            "wb_nm_id": wb_data["items"][0]["nm_id"],
-        }
-        if confirmed
-        else None
-    )
+    confirmed = bool(oz_data.get("complete") and len(oz_data["items"]) == 1 and
+                     oz_data["items"][0]["article"] == offer)
+    verified = {"ozon_offer_id": offer} if confirmed else None
     return result(
-        [{"ozon": oz_data, "wb": wb_data}],
+        [{"ozon": oz_data}],
         complete=confirmed,
         mapping=verified,
         query=query,
         status="confirmed" if confirmed else "unverified_mapping",
-        basis="seller_mapping_and_both_catalogs" if mapping else "exact_common_seller_code_or_candidates",
+        basis="seller_mapping" if mapping else "exact_offer_id",
     )
 
 
@@ -149,8 +110,7 @@ def unit_row(provider, article, currency, units, returned, amounts, cost=None, c
         if "last_mile" in numeric:
             expense_fields += ("last_mile",)
         expenses_known = all(numeric[k] is not None and numeric[k] >= 0 for k in expense_fields)
-        included = [k for k in expense_fields if numeric[k] is not None and
-                    (numeric[k] >= 0 or (provider == "wb" and k == "retentions"))]
+        included = [k for k in expense_fields if numeric[k] is not None and numeric[k] >= 0]
         missing = [k for k in expense_fields if k not in included]
         missing.extend(unreconciled)
         signed = {k: money(v) for k, v in (settlement_adjustments or {}).items()}
@@ -191,33 +151,22 @@ def unit_row(provider, article, currency, units, returned, amounts, cost=None, c
 
 
 def advertising(provider, period, selector, wires):
-    if provider == "wb":
-        wire = wires["wb"]
-        directory = wb_expansion._ads(dict(period, report="spend_ledger", limit=100), wire)
-        ids = sorted({str(r["campaign_id"]) for r in directory["items"] if r.get("campaign_id")})
-        if not directory["complete"] or len(ids) > 50:
-            return result([], complete=False, status="campaign_coverage_partial")
-        if not ids:
-            return result([], status="no_spend_records", spend_by_currency={})
-        report = wb_expansion._ads(dict(period, nm_id=selector["nm_id"], campaign_ids=ids, limit=100), wire)
-        selected = [r for r in report["items"] if r.get("conversion_type") == "direct"]
-    else:
-        if "performance" not in wires:
-            return result([], complete=False, status="performance_not_configured")
-        wire = wires["performance"]
-        directory = ozon_performance.read(dict(period, limit=100), wire, wire.creds)
-        ids = [str(r["id"]) for r in directory["items"]]
-        if not directory["complete"] or len(ids) > 10:
-            return result([], complete=False, status="campaign_coverage_partial")
-        if not ids:
-            return result([], status="empty_campaign_directory", spend_by_currency={})
-        skus = set(map(str, ozon_expansion.lookup(selector["article"], wires["ozon"])))
-        if not skus:
-            return result([], complete=False, status="identity_unavailable")
-        report = ozon_performance.read(
-            dict(period, campaign_ids=ids, limit=100), wire, wire.creds, allowed_skus=skus
-        )
-        selected = report["items"]
+    if "performance" not in wires:
+        return result([], complete=False, status="performance_not_configured")
+    wire = wires["performance"]
+    directory = ozon_performance.read(dict(period, limit=100), wire, wire.creds)
+    ids = [str(r["id"]) for r in directory["items"]]
+    if not directory["complete"] or len(ids) > 10:
+        return result([], complete=False, status="campaign_coverage_partial")
+    if not ids:
+        return result([], status="empty_campaign_directory", spend_by_currency={})
+    skus = set(map(str, ozon_expansion.lookup(selector["article"], wires["ozon"])))
+    if not skus:
+        return result([], complete=False, status="identity_unavailable")
+    report = ozon_performance.read(
+        dict(period, campaign_ids=ids, limit=100), wire, wire.creds, allowed_skus=skus
+    )
+    selected = report["items"]
     if not report["complete"]:
         return result(
             [],
@@ -234,129 +183,12 @@ def advertising(provider, period, selector, wires):
     return result([], spend_by_currency=amounts, scope="campaign_reported_product_costs")
 
 
-def accounting(args, wires, mapping, wb_finance, ozon_finance):
+def accounting(args, wires, mapping, ozon_finance):
     start = date.fromisoformat(args["month"] + "-01")
     end = start.replace(day=calendar.monthrange(start.year, start.month)[1])
     period = {"date_from": start.isoformat(), "date_to": end.isoformat()}
     items = []
     sources = {}
-    if "wb" in wires:
-        article = mapping["wb_vendor_code"]
-        selector = {"article": article, "nm_id": mapping["wb_nm_id"]}
-        history = market_history.History(wires["wb"].gate_dir)
-        finance_creds = getattr(wires["wb"], "category_keys", {}).get("wb_finance", wires["wb"].creds)
-        days = history.verified_days(
-            "wb", finance_creds, "wb_finance_report", period["date_from"], period["date_to"]
-        )
-        if len(days) == (end - start).days + 1:
-            archived = [r for _, records in days.values() for r in records]
-            data = result(
-                wb_expansion.finance_summary(
-                    [r for r in archived if r.get("article") == article and str(r.get("nm_id")) == str(selector["nm_id"])]
-                ),
-                status="archived",
-                unallocated_rows=sum(not r.get("article") and not r.get("nm_id") for r in archived),
-            )
-        else:
-            data = observed(lambda: wb_finance(dict(period, **selector, limit=100), wires["wb"]))
-        sources["wb"] = {
-            k: data.get(k)
-            for k in (
-                "status",
-                "complete",
-                "issues",
-                "unallocated_rows",
-                "source",
-                "summary_scope",
-                "rows_observed",
-                "reports_completed",
-                "reports_listed",
-                "missing_dates",
-                "http_status",
-                "retry_after_seconds",
-            )
-        }
-        ad = (
-            observed(
-                lambda: advertising("wb", period, {"article": article, "nm_id": mapping["wb_nm_id"]}, wires)
-            )
-            if data.get("items")
-            else {}
-        )
-        sources["wb"]["advertising"] = {
-            k: ad.get(k) for k in ("status", "complete", "scope", "http_status")
-        }
-        storage = {}
-        if data.get("items") and hasattr(wires["wb"], "progress"):
-            import wb_reports
-            storage = observed(lambda: wb_reports.article_storage_period(period, selector, wires["wb"]))
-        sources["wb"]["storage"] = storage
-        if not data.get("items"):
-            row = unit_row("wb", article, None, None, None, {})
-            row.update(source_period_complete=bool(data.get("complete")),
-                       status="no_attributed_financial_rows" if data.get("complete") else data.get("status", "pending"))
-            items.append(row)
-        for row in data.get("items", []):
-            a = row["amounts"]
-            gaps = []
-            if not data.get("complete"):
-                gaps.append("partial_settlement")
-            if data.get("unallocated_rows") is None or data["unallocated_rows"] > 0:
-                gaps.append("unallocated_settlement_rows")
-            ads = money(ad.get("spend_by_currency", {}).get(row["currency"],
-                        "0" if ad.get("complete") and ad.get("status") == "no_spend_records" else None))
-            penalty, deduction = (money(a.get(k)) for k in ("penalty", "deduction"))
-            if ads is not None and ads > 0 and deduction:
-                identified = money(a.get("advertising_deduction"))
-                if identified is None or deduction != identified:
-                    gaps.append("deductions_with_unreconciled_advertising_overlap")
-                if identified:
-                    gaps.append("advertising_payment_document_unreconciled")
-                # The product's advertising cost is already included in ads. Unknown overlaps
-                # stay separately visible until the document and payment can be matched.
-                deduction = Decimal(0)
-            if money(a.get("additional_payment")) != 0:
-                gaps.append("unreconciled_remuneration_adjustment")
-            if money(a.get("payment_schedule")) != 0:
-                gaps.append("unreconciled_payment_schedule")
-            points, fee = money(a.get("loyalty_points")), money(a.get("loyalty_fee"))
-            amounts = dict(
-                gross_sales=a.get("gross_sales"),
-                commission=a.get("commission_including_vat"),
-                logistics=a.get("delivery"),
-                storage=storage.get("amount") if storage.get("complete") and storage.get("currency") == row["currency"] else None,
-                acceptance=a.get("acceptance"),
-                retentions=penalty + deduction if penalty is not None and deduction is not None else None,
-                ads=ads,
-                for_pay=a.get("for_pay"),
-            )
-            items.append(
-                unit_row(
-                    "wb",
-                    article,
-                    row["currency"],
-                    row["sold_units"],
-                    row["returned_units"],
-                    amounts,
-                    args.get("cost_per_unit"),
-                    args.get("currency"),
-                    unreconciled=gaps,
-                    settlement_adjustments={"loyalty_points":-points if points is not None else None,
-                                            "loyalty_fee":-fee if fee is not None else None,
-                                            "loyalty_compensation":a.get("loyalty_compensation")},
-                )
-            )
-            items[-1]["source_period_complete"] = bool(data.get("complete"))
-            items[-1]["settlement_components"] = {
-                "commission_basis":"vw_plus_vwNds_sales_less_returns",
-                "sales_commission_before_agent_services_ex_vat":a.get("sales_commission"),
-                "service_remuneration_adjustment_including_vat":a.get("service_remuneration_including_vat"),
-                "rebilled_logistics_informational":a.get("rebilled_logistics"),
-                "storage_attributed_in_settlement":a.get("storage"),
-                "additional_payment_unclassified":a.get("additional_payment"),
-                "payment_schedule_adjustment":a.get("payment_schedule"),
-                "settlement_deductions":a.get("deduction"), "identified_advertising_deductions":a.get("advertising_deduction"),
-            }
     if "ozon" in wires:
         article = mapping["ozon_offer_id"]
         data = observed(
@@ -454,7 +286,6 @@ def accounting(args, wires, mapping, wb_finance, ozon_finance):
         period=period,
         sources=sources,
         component_basis={
-            "wb": "rrDate, allocated detail of realization",
             "ozon": "monthly realization, delivery and return legs separate",
         },
         limitations=[
@@ -466,8 +297,7 @@ def accounting(args, wires, mapping, wb_finance, ozon_finance):
 
 
 def _period_metrics(provider, args, page):
-    wb = provider == "wb"
-    name = "wb_funnel" if wb else "ozon_sku_daily"
+    name = "ozon_sku_daily"
     if not page.get("complete") or page.get("issues"):
         return dict(
             complete=False,
@@ -478,7 +308,7 @@ def _period_metrics(provider, args, page):
             retry_after_seconds=page.get("retry_after_seconds"),
             source=name,
         )
-    items = [r for r in page["items"] if wb or args["date_from"] <= r["date"] <= args["date_to"]]
+    items = [r for r in page["items"] if args["date_from"] <= r["date"] <= args["date_to"]]
 
     def total(field, *, count=False):
         try:
@@ -489,12 +319,12 @@ def _period_metrics(provider, args, page):
             return None
         return sum(values) if values and all(v is not None for v in values) else None
 
-    orders = total("order_count" if wb else "ordered_units", count=True)
-    amount = total("order_sum" if wb else "revenue")
-    views = total("open_count" if wb else "hits_view_pdp", count=True)
-    carts = total("cart_count" if wb else "hits_tocart_pdp", count=True)
+    orders = total("ordered_units", count=True)
+    amount = total("revenue")
+    views = total("hits_view_pdp", count=True)
+    carts = total("hits_tocart_pdp", count=True)
     funnel = page.get("funnel")
-    if not wb and funnel and funnel.get("complete"):
+    if funnel and funnel.get("complete"):
         rows = [r for r in funnel["items"] if args["date_from"] <= r["date"] <= args["date_to"]]
         for key, field in (("views", "hits_view_pdp"), ("carts", "hits_tocart_pdp")):
             values = [money(r.get(field)) for r in rows]
@@ -585,21 +415,18 @@ def _comparison_extra(wire, read, *, budget=4):
 def verified_accounts(args, wires, seller_mapping, identity_report):
     catalogs = identity_report["items"][0]
     verified_wires, verified_ids, unavailable = {}, {}, {}
-    for provider, field in (("ozon", "ozon_offer_id"), ("wb", "wb_vendor_code")):
+    for provider, field in (("ozon", "ozon_offer_id"),):
         catalog = catalogs[provider]
         rows = catalog["items"]
         expected = (seller_mapping or {}).get(field, args["article"])
-        if not (catalog["complete"] and len(rows) == 1 and rows[0].get("article") == expected
-                and (provider != "wb" or rows[0].get("nm_id"))):
+        if not (catalog["complete"] and len(rows) == 1 and rows[0].get("article") == expected):
             failure = {k: catalog[k] for k in ("http_status", "retry_after_seconds") if k in catalog}
             failure["status"] = catalog.get("status") or "exact_catalog_match_unconfirmed"
             unavailable[provider] = failure
             continue
         verified_wires[provider] = wires[provider]
         verified_ids[field] = expected
-        if provider == "wb":
-            verified_ids["wb_nm_id"] = rows[0]["nm_id"]
-        elif "performance" in wires:
+        if "performance" in wires:
             verified_wires["performance"] = wires["performance"]
     return verified_wires, verified_ids, unavailable
 
@@ -644,15 +471,11 @@ def comparison(args, wires, mapping):
     data = []
     periods_by_market = {}
     wholesale_pending = False
-    for provider in ("ozon", "wb"):
+    for provider in ("ozon",):
         if provider not in wires:
             continue
         wire = wires[provider]
-        identity = (
-            {"article": mapping["wb_vendor_code"], "nm_id": mapping["wb_nm_id"]}
-            if provider == "wb"
-            else {"article": mapping["ozon_offer_id"]}
-        )
+        identity = {"article": mapping["ozon_offer_id"]}
         queries = [dict(identity, date_from=args[a], date_to=args[b], limit=100)
                    for a,b in (("previous_from","previous_to"),("date_from","date_to"))]
         shared = None
@@ -670,29 +493,9 @@ def comparison(args, wires, mapping):
         for q in queries:
             page = shared
             if page is None:
-                if provider=="ozon":page=_ozon_comparison_page(q,wire)
-                else:
-                    page=None
-                    if hasattr(wire,"gate_dir"):
-                        db=market_history.History(wire.gate_dir)
-                        daily=db.verified_days("wb",wire.creds,"wb_funnel_daily",q["date_from"],q["date_to"])
-                        per_article=db.verified_days("wb",wire.creds,"wb_funnel_nm_"+str(identity["nm_id"]),q["date_from"],q["date_to"])
-                        daily={**per_article,**daily}
-                        days=market_history.days_between(q["date_from"],q["date_to"])
-                        if all(d in daily for d in days):
-                            records=[r for d in days for r in daily[d][1] if str(r.get("nm_id"))==str(identity["nm_id"])]
-                            page=result(records,source="wb_funnel_daily",archived_dates=days)
-                        elif time.monotonic()+5<wire.deadline:
-                            import seller_views
-                            account=dict(wire.creds,category_keys=getattr(wire,"category_keys",{}))
-                            query={k:q[k] for k in ("date_from","date_to","nm_id","article") if k in q}
-                            recent=observed(lambda:seller_views.execute("wb_funnel_history",
-                                dict(query,mode="details",limit=100),account,wire.gate_dir,min(wire.deadline-2,time.monotonic()+3)))
-                            if recent.get("complete"):
-                                page=result(recent["items"],source="wb_funnel_daily",archived_dates=days)
-                    if page is None:page=observed(lambda:wb_expansion.read("wb_funnel",q,wire))
+                page=_ozon_comparison_page(q,wire)
             metrics=_period_metrics(provider,q,page)
-            if page.get("source") in ("ozon_posting_sku_daily","wb_funnel_daily"):
+            if page.get("source") == "ozon_posting_sku_daily":
                 metrics.update(source=page["source"],date_basis=page.get("date_basis","order_date_moscow"),
                                archived_days=len(page["archived_dates"]),amount_basis=page.get("amount_basis"))
                 if not metrics.get("rows") and page.get("complete"):
@@ -726,9 +529,7 @@ def comparison(args, wires, mapping):
                 )
             )
             review = _comparison_extra(wire,
-                lambda: wb_expansion._reviews(dict(query, report_scope="answered"), wire)
-                if provider == "wb"
-                else ozon_expansion.read("ozon_reviews", query, wire)
+                lambda: ozon_expansion.read("ozon_reviews", query, wire)
             )
             metrics["ads"] = {k: ad.get(k) for k in ("status", "complete", "spend_by_currency", "http_status", "retry_after_seconds")}
             metrics["reviews"] = {

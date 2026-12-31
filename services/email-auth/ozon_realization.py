@@ -226,7 +226,7 @@ def _numbered_reports(args, data, creds):
             'confirmation_required': True,
             'required_key_access': 'catalog_operations',
             'instructions': ('Чтобы сформировать позаказный XLSX по номеру, используйте '
-                'MCP-ключ «Полный каталог Ozon и WB · чтение и запросы на изменение»: '
+                'MCP-ключ «Полный каталог Ozon · чтение и запросы на изменение»: '
                 'вызовите market_api_propose и подтвердите действие в кабинете. Затем проверьте '
                 'результат через market_api_status и готовность через market_api_read '
                 'с operation_id=ozon_get_report_details. '

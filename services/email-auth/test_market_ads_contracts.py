@@ -563,45 +563,7 @@ class OrderShareContracts(unittest.TestCase):
         self.assertNotEqual(issue, 'pending_order_pages')
         self.assertEqual(wire.cursors, ['', 'A', 'B'])
 
-    def test_wb_share_uses_direct_units_and_selected_funnel_order_count(self):
-        source = [
-            {'campaign_id': 12, 'nm_id': 71, 'date': '2026-10-01', 'placement': 'search',
-             'conversion_type': 'direct', 'ordered_units': 2},
-            {'campaign_id': 12, 'nm_id': 71, 'date': '2026-10-02', 'placement': 'search',
-             'conversion_type': 'direct', 'ordered_units': 2},
-            {'campaign_id': 12, 'nm_id': 71, 'date': '2026-10-02', 'placement': 'search',
-             'conversion_type': 'associated', 'ordered_units': 90},
-            {'campaign_id': 12, 'nm_id': 71, 'date': '2026-10-03', 'placement': 'search',
-             'conversion_type': 'multicard', 'ordered_units': 90},
-        ]
-        facts = market_specs.direct_attribution(source, 'nm_id', 'ordered_units')
-        self.assertEqual(facts, [{'campaign_id': '12', 'nm_id': '71', 'direct_attributed': 4}])
-        class Wire:
-            def __call__(self, method, url, *, body, **kwargs):
-                self_assert = (method == 'POST' and url.endswith('/api/analytics/v3/sales-funnel/products')
-                               and body['selectedPeriod'] == {'start': ARGS['date_from'], 'end': ARGS['date_to']}
-                               and body['nmIds'] == [71])
-                if not self_assert: raise AssertionError('unexpected synthetic funnel request')
-                return {'data': {'products': [{'product': {'nmId': 71, 'vendorCode': 'A'},
-                    'statistic': {'selected': {'period': body['selectedPeriod'], 'orderCount': 10},
-                                  'past': {'orderCount': 900}}}]}}
-        data = {'direct_attribution': facts}
-        expansion_gateway._order_share('wb_ads', dict(ARGS, nm_id=71), data, Wire())
-        row, = data['order_share']['rows']
-        self.assertEqual(data['order_share']['status'], 'ready')
-        self.assertEqual((row['direct_attributed'], row['total_orders_or_units']), (4, 10))
-        self.assertEqual(Decimal(row['percent']), Decimal('40'))
 
-    def test_wb_denominator_unknown_and_over_100_percent_are_not_numeric(self):
-        for selected in ({'orderCount': 0}, {'orderCount': 2}, {}):
-            class Wire:
-                def __call__(self, *_args, **_kwargs):
-                    return {'data': {'products': [{'product': {'nmId': 71}, 'statistic': {'selected': selected}}]}}
-            data = {'direct_attribution': [{'campaign_id': '12', 'nm_id': '71', 'direct_attributed': 3}]}
-            expansion_gateway._order_share('wb_ads', dict(ARGS, nm_id=71), data, Wire())
-            row, = data['order_share']['rows']
-            self.assertIsNone(row['percent'])
-            self.assertNotEqual(data['order_share']['status'], 'ready')
 
 if __name__ == '__main__':
     unittest.main()

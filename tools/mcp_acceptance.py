@@ -30,10 +30,9 @@ SERVER = {"name": "sidzen-marketplace-readonly", "version": "1.0.0"}
 BUILD_HEADER = "X-Sidzen-Service-SHA256"
 CATALOG = frozenset(
     """
-wb_supplies wb_supply_goods wb_stocks wb_orders wb_sales wb_acceptance_slots
 ozon_supply_orders ozon_supply_items ozon_stocks ozon_stocks_by_cluster ozon_sku_daily
-wb_finance_report wb_paid_storage wb_acceptance_report ozon_cash_flow ozon_fbo_postings_geo ozon_clusters
-wb_funnel wb_ads ozon_ads wb_feedbacks ozon_reviews ozon_rating supply_plan ozon_product_info wb_products
+ozon_cash_flow ozon_fbo_postings_geo ozon_clusters
+ozon_ads ozon_reviews ozon_rating supply_plan ozon_product_info
 """.split()
 )
 
@@ -394,12 +393,11 @@ def arguments(argv):
     parser.add_argument("--endpoint", default="https://127.0.0.1:8765/mcp")
     parser.add_argument("--output", type=Path, required=True, help="New JSON file for this single run")
     parser.add_argument("--expected-commit", default="HEAD", help="Trusted release SHA, default Git HEAD")
-    parser.add_argument("--scenario", type=int, choices=range(1, 10))
+    parser.add_argument("--scenario", type=int, choices=sorted(checks.SCENARIOS))
     parser.add_argument("--as-of", type=date.fromisoformat)
     parser.add_argument("--month", default="2026-10")
     parser.add_argument("--warehouse-id", type=checks.positive, action="append", default=[])
     parser.add_argument("--expect-ozon-sku", type=checks.positive, action="append", default=[])
-    parser.add_argument("--wb-campaign-id", type=checks.positive, action="append", default=[])
     parser.add_argument("--ozon-campaign-id", type=checks.positive, action="append", default=[])
     parser.add_argument("--max-calls", type=checks.positive, default=512)
     parser.add_argument(
@@ -413,11 +411,8 @@ def arguments(argv):
         day=calendar.monthrange(opts.month_start.year, opts.month_start.month)[1]
     )
     now = datetime.now(timezone.utc)
-    opts.order_as_of = {
-        p: opts.as_of or now.astimezone(z).date()
-        for p, z in (("ozon", timezone.utc), ("wb", checks.MOSCOW))
-    }
-    opts.as_of = opts.as_of or opts.order_as_of["wb"]
+    opts.as_of = opts.as_of or now.date()
+    opts.order_as_of = {"ozon": opts.as_of}
     return opts
 
 

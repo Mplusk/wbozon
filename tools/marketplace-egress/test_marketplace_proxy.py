@@ -12,14 +12,7 @@ import marketplace_proxy as proxy
 class RelayTests(unittest.TestCase):
     def test_allowlist_contains_only_required_marketplace_hosts(self):
         self.assertEqual(proxy.ALLOWED, {'api-seller.ozon.ru', 'ir-20.ozone.ru', 'cdn1.ozone.ru',
-            'discounts-prices-api.wildberries.ru', 'content-api.wildberries.ru',
-            'common-api.wildberries.ru', 'seller-analytics-api.wildberries.ru','supplies-api.wildberries.ru',
-            'statistics-api.wildberries.ru','finance-api.wildberries.ru','feedbacks-api.wildberries.ru',
-            'advert-api.wildberries.ru','documents-api.wildberries.ru','api-performance.ozon.ru',
-            'dev.wildberries.ru','docs.ozon.com','api.avito.ru',
-            'marketplace-api.wildberries.ru','buyer-chat-api.wildberries.ru','advert-media-api.wildberries.ru',
-            'dp-calendar-api.wildberries.ru','returns-api.wildberries.ru','user-management-api.wildberries.ru',
-            'devapi-digital.wildberries.ru'})
+                                            'api-performance.ozon.ru', 'docs.ozon.com', 'api.avito.ru'})
 
     def run_connection(self, payload, resolver=None, connector=None):
         server, client = socket.socketpair()

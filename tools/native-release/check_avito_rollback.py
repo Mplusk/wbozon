@@ -69,7 +69,11 @@ def admission(service, work, phase, state):
     assert 'ozon_products' in legacy and not any(n.startswith('avito_') for n in legacy)
     marketplaces = listed(state['legacy'][1])
     assert marketplaces == listed(state['old_oauth']['access_token'])
-    assert legacy <= marketplaces and not any(n.startswith('avito_') for n in marketplaces)
+    required = legacy
+    if phase not in ('legacy','rollback') and state.get('catalog') and not (service / 'wb_mcp.py').is_file():
+        required = {name for name in legacy if not name.startswith('wb_')}
+        assert not any(name.startswith('wb_') for name in marketplaces)
+    assert required <= marketplaces and not any(n.startswith('avito_') for n in marketplaces)
     if phase in ('legacy','rollback'):
         assert marketplaces == legacy
     if phase == 'issue':

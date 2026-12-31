@@ -1,13 +1,11 @@
 """Credential-scoped report cache and method quotas shared by short-lived provider workers."""
 
-import base64
 import contextlib
 import hashlib
 import http.client
 import json
 import math
 import os
-import re
 from pathlib import Path
 import sqlite3
 import time
@@ -16,30 +14,19 @@ import urllib.request
 import uuid
 from decimal import Decimal
 from functools import cached_property
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from urllib.parse import urlencode, urlsplit
 
 import finance_gate
 import market_cooldown
 import retry_policy
-from wb_mcp import NoRedirect
 from market_https import VerifiedHTTPS
 
-WB_HOSTS = frozenset(
-    x + ".wildberries.ru"
-    for x in (
-        "supplies-api",
-        "common-api",
-        "seller-analytics-api",
-        "statistics-api",
-        "finance-api",
-        "feedbacks-api",
-        "advert-api",
-        "content-api",
-        "documents-api",
-        "discounts-prices-api",
-    )
-)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 SELLER = "api-seller.ozon.ru"
 PERFORMANCE = "api-performance.ozon.ru"
 OZON_ACT_METHODS = {
@@ -83,24 +70,6 @@ SELLER_READS = frozenset(
         "/v1/seller/info",
     )
 )
-WB_READS = {
-    "supplies-api": {
-        "POST": r"/api/v1/supplies",
-        "GET": r"/api/v1/(?:warehouses|supplies/[1-9]\d{0,18}(?:/(?:goods|package))?)",
-    },
-    "seller-analytics-api": {
-        "POST": r"/api/(?:analytics/v3/sales-funnel/products(?:/history)?|analytics/v1/order-feed|v2/search-report/product/search-texts)",
-        "GET": r"/api/(?:v1/(?:warehouse_remains|paid_storage|acceptance_report)(?:/tasks/[A-Za-z0-9_-]{1,256}/(?:status|download))?|analytics/v1/item-returns)",
-    },
-    "statistics-api": {"GET": r"/api/v1/supplier/(?:orders|sales)"},
-    "finance-api": {"POST": r"/api/finance/v1/sales-reports/detailed"},
-    "feedbacks-api": {"GET": r"/api/v1/feedbacks(?:/archive)?"},
-    "advert-api": {"GET": r"/(?:adv/v1/(?:promotion/count|upd|payments|balance)|api/advert/v4/fullstats|api/advert/v3/adverts)"},
-    "documents-api": {"GET": r"/api/v1/documents/(?:list|categories)"},
-    "content-api": {"POST": r"/content/v2/get/cards/list"},
-    "discounts-prices-api":{"GET":r"/api/v2/list/goods/filter"},
-    "common-api": {"GET": r"/api/tariffs/v1/acceptance/coefficients"},
-}
 
 
 def allowed_read(host, method, path):
@@ -115,15 +84,12 @@ def allowed_read(host, method, path):
             path.startswith("/api/client/statistics/")
             and valid_task("performance", path.removeprefix("/api/client/statistics/"))
         )
-    pattern = WB_READS.get(host.split(".")[0], {}).get(method)
-    return bool(pattern and host in WB_HOSTS and re.fullmatch(pattern, path))
+    return False
 
 
 def valid_task(provider, value):
     if not isinstance(value, str):
         return False
-    if provider == "wb":
-        return bool(re.fullmatch(r"[A-Za-z0-9_-]{1,256}", value))
     try:
         return uuid.UUID(value).hex == value.replace("-", "").lower()
     except ValueError:
@@ -161,50 +127,6 @@ def _ozon_act_cache_ttl(path, value):
     if field == "supplies_acts" and all(group.get("is_agreement_completed") is True for group in groups):
         return config["complete_ttl"]
     return config["active_ttl"]
-
-
-WB_FEED_HOST = "seller-analytics-api.wildberries.ru"
-WB_FEED_PATH = "/api/analytics/v1/order-feed"
-WB_FEED_CABINET = _id(["wb-cabinet", WB_FEED_HOST, WB_FEED_PATH])
-
-
-def _register_feed_slots(db, keys, now):
-    db.execute("CREATE TABLE IF NOT EXISTS wb_feed_slots(k TEXT PRIMARY KEY)")
-    for key in keys:
-        if not db.execute("INSERT OR IGNORE INTO wb_feed_slots VALUES(?)", (key,)).rowcount:
-            continue
-        # Old keys are opaque. A still-active finite pacing interval can belong
-        # to an earlier token. Bound this initial import by the published maximum.
-        until, = db.execute("SELECT MAX(until_at) FROM quota WHERE until_at>?", (now,)).fetchone()
-        db.execute("INSERT INTO quota VALUES(?,?,0) ON CONFLICT(k) DO UPDATE SET "
-                   "until_at=MAX(quota.until_at,excluded.until_at)",
-                   (WB_FEED_CABINET, min(until or now, now + 10800)))
-    until, unknown = db.execute("SELECT MAX(until_at),MAX(unknown) FROM quota "
-                                "WHERE k=? OR k IN (SELECT k FROM wb_feed_slots)", (WB_FEED_CABINET,)).fetchone()
-    for k in keys:
-        db.execute("INSERT INTO quota VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET "
-                   "until_at=MAX(quota.until_at,excluded.until_at),unknown=MAX(quota.unknown,excluded.unknown)",
-                   (k, until or now, unknown or 0))
-
-
-def remember_wb_feed_credentials(directory, *accounts):
-    # Register the old and replacement keys before the replacement becomes visible.
-    # Only existing receipt/interval metadata and one-way slot identifiers are used.
-    slots = [_id([_id(["wb", account]), WB_FEED_HOST, WB_FEED_PATH]) for account in accounts if account]
-    wire = Wire("wb", accounts[-1], directory, time.monotonic())
-    with wire.db() as db:
-        db.execute("BEGIN IMMEDIATE")
-        _register_feed_slots(db, slots, time.time())
-
-
-def _wb_personal(token):
-    # Token class only selects a local pacing policy. The provider checks authorization.
-    try:
-        chunk = token.split(".")[1]
-        payload = json.loads(base64.urlsafe_b64decode(chunk + "=" * (-len(chunk) % 4)))
-        return payload.get("acc") in (3, 4) and payload.get("t") is not True
-    except (ValueError, IndexError, AttributeError):
-        return False
 
 
 class _AvailableResult(Exception):
@@ -264,40 +186,6 @@ class Wire:
         """Read one complete, unexpired SQLite checkpoint without holding another scan lock."""
         raw = self.cached(_id([self.scope, name, args]))
         return json.loads(raw) if raw is not None else {}
-
-    def recover_interrupted_statistics(self, name="wb_orders"):
-        """Rearm only interrupted, idempotent WB statistics reads at their published interval."""
-        if self.provider != "wb" or name not in ("wb_orders", "wb_sales"):
-            return None
-        path = "/api/v1/supplier/" + ("orders" if name == "wb_orders" else "sales")
-        url = "https://statistics-api.wildberries.ru" + path
-        root = str(Path(self.gate_dir).parent / ".market-method-gates")
-        key = finance_gate._key(market_cooldown.method_key("wb", self.creds, url))
-        # An operator-reported 429 (including one with no reset) and an active request
-        # must never be shortened. The same on-disk lock is used by every release.
-        root = finance_gate._root(root)
-        try:
-            finance_gate._ensure_client(root, key, create=False)
-        except ValueError:
-            return None
-        with finance_gate._lock(root, key) as created:
-            if finance_gate._read_state(root, key, created)["status"] != "in_flight":
-                return None
-            slot = _id([self.scope, "statistics-api.wildberries.ru", path])
-            with self.db() as db:
-                row = db.execute("SELECT until_at,unknown FROM quota WHERE k=?", (slot,)).fetchone()
-            if not row or row[1]:
-                return None
-            now = time.time()
-            basic_interval = 10800 if name == "wb_orders" else 7200
-            interval = 60 if _wb_personal(self.creds["api_token"]) else basic_interval
-            delay = max(interval, math.ceil(row[0] - now))
-            if delay > finance_gate.MAX_RETRY_SECONDS:
-                return None
-            finance_gate._write_client_state(root, key, {"version":1,"status":"retry","at_wall":now,
-                "at_monotonic":time.monotonic(),"boot":finance_gate._boot_identity(),"delay":delay,
-                "source":"verified_recovery"})
-            return delay
 
     @contextlib.contextmanager
     def progress(self, name, args):
@@ -573,8 +461,6 @@ class Wire:
             with self.db() as db:
                 db.execute("BEGIN IMMEDIATE")
                 now = time.time()
-                if cabinet_key:
-                    _register_feed_slots(db, [key], now)
                 until, unknown = db.execute(
                     "SELECT MAX(until_at),MAX(unknown) FROM quota WHERE k IN (?,?)", keys
                 ).fetchone()
@@ -583,15 +469,10 @@ class Wire:
                         raise finance_gate.GateError("retry_time_unknown")
                     until=max(until or 0,now+60)
                     db.execute("UPDATE quota SET unknown=0,until_at=MAX(until_at,?) WHERE k IN (?,?)", (until,*keys))
-                    if cabinet_key:
-                        db.execute("UPDATE quota SET unknown=0,until_at=MAX(until_at,?) WHERE k IN (SELECT k FROM wb_feed_slots)",(until,))
                 wait = max(0, (until or 0) - now)
                 if not wait:
                     db.executemany("INSERT OR REPLACE INTO quota VALUES(?,?,0)",
                                    [(k, now + interval) for k in set(keys)])
-                    if cabinet_key:
-                        db.execute("UPDATE quota SET until_at=MAX(until_at,?) WHERE k IN (SELECT k FROM wb_feed_slots)",
-                                   (now + interval,))
                     return
             if wait>max_wait or not self.wait(wait):
                 delay = math.ceil(wait)
@@ -608,12 +489,6 @@ class Wire:
         # Match the existing reports' credential slot and the documented
         # shared bucket, which also survives a token change in this cabinet.
         legacy=path
-        if host=='supplies-api.wildberries.ru' and '{' in path:
-            legacy='fbw-goods' if path.endswith('/goods') else 'fbw-package' if path.endswith('/package') else 'fbw-detail'
-        elif host=='feedbacks-api.wildberries.ru' and '/feedbacks' in path:
-            legacy='feedbacks'
-        elif '/tasks/{' in path:
-            legacy=path.split('/tasks/')[0].rsplit('/',1)[-1]+'-'+path.rsplit('/',1)[-1]
         keys=(_id([self.scope,host,legacy]),_id(['catalog-cabinet',host,group]))
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -686,7 +561,7 @@ class Wire:
         token_request=False,
     ):
         parts = urlsplit(url)
-        permitted = {"wb": WB_HOSTS, "ozon": {SELLER}, "performance": {PERFORMANCE}}[self.provider]
+        permitted = {"ozon": {SELLER}, "performance": {PERFORMANCE}}[self.provider]
         if (
             parts.scheme != "https"
             or parts.netloc not in permitted
@@ -696,11 +571,7 @@ class Wire:
         ):
             raise ValueError("Invalid provider endpoint")
         act_read = self.provider == "ozon" and parts.path in OZON_ACT_METHODS
-        report_creation = (
-            self.provider == "performance" and parts.path == "/api/client/statistics" or
-            self.provider == "wb" and parts.netloc == "seller-analytics-api.wildberries.ru" and
-            parts.path in ("/api/v1/warehouse_remains", "/api/v1/paid_storage", "/api/v1/acceptance_report")
-        )
+        report_creation = self.provider == "performance" and parts.path == "/api/client/statistics"
         repeatable = not (job or token_request or act_read or report_creation)
         if act_read:
             import ozon_act_policy
@@ -734,20 +605,12 @@ class Wire:
             if hit is not None:
                 observe_cache()
                 return hit
-        if self.provider == "wb" and basic_interval and not _wb_personal(self.creds["api_token"]):
-            interval = basic_interval
         quota = _id([self.scope, parts.netloc, group or parts.path])
         if act_read:
             # Pace both methods for this seller, even after a key rotation.
             quota = _id(market_cooldown.method_key(self.provider, self.creds, url.rsplit("/", 2)[0]))
-        # The WB order feed has one pacing interval per seller. Keep writing
-        # the old token slot too, as the preceding release reads it on rollback.
-        cabinet_quota = (WB_FEED_CABINET if self.provider == "wb" and parts.netloc == WB_FEED_HOST and
-                         parts.path == WB_FEED_PATH else None)
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        if self.provider == "wb":
-            headers["Authorization"] = self.creds["api_token"]
-        elif self.provider == "ozon":
+        if self.provider == "ozon":
             headers.update({"Client-Id": self.creds["client_id"], "Api-Key": self.creds["api_key"]})
         elif token_request:
             if url != "https://" + PERFORMANCE + "/api/client/token":
@@ -768,7 +631,7 @@ class Wire:
                 if hit is not None:
                     observe_cache()
                     raise _AvailableResult(hit)
-            self._admit(quota, interval, cabinet_quota, read_recovery=not job and not token_request,
+            self._admit(quota, interval, read_recovery=not job and not token_request,
                         max_wait=0 if act_read else 2)
             if self.deadline - time.monotonic() < 0.3:
                 raise TimeoutError()
@@ -808,9 +671,7 @@ class Wire:
                         raise finance_gate.ProviderResponseTooLarge("Report exceeds read bound")
                     no_content = response.status == 204
                     if no_content:
-                        raw = (
-                            b"[]" if self.provider == "wb" and parts.path.endswith("/download") else b"null"
-                        )
+                        raw = b"null"
                 try:
                     value = raw if binary else json.loads(raw, parse_float=Decimal, object_pairs_hook=_no_duplicates,
                         parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid JSON number")))
@@ -863,11 +724,11 @@ class Wire:
                 with self.db() as db:
                     if exc.code == 429:
                         if delay is None:
-                            db.execute("UPDATE quota SET unknown=1 WHERE k IN (?,?)", (quota, cabinet_quota or quota))
+                            db.execute("UPDATE quota SET unknown=1 WHERE k IN (?,?)", (quota, quota))
                         else:
                             db.execute(
                                 "UPDATE quota SET until_at=MAX(until_at,?) WHERE k IN (?,?)",
-                                (time.time() + max(1, delay), quota, cabinet_quota or quota),
+                                (time.time() + max(1, delay), quota, quota),
                             )
                     if rejected_job:
                         db.execute("DELETE FROM jobs WHERE k=? AND binding='awaiting_provider_id'", (key,))

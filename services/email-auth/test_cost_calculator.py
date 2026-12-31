@@ -35,7 +35,7 @@ def seed(store):
     store.save_reference("marking", "mark", dict(name="Test label", code_price=".6", application_price=".5"), start)
     return store.save_product(dict(article="300030", name="Test product", status="active",
         links=[dict(marketplace="ozon", code="300030", marketplace_id="5215904379"),
-               dict(marketplace="wb", code="3000030", marketplace_id="1294477629")],
+                     dict(marketplace="site", code="3000030", marketplace_id="1294477629")],
         parts=[dict(name="body", quantity=1, printer="f1", hours="2.5", materials=[dict(id="black", grams=85)]),
                dict(name="clip", quantity=2, printer="f1", hours=".5", materials=[dict(id="white", grams=15)])],
         package=dict(configured=True, box="box", length_cm=19, width_cm=5, height_cm=7, weight_g=120,
@@ -73,24 +73,24 @@ class CalculatorTests(unittest.TestCase):
         self.assertIsNone(self.store.uniform("300030", "2026-09-01", "2026-10-31"))
         self.assertGreater(len(self.store.journal()), 8)
 
-    def test_tool_resolves_wb_code_and_margins_use_monthly_version(self):
-        args = {"article": "3000030", "marketplace": "wb", "date": "2026-09-15"}
+    def test_tool_resolves_sku_and_margins_use_monthly_version(self):
+        args = {"article": "5215904379", "marketplace": "ozon", "date": "2026-09-15"}
         market_specs.validate("cost_card", args)
         card_response = cost_catalog.read(self.store, "cost_card", args)
         self.assertEqual(card_response["internal_article"], "300030")
         request, card, early = cost_integration.prepare(self.store, "unit_economics",
                                                         {"article": "300030", "month": "2026-09"})
         self.assertIsNone(early)
-        self.assertEqual(request["mapping"]["wb_vendor_code"], "3000030")
+        self.assertEqual(request["mapping"], {"ozon_offer_id":"300030"})
         rows = {"items": [{"marketplace": market, "sold_units": 10, "currency": "RUB",
                           "net_after_expenses": {"amount": "3000", "complete": True},
-                          "amounts": {"gross_sales": "4000"}} for market in ("ozon", "wb")]}
+                          "amounts": {"gross_sales": "4000"}} for market in ("ozon",)]}
         out = cost_integration.enrich(self.store, "unit_economics", request, card, rows)
         for row in out["items"]:
             self.assertEqual(row["cost_version"], self.initial)
             self.assertEqual(row["profit_status"], "calculated")
             self.assertIsNotNone(row["margin_percent"])
-        self.assertEqual(len(self.store.margins("2026-09")), 2)
+        self.assertEqual(len(self.store.margins("2026-09")), 1)
 
     def test_multiple_binding_codes_are_explicit_and_can_be_selected(self):
         card = self.store.resolve("300030")
@@ -109,27 +109,60 @@ class CalculatorTests(unittest.TestCase):
         _, _, ambiguous = cost_integration.prepare(self.store, "supply_plan", {"article": "300030", "horizon_days": 10})
         self.assertEqual(ambiguous["status"], "multiple_marketplace_bindings")
 
-    def test_sync_only_proposes_new_card_and_dimension_change(self):
-        current = cost_sync._record("wb", {"vendorCode": "3000030", "nmID": 1294477629, "title": "Test",
-                                    "dimensions": {"length": 21, "weightBrutto": ".147"}})
-        unknown = cost_sync._record("wb", {"vendorCode": "absent", "nmID": 66, "title": "New thing"})
+    def legacy_offer(self, card, kind, source, article=None, basis="create_article"):
+        value = dict(marketplace="ozon", product=card, kind=kind, basis=basis, suggested_article=article, fields={})
         with self.store.connect() as conn:
-            counts = cost_sync.publish(self.store, conn, "wb", {i["code"]: i for i in (current, unknown)})
-        self.assertEqual((counts["new"], counts["dimensions"]), (1, 1))
-        self.assertIsNone(self.store.resolve("absent"))
-        detected = self.store.inbox()
-        dimensions = next(p for p in detected if p["kind"] == "dimensions")
-        self.assertEqual(dimensions["fields"]["length_cm"]["marketplace"], "21")
-        new = next(p for p in detected if p["kind"] == "new")
-        cost_sync.apply(self.store, [new["id"]], "accept")
-        self.assertEqual(self.store.resolve("absent")["status"], "draft")
-        self.assertEqual(self.store.at("absent", None)["calculation"]["status"], "incomplete")
+            return conn.execute("INSERT INTO cost_inbox(fingerprint,market,status,at,data) VALUES(?, 'ozon','pending',?,?)",
+                                (source, "2026-10-01", cost_catalog._json(value))).lastrowid
+
+    def test_sync_and_legacy_pending_offers_only_show_unbound_articles(self):
+        current = cost_sync._record("ozon", dict(offer_id="300030", name="Changed", sku_candidates=["5215904379"]))
+        current["dimensions"] = {"length_cm": "21"}
+        unknown = cost_sync._record("ozon", dict(offer_id="300304", name="Крючки", sku_candidates=["42", "42"]))
+        for kind in ("new", "changed", "dimensions", "missing"):
+            self.legacy_offer(current, kind, kind)
+        self.legacy_offer(unknown, "new", "first")
+        self.legacy_offer(unknown, "new", "second")
+        self.assertEqual([p["product"]["code"] for p in self.store.inbox()], ["300304"])
+        records = {i["code"]: i for i in (current, unknown)}
+        cost_sync._merge_variant(records, cost_sync._record("ozon",
+            dict(offer_id="300304", name="Крючки", sku_candidates=["43"])))
+        with self.store.connect() as conn:
+            for _ in range(2):
+                cost_sync.publish(self.store, conn, "ozon", records)
+        page = cost_catalog.read(self.store, "cost_inbox", {"limit": 1})
+        self.assertEqual((page["total_items"], page["next_cursor"]), (1, None))
+        offer, = page["items"]
+        cost_sync.apply(self.store, [offer["id"]], "accept")
+        self.assertEqual({x["marketplace_id"] for x in self.store.resolve("300304")["links"]}, {"42", "43"})
+        self.assertEqual(self.store.inbox(), [])
+        self.assertEqual(self.store.resolve("300030")["name"], "Test product")
+
+    def test_legacy_variants_and_retired_links_do_not_duplicate_or_leak_to_exports(self):
+        for ident in ("42", "43"):
+            card = cost_sync._record("ozon", dict(offer_id="300304", name="Крючки", sku_candidates=[ident]))
+            card["links"].append(dict(marketplace="retired", code="obsolete", marketplace_id="11"))
+            card["photos"] = ["https://basket-03.wbbasket.ru/item.webp", "https://ir.ozone.ru/item.jpg"]
+            self.legacy_offer(card, "new", ident)
+        item, = self.store.inbox()
+        self.assertEqual(item["product"]["photos"], ["https://ir.ozone.ru/item.jpg"])
+        self.assertEqual([p["marketplace_id"] for p in item["product"]["links"]], ["42", "43"])
+        cost_sync.apply(self.store, [item["id"]], "accept")
+        self.assertEqual(self.store.inbox(), [])
+        with self.store.connect() as conn:
+            saved = conn.execute("SELECT data FROM cost_products WHERE article='300304'").fetchone()[0]
+            old = json.loads(saved)
+            old["links"].append(dict(marketplace="retired", code="obsolete", marketplace_id="11"))
+            conn.execute("UPDATE cost_products SET data=? WHERE article='300304'", (cost_catalog._json(old),))
+        self.assertNotIn("obsolete", self.store.csv_export())
+        self.assertEqual(self.store.resolve("300304")["links"], item["product"]["links"])
+        with self.store.connect() as conn:
+            self.assertIn("obsolete", conn.execute("SELECT data FROM cost_products WHERE article='300304'").fetchone()[0])
 
     def test_similar_titles_do_not_bind_variants_and_old_offers_are_safe(self):
         self.store.save_product(dict(article="300023", name="Светильник Бутон оранжевый", status="draft", links=[]), "2026-10-01")
         remote = cost_sync._record("ozon", dict(offer_id="300026", name="Светильник Бутон белый", sku_candidates=["42"]))
-        with self.store.connect() as conn:
-            cost_sync._offer(conn, "ozon", "new", "300023", remote, {}, "similar_title")
+        self.legacy_offer(remote, "new", "legacy", "300023", "similar_title")
         offer = next(i for i in self.store.inbox() if i["product"]["code"] == "300026")
         self.assertEqual((offer["suggested_article"], offer["basis"]), ("300026", "create_article"))
         self.assertEqual(cost_sync._suggest(remote, self.store.products()), (None, "no_unique_match"))
@@ -140,8 +173,7 @@ class CalculatorTests(unittest.TestCase):
     def test_old_similar_offer_does_not_overwrite_existing_article_without_explicit_target(self):
         self.store.save_product(dict(article="300026", name="Other", status="draft", links=[]), "2026-10-01")
         remote = cost_sync._record("ozon", dict(offer_id="300026", name="Lamp", sku_candidates=["42"]))
-        with self.store.connect() as conn:
-            cost_sync._offer(conn, "ozon", "new", "300030", remote, {}, "similar_article")
+        self.legacy_offer(remote, "new", "legacy", "300030", "similar_article")
         offer = next(i for i in self.store.inbox() if i["product"]["code"] == "300026")
         with self.assertRaises(cost_catalog.CatalogError):
             cost_sync.apply(self.store, [offer["id"]], "accept")
@@ -151,49 +183,23 @@ class CalculatorTests(unittest.TestCase):
 
     def test_duplicate_exact_codes_require_explicit_selection(self):
         remote = cost_sync._record("ozon", dict(offer_id="300026", name="Lamp", sku_candidates=["42"]))
-        products = [dict(article="one", links=[dict(code="300026")]),
-                    dict(article="two", links=[dict(code="300026")])]
+        products = [dict(article="one", links=[dict(marketplace="ozon", code="300026")]),
+                    dict(article="two", links=[dict(marketplace="ozon", code="300026")])]
         self.assertEqual(cost_sync._suggest(remote, products), (None, "conflicting_articles"))
 
-    def test_cross_market_proposals_replace_pending_duplicates_and_preserve_owner_decisions(self):
-        store = cost_catalog.Store(Path(self.folder.name) / "incoming.sqlite")
-        ozon = {code: cost_sync._record("ozon", dict(offer_id=code, name=name, sku_candidates=[sku]))
-                for code, name, sku in (("300200", "Ёлка", "12"), ("300030", "Салфетница «Вершина»", "13"),
-                                        ("a1", "Чаша", "14"), ("a2", "Чаша", "15"), ("ignored", "Скрытая", "16"))}
-        wb = {code: cost_sync._record("wb", dict(vendorCode=code, title=name, nmID=nm))
-              for code, name, nm in (("300200", "Ёлочка", 22), ("3000030", 'салфетница "Вершина"', 23),
-                                     ("b1", "Чаша", 24))}
-        with store.connect() as conn:
-            for market, cards in (("ozon", ozon), ("wb", wb)):
-                for card in cards.values():
-                    cost_sync._offer(conn, market, "new", None, card, {}, "no_unique_match")
-                cost_sync.publish(store, conn, market, cards, reconcile=False)
-        ignored = next(p for p in store.inbox() if p["product"]["code"] == "ignored")
-        cost_sync.apply(store, [ignored["id"]], "ignore")
-        with store.connect() as conn:
-            self.assertEqual(sum(cost_sync._reconcile_new(conn).values()), 5)
-        offers = store.inbox()
-        groups = {p["suggested_article"]: p for p in offers if len(p["marketplaces"]) == 2}
-        self.assertEqual({article: p["basis"] for article, p in groups.items()},
-                         {"300030": "same_catalog_title", "300200": "same_marketplace_code"})
-        self.assertEqual(len(offers), 5)
-        self.assertEqual(store.products(), [])
-        self.assertEqual([p["id"] for p in store.inbox("ignore")], [ignored["id"]])
-        self.assertEqual(len(store.inbox("superseded")), 7)
-        with store.connect() as conn:
-            self.assertEqual(sum(cost_sync._reconcile_new(conn).values()), 0)
-        self.assertEqual({p["id"] for p in store.inbox()}, {p["id"] for p in offers})
-        cost_sync.apply(store, [groups["300030"]["id"]], "accept")
-        self.assertEqual(store.resolve("3000030", "wb")["article"], "300030")
-        self.assertEqual(store.resolve("300030")["status"], "draft")
-        self.assertEqual(len(store.products()), 1)
-        self.assertEqual({(link["marketplace"], link["code"]) for link in store.resolve("300030")["links"]},
-                         {("ozon", "300030"), ("wb", "3000030")})
+    def test_ignored_article_stays_hidden_across_refresh(self):
+        card = cost_sync._record("ozon", dict(offer_id="A", name="Test"))
+        with self.store.connect() as conn:
+            cost_sync.publish(self.store, conn, "ozon", {"A": card})
+        offer, = self.store.inbox()
+        cost_sync.apply(self.store, [offer["id"]], "ignore")
+        with self.store.connect() as conn:
+            cost_sync.publish(self.store, conn, "ozon", {"A": dict(card, name="Updated")})
+        self.assertEqual(self.store.inbox(), [])
+        self.assertEqual(len(self.store.inbox("ignore")), 1)
 
     def test_provider_package_units_comparison_and_sync_status(self):
         ozon = {"offer_id": "300030", "name": "Test product", "sku_candidates": ["5215904379"]}
-        wb = {"vendorCode": "3000030", "title": "Test product", "nmID": 1294477629,
-              "dimensions": {"length": 19, "width": "5.00", "height": 7, "weightBrutto": ".1000"}}
         def gateway(name, args, credentials):
             if name == "market_api_read":
                 self.assertEqual(args["operation_id"], "ozon_product_attributes")
@@ -201,9 +207,8 @@ class CalculatorTests(unittest.TestCase):
                 return {"http_status": 200, "data": {"result": [
                     dict(offer_id="300030", depth=190, width=55, height=70, dimension_unit="mm",
                          weight="85.00", weight_unit="g"), dict(offer_id="other", weight=125, weight_unit="g")]}}
-            if name == "ozon_wrong_volume":
-                return {"items": [], "status": "ready", "complete": True}
-            return {"items": [ozon if name == "ozon_products" else wb], "complete": True}
+            self.assertEqual(name,"ozon_products")
+            return {"items":[ozon], "complete":True}
 
         app = SimpleNamespace(vault=object(), read_gateway=gateway)
         started = "2026-11-22T03:00:11+03:00"
@@ -219,11 +224,11 @@ class CalculatorTests(unittest.TestCase):
         self.assertIsNotNone(published["calculator_sync"]["finished_at"])
         self.assertEqual(published["calculator_sync"]["status"], "ready")
         self.assertEqual(published["calculator_sync"]["marketplaces"]["ozon"]["catalog_products_with_dimensions"], 1)
-        plans = {p["marketplace"]: p for p in published["items"]}
-        self.assertEqual(plans["ozon"]["product"]["dimensions"], {
+        self.assertEqual(published["items"], [])
+        with self.store.connect() as conn:
+            data = conn.execute("SELECT data FROM cost_market_snapshots WHERE market='ozon'").fetchone()[0]
+        self.assertEqual(json.loads(data)["dimensions"], {
             "length_cm": "19", "width_cm": "5.5", "height_cm": "7", "weight_g": "85"})
-        self.assertEqual(plans["wb"]["fields"]["weight_g"], {"calculator": "120", "marketplace": "100"})
-        self.assertEqual(plans["ozon"]["fields"]["weight_g"]["marketplace"], "85")
 
     def test_margin_and_supply_report_show_cost_availability_at_normal_entry_point(self):
         login = LoginApp(str(Path(self.folder.name) / "login.sqlite3"), "s" * 40, "https://test.example")
@@ -232,7 +237,7 @@ class CalculatorTests(unittest.TestCase):
                 {"marketplace": "ozon", "sold_units": 4, "currency": "RUB",
                  "amounts": {"gross_sales": "1500"}, "net_after_expenses": {"amount": "1300", "complete": True},
                  "marketplace_total": {"ship_by_destination_after_min_batch": 4}},
-                {"marketplace": "wb", "sold_units": 0, "currency": "RUB",
+                    {"marketplace": "ozon", "sold_units": 0, "currency": "RUB",
                  "marketplace_total": {"ship_by_destination_after_min_batch": None}},
             ]}
         portal = Portal(login, Vault(self.vault_path, b"v" * 32), "f" * 64, gateway=gateway,
@@ -361,7 +366,7 @@ class CalculatorTests(unittest.TestCase):
                 self.store, "300030", {"a": str(self.initial), "b": str(other)}))
 
     def test_partial_margin_is_marked_as_estimate(self):
-        row = {"marketplace": "wb", "currency": "RUB", "sold_units": 1,
+        row = {"marketplace": "ozon", "currency": "RUB", "sold_units": 1,
                "net_after_expenses": {"amount": 55, "complete": False}}
         cost_integration.enrich(self.store, "unit_economics", {"month": "2026-09"},
                                 self.store.resolve("300030"), {"items": [row]})
@@ -377,7 +382,7 @@ class CalculatorTests(unittest.TestCase):
         self.assertEqual(cost_catalog.display("0"), "0.00")
         self.assertEqual(cost_catalog.display("9" * 35 + ".995"), "1" + "0" * 35 + ".00")
         for currency, units, expected in (("USD", 1, "settlement_currency_mismatch"), ("RUB", 0, "no_sold_units")):
-            row = {"marketplace": "wb", "currency": currency, "sold_units": units,
+            row = {"marketplace": "ozon", "currency": currency, "sold_units": units,
                    "net_after_expenses": {"amount": 55, "complete": True}}
             result = cost_integration.enrich(self.store, "unit_economics", {"month": "2026-09"},
                                              self.store.resolve("300030"), {"items": [row]})
@@ -743,7 +748,7 @@ class CalculatorTests(unittest.TestCase):
                   "revision": str(original["revision"]), "name": "Новая <чаша>", "status": "active",
                   "effective": "2026-11-24", "comment": "Не потерять & проверить",
                   "photos": "https://example.org/photo.jpg?x=1&y=2",
-                  "link_market": ["ozon", "wb"], "link_code": ["300030", "3000030"],
+                  "link_market": ["ozon", "site"], "link_code": ["300030", "3000030"],
                   "link_id": ["5215904379", "1294477629"],
                   "part_name": ["Корпус", "Крепление"], "part_count": ["1", "2"],
                   "part_printer": ["f1", "f1"], "part_hours": ["ошибка", "0.3"],

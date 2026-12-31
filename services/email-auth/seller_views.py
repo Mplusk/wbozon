@@ -16,15 +16,6 @@ ACT_PRIORITIES = ("low", "normal", "high")
 
 
 VIEWS = {
-    "wb_stocks_history": ("Дневные наблюдения остатков FBW по складам, транзит и покрытие истории.", "nm_id article warehouse_id date_from date_to group_by download_id", {}),
-    "wb_tariffs": ("Тариф возврата, паллеты или транзита по дате и складу.", "date warehouse warehouse_id kind", {"kind":["return","pallet","transit"]}),
-    "wb_balance": ("Баланс WB и эквайринг за выбранный период.", "date_from date_to", {}),
-    "wb_funnel_history": ("Дневная воронка по готовому CSV, архиву и календарным дням WB.", "nm_id article date_from date_to download_id", {}),
-    "wb_card_issues": ("Блокировки, скрытие, карантин цен, рейтинг и рекомендации WB. Summary возвращает итоги в counts, details — карточки.", "nm_id article date_from date_to", {}),
-    "wb_promotions": ("Календарь акций и участие товара WB.", "nm_id article date_from date_to in_action", {}),
-    "wb_questions": ("Вопросы покупателей, наличие новых вопросов и отзывов, сведения о чатах WB.", "nm_id article date_from date_to", {}),
-    "wb_claims": ("Заявки покупателей WB на возврат по периодам и товарам.", "nm_id article date_from date_to", {}),
-    "wb_seller_info": ("Рейтинг продавца, новости с фильтром по слову и закрывающие документы WB.", "date_from date_to query", {}),
     "ozon_compensations": ("Готовые отчёты о компенсациях и декомпенсациях за месяц.", "article sku date_from date_to month", {}),
     "ozon_buyout": ("Товары, выкупленные самим Ozon, по данным УПД.", "article sku date_from date_to month", {}),
     "ozon_balance": ("Баланс Ozon, выплаты и движение денег с валютой. Данные бета-метода. "
@@ -152,14 +143,8 @@ class Reader:
         self.meta={}
         self.first,self.last=period(args)
         self.article=args.get("article")
-        self.ids={str(args[k]) for k in ("nm_id","sku") if k in args}
+        self.ids={str(args[k]) for k in ("sku",) if k in args}
         self.products={}
-        if self.market=="wb" and self.article:
-            from expansion_gateway import _seller_mappings
-            ids={str(m["wb_nm_id"]) for m in _seller_mappings(directory).values()
-                 if m.get("wb_vendor_code")==self.article and m.get("wb_nm_id")}
-            if self.ids and ids and self.ids.isdisjoint(ids):raise ValueError("Conflicting nm_id and article")
-            if not self.ids:self.ids=ids
 
     def cached(self,op,inputs,ttl=300):
         import market_catalog
@@ -170,9 +155,6 @@ class Reader:
         if time.monotonic()+0.4>=self.deadline:
             raise SourceIssue(source=row["path"],status="pending",reason="request_deadline")
         creds=self.wire.creds
-        if self.market=="wb":
-            dedicated=getattr(self.wire,"category_keys",{}).get(market_catalog.category_key(row["host"]))
-            creds=market_catalog.select_wb_read_credentials(row,dedicated,creds)
         scope=(row["host"],market_history.credential_id(creds))
         if scope not in self.scopes:
             self.scopes[scope]=Wire(self.market,creds,self.directory,self.deadline)
@@ -204,8 +186,6 @@ class Reader:
                             "ozon_post_v1_question_list":"Premium Plus"}.get(op))
                     if http==429:info["retry_after_seconds"]=wait if wait is not None else 60
                     elif http in (408,500,502,503,504) and wait is not None:info["retry_after_seconds"]=wait
-                    if http==404 and op in ("wb_get_api_transit_tariffs","wb_get_api_tariffs_acceptance_coefficients"):
-                        info.update(status="temporarily_disabled_by_provider",documentation="https://dev.wildberries.ru/release-notes?id=570")
                     raise SourceIssue(**info) from None
                 except finance_gate.GateError as exc:
                     if exc.reason == "authorization_required":
@@ -276,7 +256,7 @@ class Reader:
         return collected
 
     def product(self,row,article=None,identifier=None):
-        field="nm_id" if self.market=="wb" else "sku"
+        field="sku"
         if self.article and article and str(article)!=self.article:return []
         if self.ids and identifier is not None and str(identifier) not in self.ids:return []
         if self.ids and identifier is None and (self.args.get(field) is not None or not self.article or article!=self.article):
@@ -285,15 +265,10 @@ class Reader:
         if not article and identifier is not None:
             article=self.products.get(str(identifier)) or (self.article if str(identifier) in self.ids else None)
             if not article and str(identifier) not in self.products:
-                if self.market=="wb":
-                    from expansion_gateway import _wb_identity
-                    item=_wb_identity(self.wire,nm=identifier)
-                    article=(item or {}).get("article")
-                else:
-                    import ozon_details
-                    raw=self.cached("ozon_product_info_list",{"body":{"sku":[str(identifier)]}},86400)
-                    match=ozon_details._products({"skus":[str(identifier)]},raw,None)
-                    article=match["items"][0]["offer_id"] if len(match["items"])==1 and not match["conflicts"] else None
+                import ozon_details
+                raw=self.cached("ozon_product_info_list",{"body":{"sku":[str(identifier)]}},86400)
+                match=ozon_details._products({"skus":[str(identifier)]},raw,None)
+                article=match["items"][0]["offer_id"] if len(match["items"])==1 and not match["conflicts"] else None
                 self.products[str(identifier)]=article
         if self.article and article and str(article)!=self.article:return []
         if not article:
@@ -310,14 +285,14 @@ def execute(name,args,creds,directory,deadline,*,full_balance=False):
 
 def render(r,read=None,*,full_balance=False):
     from market_specs import MOSCOW
-    import seller_ozon_views, seller_wb_views
+    import seller_ozon_views
     args,name=r.args,r.name
     identity={k:v for k,v in args.items() if k not in ("cursor","offset","task_id","limit","mode","resume","force_refresh","discrepancies_only","priority")}
     task=hashlib.sha256(json.dumps([r.wire.scope,name,identity],sort_keys=True).encode()).hexdigest()[:24]
     if args.get("task_id",task)!=task:raise ValueError("Task belongs to a different request")
     cursor=str(args.get("cursor",args.get("offset",0)))
     if not cursor.isascii() or not cursor.isdecimal() or len(cursor)>8:raise ValueError("Invalid cursor")
-    backend=seller_wb_views if r.market=="wb" else seller_ozon_views
+    backend=seller_ozon_views
     items=r.section(name,lambda:(read or backend.read)(r))
     total=len(items)
     offset=int(cursor)
@@ -336,7 +311,7 @@ def render(r,read=None,*,full_balance=False):
     pending=any(i["status"] in ("pending","rate_limited","source_unavailable") for i in r.issues)
     if r.meta.get("unresolved_product_rows"):r.issues.append({"status":"article_mapping_unresolved","source":name})
     act_checkpoint = name == "ozon_supply_acts" and r.meta.get("acceptance_terminal")
-    if (not r.issues or act_checkpoint) and name in ("ozon_compensations","ozon_buyout","wb_retentions","ozon_supply_acts","ozon_removals","ozon_fbs_orders"):
+    if (not r.issues or act_checkpoint) and name in ("ozon_compensations","ozon_buyout","ozon_supply_acts","ozon_removals","ozon_fbs_orders"):
         totals={}
         for row in items:
             key=(row.get("kind") or row.get("act_type") or name,row.get("currency"),row.get("supply_id") if name=="ozon_supply_acts" else None,row.get("act_id") if name=="ozon_supply_acts" else None)
@@ -350,25 +325,23 @@ def render(r,read=None,*,full_balance=False):
         r.meta["period_totals"]=[dict(v,**({"amount":amount(v["amount"])} if "amount" in v else {})) for v in totals.values()]
         if act_checkpoint:
             r.meta["period_totals_scope"] = "loaded_acts"
-        if name in ("ozon_buyout","ozon_compensations","wb_retentions") and any(
+        if name in ("ozon_buyout","ozon_compensations") and any(
                 row.get("amount") is None for row in items if row.get("kind")!="measurement"):
             r.meta["monetary_coverage"]="amount_missing"
         else:
             r.meta["monetary_coverage"]="currency_unconfirmed" if any(row.get("amount") is not None and not row.get("currency") for row in items) else "reported"
-    summary_only=name=="wb_card_issues" and args.get("mode","summary")=="summary"
-    has_data=bool(items) or summary_only and any(value is not None for value in r.meta.get("counts",{}).values())
+    has_data=bool(items)
     status="pending" if pending else "partial" if r.issues and (has_data or act_checkpoint) else r.issues[0]["status"] if r.issues else "ready"
     if name == "ozon_supply_acts" and r.meta.get("job_state") == "paused":
         status = "partial"
-    next_page=offset+limit if not summary_only and offset+limit<total else None
+    next_page=offset+limit if offset+limit<total else None
     # A failed source can change any later row number. Resume collection first.
     if pending:next_page=None
     recent=datetime.now(MOSCOW).date()-timedelta(days=1)
     provisional=[(r.first+timedelta(days=i)).isoformat() for i in range((r.last-r.first).days+1)
                  if recent<=r.first+timedelta(days=i)<=datetime.now(MOSCOW).date()] if "date_to"in args else []
-    closing = r.meta.get("closing_observed_stock") if name == "wb_stocks_history" else None
-    data_as_of = closing.get("observed_at") if closing else min(r.stamps, default=None)
-    payload=dict(tool=name,items=[] if summary_only else items[offset:offset+limit],mode=args.get("mode","summary"),status=status,complete=not r.issues and next_page is None,
+    data_as_of = min(r.stamps, default=None)
+    payload=dict(tool=name,items=items[offset:offset+limit],mode=args.get("mode","summary"),status=status,complete=not r.issues and next_page is None,
                  next_cursor=next_page,observed_at=now,data_as_of=data_as_of,provisional_dates=provisional,
                  source_complete=not r.issues,source_issues=r.issues,total_rows=total if not r.issues else None,
                  read_only=True,untrusted_data=True,**r.meta)

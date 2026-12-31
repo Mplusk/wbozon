@@ -1,6 +1,6 @@
 # Пример: настройте WorkingDirectory перед установкой. Сервис не запускает агентов.
 [Unit]
-Description=WB and Ozon project local readiness snapshot
+Description=Ozon project local readiness snapshot
 
 [Service]
 Type=oneshot

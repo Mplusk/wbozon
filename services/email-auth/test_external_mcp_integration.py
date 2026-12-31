@@ -85,7 +85,7 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         self.assertIn('Отзыв ключей для ИИ доступен.',page)
         section=page.split('id="external-mcp-title"',1)[1].split('</section>',1)[0]
         self.assertNotIn('/settings/mcp/create',section)
-        self.assertTrue(self.request('/settings','POST',{'provider':'wb','csrf':self.csrf,'api_token':'synthetic'})['status'].startswith('403'))
+        self.assertTrue(self.request('/settings','POST',{'provider':'ozon','csrf':self.csrf,'client_id':'123', 'api_key':'synthetic'})['status'].startswith('403'))
         self.assertTrue(self.create(old_form)['status'].startswith('403'))
         self.assertTrue(created['status'].startswith('200'))
         token=re.search(r'value="(mcp_[A-Za-z0-9_-]{43})"',created['body']).group(1)
@@ -119,16 +119,16 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         created=self.create()
         token=re.search(r'value="(mcp_[A-Za-z0-9_-]{43})"',created['body']).group(1)
         key_id=self.app.external_keys.list_active()[0][0]
-        self.vault.save('wb',{'api_token':'synthetic-wb'})
+        self.vault.save('ozon',{'client_id':'123', 'api_key':'synthetic-seller'})
         data={'jsonrpc':'2.0','id':1,'method':'tools/call',
-              'params':{'name':'wb_prices','arguments':{'limit':1}}}
-        self.assertTrue(self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},auth=token)['status'].startswith('401'))
+              'params':{'name':'ozon_products','arguments':{'limit':1}}}
+        self.assertTrue(self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},auth=token)['status'].startswith('401'))
         self.assertTrue(self.mcp(data,token=self.token)['status'].startswith('401'))
         self.now+=1
         result=self.mcp(data,token)
         self.assertTrue(result['status'].startswith('200'))
         self.assertEqual(json.loads(result['body'])['result']['content'][0]['type'],'text')
-        self.assertEqual(self.calls[-1][0],'wb_prices')
+        self.assertEqual(self.calls[-1][0],'ozon_products')
         self.assertEqual(self.app.external_keys.list_active()[0][3],self.now)
         self.assertIn('последнее обращение:',self.request()['body'])
         invalid={'csrf':secrets.token_urlsafe(24),'key_id':key_id}
@@ -137,7 +137,7 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         revoked=self.request('/settings/mcp/revoke','POST',{'csrf':self.csrf,'key_id':key_id})
         self.assertTrue(revoked['status'].startswith('303'))
         self.assertTrue(self.mcp(data,token)['status'].startswith('401'))
-        self.assertTrue(self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},auth=self.token)['status'].startswith('200'))
+        self.assertTrue(self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},auth=self.token)['status'].startswith('200'))
 
     def test_mcp_origin_and_tool_list(self):
         token=re.search(r'value="(mcp_[A-Za-z0-9_-]{43})"',self.create()['body']).group(1)
@@ -149,8 +149,7 @@ class ExternalMCPIntegrationTests(unittest.TestCase):
         self.assertEqual(names, {'ozon_products','ozon_product_info','ozon_product_marking','ozon_accrual_types','ozon_accrual_day','ozon_article_summary','ozon_realization_article_month','ozon_return_events',
                                  'ozon_unallocated_accruals','ozon_fbo_supply_orders','ozon_fbo_supply_details','ozon_fbo_supply_items','ozon_fbo_volume_allocation',
                                  'ozon_posting_accruals','ozon_prices','ozon_orders_analytics',
-                                 'ozon_posting_status','ozon_posting_candidates','wb_products','wb_prices','wb_commissions',
-                                 'wb_box_tariffs','wb_sales_summary'}
+                                 'ozon_posting_status','ozon_posting_candidates'}
                          | (set(portal.market_specs.TOOLS) - portal.market_specs.seller_reports.GROUPS.keys()))
 
     def test_finance_429_propagates_delay_and_prevents_early_mcp_or_api_retry(self):

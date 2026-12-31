@@ -27,8 +27,8 @@ class DesignTests(unittest.TestCase):
         try:
             r=x.request();self.assertEqual(r['headers']['Content-Security-Policy'],CSP)
             self.assertEqual(r['headers']['Referrer-Policy'],'strict-origin')
-            self.assertIn('market-card ozon',r['body']);self.assertIn('market-card wb',r['body'])
-            self.assertEqual(r['body'].count('action="/settings"'),5)
+            self.assertIn('market-card ozon',r['body'])
+            self.assertEqual(r['body'].count('action="/settings"'),3)
             self.assertIn('id="avito-secret"',r['body'])
             self.assertIn('id="performance-client_secret"',r['body'])
             self.assertNotIn('unsafe-inline',r['headers']['Content-Security-Policy'])
@@ -43,15 +43,4 @@ class DesignTests(unittest.TestCase):
             self.assertIn('auth-layout',r['body']);self.assertIn('label for="login-email"',r['body'])
             self.assertEqual(r['headers']['Content-Security-Policy'],CSP)
             self.assertIn('action="/auth/request"',r['body'])
-        finally:x.tearDown()
-
-    def test_lookup_input_matches_shared_control_style(self):
-        self.assertIn('input[type=text]{',CSS)
-        x=test_portal.Tests();x.setUp()
-        try:
-            x.save()
-            page=x.request()['body']
-            self.assertIn('<input id="wb-lookup-id" type="text" name="nm_id"',page)
-            self.assertIn('inputmode="numeric"',page)
-            self.assertIn('maxlength="19"',page)
         finally:x.tearDown()

@@ -89,7 +89,7 @@ class NumberedReportTests(unittest.TestCase):
         value = report.project_response(ARGS, {'reports': [
             {'number': 'R-1', 'from': '2026-11-01', 'to': '2026-11-30'}]}, CREDS)
         result = market_composites.accounting({'month': '2026-11'}, {'ozon': object()},
-                                              {'ozon_offer_id': '0030'}, None,
+                                              {'ozon_offer_id': '0030'},
                                               lambda *_: value)
         self.assertIsNone(result['items'][0]['sold_units'])
         self.assertIsNone(result['items'][0]['net_after_expenses']['amount'])

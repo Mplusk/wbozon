@@ -28,29 +28,13 @@ class Tests(unittest.TestCase):
         e.update(headers or {});result={}
         def start(status,hs):result.update(status=status,headers=dict(hs))
         result['body']=b''.join(self.app(e,start)).decode();return result
-    def save(self,**kw):return self.request(method='POST',data={'provider':'wb','csrf':self.csrf,'api_token':'test-secret-value'},**kw)
+    def save(self,**kw):return self.request(method='POST',data={'provider':'ozon','csrf':self.csrf,'client_id':'123', 'api_key':'test-secret-value'},**kw)
     def test_anonymous_settings(self): self.assertTrue(self.request(cookie=False)['status'].startswith('401'))
     def test_save_encrypted_and_never_echo(self):
         self.assertTrue(self.save()['status'].startswith('200'))
-        self.assertEqual(self.vault.read('wb')['api_token'],'test-secret-value')
+        self.assertEqual(self.vault.read('ozon')['api_key'],'test-secret-value')
         with open(self.vault.path,'rb') as f:self.assertNotIn(b'test-secret-value',f.read())
         self.assertNotIn('test-secret-value',self.request()['body'])
-    def test_feed_interval_follows_the_key_selected_from_a_fallback_category(self):
-        def save_fallback(token):
-            response = self.request(method='POST', data={'csrf':self.csrf,'provider':'wb_content','api_token':token})
-            self.assertTrue(response['status'].startswith('200'), response['status'])
-            return market_transport.Wire('wb', {'api_token':token}, self.app.finance_gate_dir, time.monotonic()+5)
-
-        old = save_fallback('synthetic-category-first')
-        def legacy_slot(wire):
-            return market_transport._id([wire.scope, market_transport.WB_FEED_HOST, market_transport.WB_FEED_PATH])
-        expiry = time.time()+300
-        with old.db() as db:
-            db.execute("UPDATE quota SET until_at=? WHERE k=?", (expiry,legacy_slot(old)))
-        new = save_fallback('synthetic-category-next')
-        with new.db() as db:
-            migrated, = db.execute("SELECT until_at FROM quota WHERE k=?", (legacy_slot(new),)).fetchone()
-        self.assertEqual(migrated, expiry)
     def test_csrf_and_origin(self):
         self.assertTrue(self.save(origin=False)['status'].startswith('403'))
         self.csrf='é'*32;self.assertTrue(self.save()['status'].startswith('403'))
@@ -67,40 +51,40 @@ class Tests(unittest.TestCase):
         self.now+=43201;self.assertTrue(self.request()['status'].startswith('401'))
     def test_login_home_useful(self):self.assertEqual(self.request(path='/')['headers']['Location'],'/settings')
     def test_sites_header_not_authentication(self):
-        r=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},headers={'HTTP_OAI_AUTHENTICATED_USER_ID':'owner'})
+        r=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},headers={'HTTP_OAI_AUTHENTICATED_USER_ID':'owner'})
         self.assertTrue(r['status'].startswith('401'));self.assertFalse(self.calls)
     def test_api_success(self):
-        self.save();r=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{'limit':1}},auth=self.token,cookie=False,origin=False)
+        self.save();r=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{'limit':1}},auth=self.token,cookie=False,origin=False)
         self.assertTrue(r['status'].startswith('200'));self.assertEqual(len(self.calls),1)
     def test_no_dynamic_url_or_write(self):
-        for operation,args in [('wb_prices',{'url':'http://127.0.0.1'}),('wb_delete',{}),('wb_prices',{'limit':True})]:
+        for operation,args in [('ozon_products',{'url':'http://127.0.0.1'}),('ozon_delete',{}),('ozon_products',{'limit':True})]:
             r=self.request('/api/read','POST',{'operation':operation,'arguments':args},auth=self.token)
             self.assertTrue(r['status'].startswith('400'))
         self.assertFalse(self.calls)
     def test_unknown_config_not_calls(self):
-        r=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},auth=self.token)
+        r=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},auth=self.token)
         self.assertTrue(r['status'].startswith('409'));self.assertFalse(self.calls)
     def test_tampered_ciphertext_closed(self):
         self.save()
         with sqlite3.connect(self.vault.path) as c:c.execute("UPDATE vault SET blob=?",(b'bad'*32,))
-        r=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},auth=self.token)
+        r=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},auth=self.token)
         self.assertTrue(r['status'].startswith('502'));self.assertFalse(self.calls)
     def test_api_rate_limit(self):
-        data={'operation':'wb_prices','arguments':{}}
+        data={'operation':'ozon_products','arguments':{}}
         for _ in range(30):self.request('/api/read','POST',data,auth=self.token)
         self.assertTrue(self.request('/api/read','POST',data,auth=self.token)['status'].startswith('429'))
     def test_wrong_key_no_decryption(self):
         self.save();other=Vault(self.vault.path,secrets.token_bytes(32))
-        with self.assertRaises(Exception):other.read('wb')
+        with self.assertRaises(Exception):other.read('ozon')
     def test_body_limit(self):
         self.assertTrue(self.request(method='POST',data={'x':'x'*4096})['status'].startswith('400'))
     def test_header_injection_rejected(self):
-        r=self.request(method='POST',data={'provider':'wb','csrf':self.csrf,'api_token':'abc\r\nInjected: x'})
+        r=self.request(method='POST',data={'provider':'ozon','csrf':self.csrf,'client_id':'123', 'api_key':'abc\r\nInjected: x'})
         self.assertTrue(r['status'].startswith('400'));self.assertFalse(self.vault.present())
     def test_api_error_does_not_leak(self):
         self.save()
         def bad(*a):raise RuntimeError('test-secret-value')
-        self.app.gateway=bad;r=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}},auth=self.token)
+        self.app.gateway=bad;r=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}},auth=self.token)
         self.assertNotIn('test-secret-value',r['body'])
 
 if __name__=='__main__':unittest.main()

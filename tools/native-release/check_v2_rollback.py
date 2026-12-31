@@ -95,6 +95,12 @@ OZON_PAGES_MODULES = {
     'market_cooldown.py': (OZON_QUOTA_TRACE_MODULES['market_cooldown.py'][1],
                            '4cfde5180904dcb635a32d638477286d64a61cca00db3625a9910fae5a92db36'),
 }
+OZON_ONLY_CANDIDATE = '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627'
+OZON_ONLY_MODULES = {
+    'finance_gate.py': OZON_PAGES_MODULES['finance_gate.py'],
+    'market_cooldown.py': (OZON_PAGES_MODULES['market_cooldown.py'][1],
+                           'b0b1345b808e122b014d273514aa09f117644040724d4a18d2a91f00592c4faf'),
+}
 NEW_TOOLS = frozenset((
     'article_map', 'unit_economics', 'sales_drop_check', 'mcp_health',
     'ozon_stocks_analytics', 'ozon_turnover', 'ozon_delivery_time',
@@ -163,7 +169,9 @@ def assert_next_sources(deployed, candidate, candidate_ref, root, expected_paren
                             modules == OZON_QUOTA_TRACE_MODULES)
         ozon_pages = (old_hash == OZON_QUOTA_TRACE_CANDIDATE and new_hash == OZON_PAGES_CANDIDATE and
                       modules == OZON_PAGES_MODULES)
-        if not (historic or waf_retry or ozon_quota_bridge or ozon_quota_active or ozon_quota_trace or ozon_pages):
+        ozon_only = (old_hash == OZON_PAGES_CANDIDATE and new_hash == OZON_ONLY_CANDIDATE and
+                     modules == OZON_ONLY_MODULES)
+        if not (historic or waf_retry or ozon_quota_bridge or ozon_quota_active or ozon_quota_trace or ozon_pages or ozon_only):
             raise AssertionError('next candidate changed unreviewed shared cooldown modules')
     return old_hash, new_hash
 
@@ -321,7 +329,8 @@ def state_child():
         app.vault.save('ozon', CREDS)
         _, token = app.external_keys.create('synthetic client', 'r' * 22, NOW)
         (data / 'synthetic-key').write_text(token, encoding='ascii')
-        app.vault.record_bridge_activity('bridge', 'wb_prices', 'ok', NOW)
+        operation = 'wb_prices' if (Path.cwd() / 'wb_mcp.py').exists() else 'ozon_prices'
+        app.vault.record_bridge_activity('bridge', operation, 'ok', NOW)
     token = (data / 'synthetic-key').read_text(encoding='ascii')
     if app.vault.read('ozon') != CREDS:
         raise AssertionError('vault did not survive release change')
@@ -556,6 +565,17 @@ OZON_CARGO_READ = frozenset(('ozon_supply_cargoes',))
 
 def check_v2_tool_transition(before_names, after_names):
     before_names, after_names = set(before_names), set(after_names)
+    # Pin both complete inventories for the one retirement transition.
+    def tool_digest(names):
+        return hashlib.sha256('\n'.join(sorted(names)).encode('ascii')).hexdigest()
+    old_digest = '5b26bba2eb011e4d3dd88adb80638700fe5a2573283b2d57fa19fd86fca68341'
+    new_digest = 'e4dab8f4050b945428e983a21d6b153f8aafa6a2234ce71e553dcb83b62a0973'
+    if tool_digest(before_names) == new_digest:
+        if before_names != after_names:
+            raise AssertionError('unexpected change after provider retirement')
+        return
+    if tool_digest(before_names) == old_digest and tool_digest(after_names) == new_digest:
+        return
     removed = before_names - after_names
     if (len(before_names - SELLER_GROUPS - V3_SELLER_VIEWS - CALCULATOR_TOOLS - OZON_MARKING_TOOLS - OZON_REVIEW_READS - OZON_DEVELOPMENT_READS - OZON_SUPPLY_READS - OZON_REVIEW_INBOX - OZON_PROMOTION_PREVIEW - OZON_REALIZATION_REPORTS - OZON_CARGO_READ) != 58
             or removed not in (frozenset(), SELLER_GROUPS)):
@@ -899,14 +919,14 @@ def check_cooldowns(python, old, new, root):
              ('old-wire-new-wire', old, 'wire', new, 'wire'),
              ('new-wire-old-wire', new, 'wire', old, 'wire'))
     for label, source, source_mode, target, target_mode in pairs:
-        for provider in ('ozon', 'wb'):
+        for provider in (('ozon', 'wb') if (new / 'wb_mcp.py').is_file() else ('ozon',)):
             for reply in ('known429', 'unknown429', 'crash'):
                 data = root / (label + '-' + provider + '-' + reply)
                 data.mkdir(mode=0o700)
                 replay._exercise(python, source, source_mode, target, target_mode, data, provider, reply)
         print('PASS', label, 'known/unknown 429, worker death, clock/boot and credential changes', flush=True)
     for label, source, target in (('forward', old, new), ('rollback', new, old)):
-        for provider in ('wb', 'performance'):
+        for provider in (('wb', 'performance') if (new / 'wb_mcp.py').is_file() else ('performance',)):
             data = root / ('submission-' + label + '-' + provider)
             data.mkdir(mode=0o700)
             check_submissions(python, source, target, data, provider)
@@ -917,7 +937,7 @@ def check_cooldowns(python, old, new, root):
                 limited = root / ('submission-limit-' + label + '-' + provider + '-' + reply)
                 limited.mkdir(mode=0o700)
                 check_submission_429(python, source, target, limited, provider, reply)
-    print('PASS WB/Performance submission 429, unknown outcomes and confirmed task reuse', flush=True)
+    print('PASS active submissions 429, unknown outcomes and confirmed task reuse', flush=True)
 
 
 def check_pairs(python, pairs, root):
@@ -934,7 +954,8 @@ def check_pairs(python, pairs, root):
         check_state(python, source, target, pair_root, previous_is_v2=previous_is_v2)
         check_finance(python, source, target, pair_root)
         check_cooldowns(python, source, target, pair_root)
-        check_category_wire(python, source, target, pair_root)
+        if (target / 'wb_mcp.py').is_file():
+            check_category_wire(python, source, target, pair_root)
         print('PASS complete offline recovery pair', label, flush=True)
 
     # Each pair uses its own directory and subprocesses; source releases remain read-only.

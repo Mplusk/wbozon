@@ -98,7 +98,6 @@ def _csv(raw, allowed, filename=None, period=None):
         item = {
             "sku": sku,
             "article": None,
-            "nm_id": None,
             "date": day,
             "views": _numeric(col("показы")),
             "clicks": _numeric(col("клики")),

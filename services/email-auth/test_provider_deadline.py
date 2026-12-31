@@ -21,7 +21,7 @@ class ProviderDeadlineTests(unittest.TestCase):
             with patch('portal.PROVIDER_WORKER', str(worker)), patch.dict(os.environ, {'MCP_PREPARE_MARKET_WORKERS':'0'}):
                 started = time.monotonic()
                 with self.assertRaises(TimeoutError):
-                    provider_read('wb_funnel_history', {}, {'api_token':'synthetic'},
+                    provider_read('ozon_fbs_orders', {}, {'client_id':'123', 'api_key':'synthetic'},
                                   report_mappings={}, report_deadline=started + 0.6)
                 self.assertLess(time.monotonic() - started, 2.5)
 
@@ -36,7 +36,7 @@ class ProviderDeadlineTests(unittest.TestCase):
                   patch.dict(os.environ, {'MCP_PREPARE_MARKET_WORKERS':'1'})):
                 started = time.monotonic()
                 with self.assertRaises(TimeoutError):
-                    provider_read('wb_questions', {}, {'api_token':'synthetic'})
+                    provider_read('ozon_promotions', {}, {'client_id':'123', 'api_key':'synthetic'})
                 self.assertLess(time.monotonic() - started, 1.5)
             self.assertFalse(marker.exists())
 
@@ -61,7 +61,7 @@ sys.argv = [path, '--provider-worker', *sys.argv[2:]]
 runpy.run_path(path, run_name='__main__')
 """
         ozon = {'client_id':'8123', 'api_key':'synthetic-private-key'}
-        reads = [('wb_prices', {'limit':1}, {'api_token':'synthetic-private-key'}),
+        reads = [('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-private-key'}),
                  ('ozon_products', {'limit':1,'include_identity':False}, ozon),
                  ('market_api_read', {'operation_id':'ozon_product_list','input':{'body':{'limit':1}}}, ozon)]
         for tool, arguments, credentials in reads:
@@ -87,7 +87,7 @@ os.write(1, b'R')
 request = json.load(sys.stdin)
 if request['args']['limit'] == 2:
     time.sleep(5)
-print(json.dumps({'kind':'ok','result':{'private':request['creds']['api_token']=='test-private'}}))
+print(json.dumps({'kind':'ok','result':{'private':request['creds']['api_key']=='test-private'}}))
 """
         with tempfile.TemporaryDirectory() as tmp:
             worker = Path(tmp)/'worker.py'
@@ -95,12 +95,12 @@ print(json.dumps({'kind':'ok','result':{'private':request['creds']['api_token']=
             with (patch.dict(os.environ, {'MCP_PREPARE_MARKET_WORKERS':'1'}),
                   patch('portal.PROVIDER_WORKER',str(worker)), patch('portal.PROVIDER_STARTUP_SECONDS',10),
                   patch('portal.PROVIDER_DEADLINE_SECONDS',0.4)):
-                for operation in ('wb_prices', 'supply_plan', 'unit_economics', 'wb_supplies',
-                                  'ozon_sku_daily', 'wb_funnel', 'archive_market_day'):
+                for operation in ('ozon_products', 'supply_plan', 'unit_economics', 'ozon_supply_orders',
+                                  'ozon_sku_daily', 'ozon_funnel_daily', 'archive_market_day'):
                     with self.subTest(operation=operation):
-                        self.assertEqual(provider_read(operation,{'limit':1},{'api_token':'test-private'}),{'private':True})
+                        self.assertEqual(provider_read(operation,{'limit':1},{'client_id':'123', 'api_key':'test-private'}),{'private':True})
                 with self.assertRaises(TimeoutError):
-                    provider_read('wb_prices',{'limit':2},{'api_token':'test-private'})
+                    provider_read('ozon_products',{'limit':2},{'client_id':'123', 'api_key':'test-private'})
 
     @unittest.skipUnless(os.name=='posix', 'native Linux worker readiness pipe')
     def test_unready_worker_never_receives_payload(self):
@@ -112,7 +112,7 @@ print(json.dumps({'kind':'ok','result':{'private':request['creds']['api_token']=
             with (patch.dict(os.environ, {'MCP_PREPARE_MARKET_WORKERS':'1'}),
                   patch('portal.PROVIDER_WORKER',str(worker)), patch('portal.PROVIDER_STARTUP_SECONDS',0.3)):
                 with self.assertRaises(TimeoutError):
-                    provider_read('wb_prices',{'limit':1},{'api_token':'test-private'})
+                    provider_read('ozon_products',{'limit':1},{'client_id':'123', 'api_key':'test-private'})
             self.assertFalse(marker.exists())
 
     def test_real_child_serializes_provider_outcomes(self):
@@ -126,7 +126,7 @@ scenario = {scenario!r}
 class Response:
     def __enter__(self): return self
     def __exit__(self,*args): pass
-    def read(self,limit): return json.dumps({{'data':{{'listGoods':[{{'nmID':1,'vendorCode':'synthetic-secret' if scenario == 'unsafe_identifier' else 'safe-code','currencyIsoCode4217':'synthetic-secret'}}]}}}}).encode() if scenario in ('ok','unsafe_identifier') else b'invalid-json'
+    def read(self,limit): return json.dumps({{'result':{{'items':[{{'product_id':1,'offer_id':'synthetic-secret' if scenario == 'unsafe_identifier' else 'safe-code'}}], 'last_id':''}}}}).encode() if scenario in ('ok','unsafe_identifier') else b'invalid-json'
 class Opener:
     def open(self,request,timeout):
         if isinstance(scenario,int): raise urllib.error.HTTPError('https://example.invalid',scenario,'synthetic',{{}},io.BytesIO(b'synthetic'))
@@ -152,32 +152,32 @@ portal._provider_worker()
                     with patch('portal.PROVIDER_WORKER', str(worker)), patch('portal.PROVIDER_DEADLINE_SECONDS',60), patch.dict(
                             os.environ, {'OZON_FINANCE_GATE_DIR': str(state / 'gate')}):
                         if scenario == 'ok':
-                            item = provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})['items'][0]
-                            self.assertEqual(item['vendorCode'], 'safe-code')
-                            self.assertEqual(item['currencyIsoCode4217'], '[REDACTED]')
+                            item = provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})['items'][0]
+                            self.assertEqual(item['offer_id'], 'safe-code')
+                            self.assertNotIn('synthetic-secret',str(item))
                         elif scenario == 'unsafe_identifier':
                             with self.assertRaises(ValueError) as raised:
-                                provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                                provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
                             self.assertNotIn('synthetic-secret', str(raised.exception))
                         elif isinstance(scenario,int):
                             with self.assertRaises(urllib.error.HTTPError) as raised:
-                                provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                                provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
                             self.assertEqual(raised.exception.code, scenario)
                             self.assertNotIn('synthetic-secret', str(raised.exception))
                         elif scenario in ('timeout','wrapped_timeout'):
                             with self.assertRaises(TimeoutError) as raised:
-                                provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                                provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
                             self.assertNotIn('synthetic-secret', str(raised.exception))
                         elif scenario == 'network':
                             with self.assertRaises(urllib.error.URLError):
-                                provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                                provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
                         else:
                             with self.assertRaises(ValueError):
-                                provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                                provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
 
     def test_real_worker_fails_closed_on_invalid_operation(self):
         with self.assertRaises(ValueError):
-            provider_read('not_an_operation', {'limit':1}, {'api_token':'synthetic-secret'})
+            provider_read('not_an_operation', {'limit':1}, {'client_id':'123', 'api_key':'synthetic-secret'})
 
     def test_worker_http_status_is_preserved_without_upstream_details(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,7 +185,7 @@ portal._provider_worker()
             worker.write_text('print(\'{"kind":"http","status":429}\')', encoding='utf-8')
             with patch('portal.PROVIDER_WORKER', str(worker)):
                 with self.assertRaises(urllib.error.HTTPError) as raised:
-                    provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                    provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
             self.assertEqual(raised.exception.code, 429)
             self.assertNotIn('synthetic-secret', str(raised.exception))
 
@@ -197,7 +197,7 @@ portal._provider_worker()
             start = time.monotonic()
             with patch('portal.PROVIDER_WORKER', str(worker)), patch('portal.PROVIDER_DEADLINE_SECONDS', 0.3):
                 with self.assertRaises(TimeoutError):
-                    provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                    provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
             self.assertLess(time.monotonic()-start, 1.5)
             time.sleep(2)
             self.assertFalse(marker.exists(), 'timed out worker was not stopped')
@@ -223,7 +223,7 @@ portal._provider_worker()
                     return child
                 with patch('portal.PROVIDER_WORKER',str(worker)), patch('portal.subprocess.Popen',side_effect=delayed_start):
                     with self.assertRaises(TimeoutError):
-                        provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'})
+                        provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'})
             self.assertEqual(len(children), 1)
             children[0].communicate.assert_not_called()
             self.assertIsNotNone(children[0].returncode)
@@ -235,14 +235,14 @@ portal._provider_worker()
             worker = Path(tmp) / 'worker.py'
             worker.write_text('''import json,os,sys
 request=json.load(sys.stdin)
-secret=request['creds']['api_token']
+secret=request['creds']['api_key']
 result={'kind':'ok','result':{'stdin_ok':secret=='synthetic-secret',
     'argv_clean':all(secret not in value for value in sys.argv),
     'env_clean':all(secret not in value for value in os.environ.values())}}
 print(json.dumps(result))
 ''', encoding='utf-8')
             with patch('portal.PROVIDER_WORKER', str(worker)):
-                self.assertEqual(provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'}),
+                self.assertEqual(provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'}),
                     {'stdin_ok':True, 'argv_clean':True, 'env_clean':True})
 
     def test_standard_proxy_and_ca_configuration_reaches_child(self):
@@ -254,4 +254,4 @@ print(json.dumps({'kind':'ok','result':{
     'ca_ok':os.environ.get('SSL_CERT_FILE')=='/synthetic/ca.pem'}}))
 ''', encoding='utf-8')
             with patch.dict(os.environ, {'https_proxy':'http://127.0.0.1:9999', 'SSL_CERT_FILE':'/synthetic/ca.pem'}), patch('portal.PROVIDER_WORKER', str(worker)):
-                self.assertEqual(provider_read('wb_prices', {'limit':1}, {'api_token':'synthetic-secret'}), {'proxy_ok':True, 'ca_ok':True})
+                self.assertEqual(provider_read('ozon_products', {'limit':1,'include_identity':False}, {'client_id':'123', 'api_key':'synthetic-secret'}), {'proxy_ok':True, 'ca_ok':True})

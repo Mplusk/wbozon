@@ -164,9 +164,9 @@ class SnapshotTests(unittest.TestCase):
         first = [card, dict(card, product_key='duplicate'), dict(card, product_key='missing', verified_facts=' '),
                  dict(card, product_key='host', reference_image_url='https://ozone.ru.invalid.test/img'),
                  dict(card, product_key='redirect', reference_image_url='https://ozone.ru@invalid.test/img')]
-        second = [dict(card, product_key='duplicate',status='disabled'), dict(card, product_key='wb:2',status='active')]
+        second = [dict(card, product_key='duplicate',status='disabled'), dict(card, product_key='ozon:2',status='active')]
         with patch.object(cf, '_request', side_effect=[{'data':first,'nextCursor':'a+/='}, {'data':second}]) as read:
-            self.assertEqual(cf._product_catalog('token'), [{'key':'ozon:1','name':'Товар'}, {'key':'wb:2','name':'Товар'}])
+            self.assertEqual(cf._product_catalog('token'), [{'key':'ozon:1','name':'Товар'}, {'key':'ozon:2','name':'Товар'}])
             self.assertEqual(read.call_args.args[0], cf.PRODUCTS_PATH+'&cursor=a%2B%2F%3D')
         with patch.object(cf, '_request', return_value={'data':first,'nextCursor':'loop'}):
             with self.assertRaises(ValueError):

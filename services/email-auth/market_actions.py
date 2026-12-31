@@ -15,8 +15,6 @@ from urllib.parse import parse_qs
 
 import finance_gate
 import market_catalog
-import market_health
-import market_transport
 import ozon_review_reply
 import external_keys
 from ui import document
@@ -50,8 +48,6 @@ CHECKED_PRICE_ROUTES = frozenset((
     ('api-seller.ozon.ru','POST','/v1/product/action/timer/update'),
     ('api-seller.ozon.ru','POST','/v2/actions/auto-add/products/update'),
     ('api-seller.ozon.ru','POST','/v2/actions/auto-add/products/delete'),
-    ('discounts-prices-api.wildberries.ru','POST','/api/v2/upload/task'),
-    ('dp-calendar-api.wildberries.ru','POST','/api/v1/calendar/promotions/upload'),
 ))
 CARD_ROUTES = frozenset(('/v2/product/pictures/import','/v1/product/pictures/import',
                          '/v1/product/attributes/update','/v3/product/import',
@@ -174,15 +170,10 @@ class Store:
         return json.loads(self.portal.vault.aead.decrypt(blob[:12],blob[12:],(pid+':'+kind).encode()))
 
     def account(self,row):
-        if row['host']==market_catalog.DIGITAL_HOST:
-            snapshot=self.portal.vault.snapshot('wb_digital')
-            if not snapshot:
-                raise ActionError('Для этой операции нужен отдельный токен WB Цифровой.')
-            return 'wb_digital',snapshot[0],snapshot[1]
+        if row['market'] != 'ozon':
+            raise ActionError('Площадка не поддерживается.')
         provider=row['market']
-        slots=[provider+'_write']
-        preferred=market_catalog.category_key(row['host']) if provider=='wb' else None
-        for slot in [*slots,preferred,provider]:
+        for slot in (provider+'_write', provider):
             if slot and (snapshot:=self.portal.vault.snapshot(slot)):
                 return slot,snapshot[0],snapshot[1]
         raise ActionError('Ключ площадки для этого действия ещё не настроен.')
@@ -405,13 +396,12 @@ class Store:
 
     def propose_checked(self,key,args,*,deadline=None):
         import price_promo_ozon
-        import price_promo_wb
         scoped=key.startswith('op_') and external_keys.ozon_development_write_enabled()
         if (not (key.startswith('cp_') or scoped) or not self.portal.external_keys.active(key)
-                or scoped and args['market']!='ozon'):
+                or args['market']!='ozon'):
             raise ActionError('Для заявки нужен активный ключ с правом предложений.')
         market=args['market']
-        module=price_promo_ozon if market=='ozon' else price_promo_wb
+        module=price_promo_ozon
         request={'market':market,'action':args['action'],'input':args['input']}
         with self.db() as db:
             self.cleanup(db)
@@ -429,14 +419,11 @@ class Store:
                 receipt['approval_url']=self.portal.login.origin+'/settings/catalog#proposal-'+old['id']
                 return receipt
         # Select credentials for the same provider account as the eventual write.
-        reference=('ozon_prices_update' if market=='ozon' else
-                   'wb_post_api_calendar_promotions_upload' if args['action']=='add_promotion' else 'wb_prices_set')
+        reference='ozon_prices_update'
         row=market_catalog.routes().get(reference)
         if row is None:
             raise ActionError('Маршрут площадки недоступен.')
         slot,creds,version=self.account(row)
-        if market=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
-            raise ActionError('Для проверяемых цен и акций WB нужен персональный или сервисный токен: интервалы базового токена не позволяют проверить данные и отправить запрос до истечения заявки.')
         try:
             read=self.checked_read(creds,deadline)
             preview=module.verified_preview(read,action=args['action'],
@@ -657,36 +644,8 @@ class Store:
             self.require_client(db,pid)
             return self.receipt(row)
 
-    def owns_wb_report(self, key, route, task, creds):
-        """Only an approved report for this key, endpoint and unchanged seller."""
-        if not market_transport.valid_task("wb", task):
-            return False
-        base = route["path"].split("/tasks/", 1)[0]
-        create = next((row for row in market_catalog.routes().values()
-                       if row["host"] == route["host"] and row["path"] == base
-                       and row["category"] == "write" and row["effect"] == "report_job"), None)
-        if create is None:
-            return False
-        slot, original, version = self.account(create)
-        if creds != original:
-            from market_history import claims
-            seller = claims(original.get("api_token")).get("sid")
-            if not seller or claims(creds.get("api_token")).get("sid") != seller:
-                return False
-        with self.db() as db:
-            rows = db.execute("""SELECT id,result FROM proposals WHERE key_id=? AND operation=?
-                AND slot=? AND version=? AND status='accepted' AND created>? AND result IS NOT NULL""",
-                (key, create["operation_id"], slot, version, self.now() - 86400))
-            for pid, blob in rows:
-                outcome = self.decrypt(pid, "result", blob)
-                data = (outcome.get("data") or {}).get("data") or {}
-                if data.get("taskId") == task:
-                    self.require_client(db,pid)
-                    return True
-        return False
-
     def check_checked(self,key,pid):
-        import price_promo_ozon, price_promo_wb
+        import price_promo_ozon
         with self.db() as db:
             row=db.execute('SELECT * FROM proposals WHERE id=? AND key_id=?',(pid,key)).fetchone()
             proof=db.execute('SELECT details FROM checked_price_proposals WHERE proposal=?',(pid,)).fetchone()
@@ -706,19 +665,10 @@ class Store:
         if slot!=row['slot'] or version!=row['version']:
             return {'proposal_id':pid,'proposal_status':row['status'],
                     'verification':{'status':'unknown','reason':'credential_changed','causality_confirmed':False}}
-        module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
+        module=price_promo_ozon
         values=dict(request['input'])
         if request['market']=='ozon' and request['action']=='extend_min_price_timer':
             values['timer_before']=self.decrypt(pid,'checked-price',proof[0])['preview']['observations']['timer_before']
-        if request['market']=='wb':
-            provider_data=outcome.get('data')
-            provider_data=provider_data.get('data') if isinstance(provider_data,dict) else None
-            upload_id=(provider_data.get('uploadID') if request['action']=='add_promotion' else provider_data.get('id')) if isinstance(provider_data,dict) else None
-            if type(upload_id) is not int or upload_id <= 0:
-                return {'proposal_id':pid,'proposal_status':row['status'],
-                        'verification':{'status':'unknown','reason':'upload_id_unavailable','causality_confirmed':False}}
-            values.pop('upload_now',None)
-            values['upload_id']=upload_id
         try:
             verification=module.check_application(self.checked_read(creds),action=request['action'],**values)
         except Exception:
@@ -778,10 +728,8 @@ class Store:
                 verified_blob=bytes(stored[0])
                 details=self.decrypt(pid,'checked-price',verified_blob)
                 request=details['request']
-                if request['market']=='wb' and not market_transport._wb_personal(creds.get('api_token','')):
-                    raise ActionError('Для проверки и отправки нужен персональный или сервисный токен WB.')
-                import price_promo_ozon, price_promo_wb, ozon_card_actions
-                module=price_promo_ozon if request['market']=='ozon' else price_promo_wb
+                import price_promo_ozon, ozon_card_actions
+                module=price_promo_ozon
                 try:
                     if request['market']=='ozon_card' or candidate['key_id'].startswith('op_'):
                         self.card_permission(creds,candidate['operation'])
@@ -793,10 +741,6 @@ class Store:
                                            if candidate['key_id'].startswith('op_') else {})))
                 except Exception:
                     raise ActionError('Не удалось повторно проверить данные площадки. Отправка не выполнена.') from None
-                if request['market']=='wb':
-                    # The verified reader and writer share WB's 600ms quota.
-                    # The shared limiter still enforces any longer Retry-After.
-                    time.sleep(1.05)
         with self.dispatch_lock(), (exclusive(self.path+'.wire.lock') if reconciles else nullcontext()):
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -930,19 +874,14 @@ def owner_page(store,csrf,fresh):
         content+='<p>Для подтверждения операции и изменения ключей войдите заново по ссылке из письма.</p>'
     if fresh:
         content+='<details><summary>Ключи площадок для записи</summary><p>Можно указать отдельные ключи. По умолчанию используется сохранённый ключ кабинета с выданными площадкой правами.</p>'
-        for provider,fields in [('ozon_write',('client_id','api_key')),('wb_write',('api_token',))]:
+        for provider,fields in [('ozon_write',('client_id','api_key'))]:
             content+='<form method="post" action="/settings">'+hidden+'<input type="hidden" name="provider" value="'+provider+'">'
             for field in fields:
-                label={'client_id':'Ozon Client ID','api_key':'Ozon API Key','api_token':'Токен WB для записи'}[field]
+                label={'client_id':'Ozon Client ID','api_key':'Ozon API Key'}[field]
                 content+='<label>'+label+'<input type="password" name="'+field+'" maxlength="2048" required autocomplete="off"></label>'
             content+='<button>Сохранить</button></form>'
         content+='</details>'
-        content+='<details><summary>Токен WB Цифровой</summary><p>Для работы с предложениями, контентом и ключами активации используйте токен из кабинета WB Цифровой. Дерево категорий доступно без токена.</p>'
-        content+='<form method="post" action="/settings">'+hidden+'<input type="hidden" name="provider" value="wb_digital"><label>Токен WB Цифровой<input type="password" name="digital_token" maxlength="2048" required autocomplete="off"></label><button>Сохранить</button></form></details>'
-        content+='<details><summary>Категорийные ключи WB для каталога</summary>'
-        for slot,label in market_catalog.WB_EXTRA.values():
-            content+='<form method="post" action="/settings">'+hidden+'<input type="hidden" name="provider" value="'+slot+'"><label>'+label+'<input type="password" name="api_token" maxlength="2048" required autocomplete="off"></label><button>Сохранить</button></form>'
-        content+='</details>'
+    rows = [p for p in rows if p["operation"] in market_catalog.routes()]
     if not rows:
         content+='<p>Запросов от приложений пока нет.</p>'
     clients={identifier:name for identifier,name,_,_ in store.portal.external_keys.list_active()}

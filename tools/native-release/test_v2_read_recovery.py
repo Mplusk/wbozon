@@ -86,13 +86,30 @@ class WafRetryReleaseTests(unittest.TestCase):
 
     def test_exact_ozon_pages_transition_and_tampered_cooldown(self):
         old_ref = '3fa3ee48d87f1d289478237837560cc88755f7c0'
-        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        new_ref = 'eb43a464f6b63404a1a71a7156d481b1f30bb439'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old, new = root / 'old', root / 'new'
             rollback.export_service(old_ref, old)
             rollback.export_service(new_ref, new)
             parent, approved = rollback.OZON_QUOTA_TRACE_CANDIDATE, rollback.OZON_PAGES_CANDIDATE
+            result = rollback.assert_next_sources(old, new, new_ref, root / 'check', parent)
+            self.assertEqual(result, (parent, approved))
+            with (new / 'market_cooldown.py').open('ab') as stream:
+                stream.write(b'\n# altered cooldown\n')
+            with patch.object(rollback, 'service_digest', side_effect=[parent, approved, approved]):
+                with self.assertRaisesRegex(AssertionError, 'unreviewed shared cooldown'):
+                    rollback.assert_next_sources(old, new, new_ref, root / 'mutated', parent)
+
+    def test_exact_ozon_only_transition_and_tampered_cooldown(self):
+        old_ref = 'eb43a464f6b63404a1a71a7156d481b1f30bb439'
+        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root / 'old', root / 'new'
+            rollback.export_service(old_ref, old)
+            rollback.export_service(new_ref, new)
+            parent, approved = rollback.OZON_PAGES_CANDIDATE, rollback.OZON_ONLY_CANDIDATE
             result = rollback.assert_next_sources(old, new, new_ref, root / 'check', parent)
             self.assertEqual(result, (parent, approved))
             with (new / 'market_cooldown.py').open('ab') as stream:

@@ -24,8 +24,8 @@ COST_REASONS = {
 
 def prepare(store, name, args):
     provider = name.split("_", 1)[0]
-    selector = next((k for k in ("article", "offer_id", "vendor_code") if k in args), None)
-    aliases = {"ozon": "offer_ids", "wb": "vendor_codes"}.get(provider)
+    selector = next((k for k in ("article", "offer_id") if k in args), None)
+    aliases = {"ozon": "offer_ids"}.get(provider)
     if selector is None and aliases in args:
         codes, products = [], {}
         for value in args[aliases]:
@@ -40,11 +40,11 @@ def prepare(store, name, args):
         selected = list(dict.fromkeys(codes))
         if not selected:
             return args, None, None
-        if len(selected) > (100 if provider == "ozon" else 50):
+        if len(selected) > 100:
             return args, None, result([], complete=False, status="too_many_marketplace_bindings")
         card = next(iter(products.values())) if len(products) == 1 and len(args[aliases]) == 1 else None
         return dict(args, **{aliases: selected}), card, None
-    if not selector or (name not in COMPOSITES and provider not in ("ozon", "wb")):
+    if not selector or (name not in COMPOSITES and provider not in ("ozon",)):
         return args, None, None
     card = store.resolve(args[selector])
     if not card:
@@ -54,10 +54,10 @@ def prepare(store, name, args):
                                     "links": card["links"], "status": card["status"]}],
                                   internal_article=card["article"], mapping_source="cost_calculator",
                                   read_only=True, untrusted_data=True)
-    choices = {market: [p for p in card["links"] if p["marketplace"] == market] for market in ("ozon", "wb")}
+    choices = {market: [p for p in card["links"] if p["marketplace"] == market] for market in ("ozon",)}
     if name in COMPOSITES:
         updated = dict(args)
-        fields = {"ozon": "ozon_offer_id", "wb": "wb_vendor_code"}
+        fields = {"ozon": "ozon_offer_id"}
         mapping = dict(args.get("mapping") or {})
         for market, field in fields.items():
             codes = {p["code"] for p in choices[market]}
@@ -71,19 +71,10 @@ def prepare(store, name, args):
                     return args, card, result([], complete=False, status="multiple_marketplace_bindings",
                                               internal_article=card["article"], links=card["links"])
                 mapping[field] = next(iter(codes))
-        nms = {p["marketplace_id"] for p in choices["wb"]
-               if p["code"] == mapping["wb_vendor_code"] and p["marketplace_id"]}
-        if "wb_nm_id" in mapping and str(mapping["wb_nm_id"]) not in nms:
-            return args, card, result([], complete=False, status="binding_conflict", internal_article=card["article"])
-        if "wb_nm_id" not in mapping and len(nms) == 1:
-            mapping["wb_nm_id"] = next(iter(nms))
-        elif "wb_nm_id" not in mapping and len(nms) > 1:
-            return args, card, result([], complete=False, status="multiple_marketplace_bindings",
-                                      internal_article=card["article"], links=card["links"])
         updated["mapping"] = mapping
         return updated, card, None
     sources = choices[provider]
-    entity = "sku" if provider == "ozon" else "nm_id"
+    entity = "sku"
     if entity in args:
         sources = [p for p in sources if p["marketplace_id"] in (None, str(args[entity]))]
     explicit = {p["code"] for p in sources if args[selector] == p["code"] and

@@ -112,11 +112,11 @@ class ProfileScheduleForms(unittest.TestCase):
 
     def test_product_form_saves_formats_and_worker_reads_matching_assignment(self):
         first = accounts.LEGACY_ACCOUNT_ID
-        items = [{'key':accounts.LEGACY_PRODUCT_KEY, 'name':'Бутон'}, {'key':'wb:42', 'name':'Другой <товар>'}]
+        items = [{'key':accounts.LEGACY_PRODUCT_KEY, 'name':'Бутон'}, {'key':'ozon:42', 'name':'Другой <товар>'}]
         self.snapshot.update(products={'status':'available','items':items})
         self.snapshot['workflow']['config']['product_schedules'] = True
         form = self.form[:3] + [('editor_version','3')]
-        for ident, key, fmt in ((first,accounts.LEGACY_PRODUCT_KEY,'image'),(self.second,'wb:42','reel')):
+        for ident, key, fmt in ((first,accounts.LEGACY_PRODUCT_KEY,'image'),(self.second,'ozon:42','reel')):
             form += [('enabled.'+ident,'1'), ('generation_time.'+ident,'10:00'),
                      ('publication_time.'+ident,'12:00'), ('product_key.'+ident,key)]
             form += [(f'format.{ident}.{day}', fmt if day == 1 else 'off') for day in range(1, 8)]
@@ -146,7 +146,7 @@ class ProfileScheduleForms(unittest.TestCase):
             self.assertTrue(claim('2')['status'].startswith('409'))
             rows = [json.loads(claim('3')['body']) for _ in range(2)]
             self.assertEqual({(r['instagram_account_id'],r['product_key'],r['media_type']) for r in rows},
-                             {(first,accounts.LEGACY_PRODUCT_KEY,'image'),(self.second,'wb:42','reel')})
+                             {(first,accounts.LEGACY_PRODUCT_KEY,'image'),(self.second,'ozon:42','reel')})
             manual = self.request('/api/content-factory/selected-models',cookie=False,origin=False,
                                   headers={'HTTP_X_CONTENT_FACTORY_ACCOUNTS':'3'})
             self.assertEqual(json.loads(manual['body'])['manual_plan']['media_type'],'image')

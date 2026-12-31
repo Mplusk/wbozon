@@ -32,16 +32,16 @@ class PortalOriginPolicyTests(unittest.TestCase):
     save=test_portal.Tests.save
     def test_settings_forms_use_strict_origin_and_api_keeps_no_referrer(self):
         self.assertEqual(self.request()['headers']['Referrer-Policy'],'strict-origin')
-        result=self.request('/api/read','POST',{'operation':'wb_prices','arguments':{}})
+        result=self.request('/api/read','POST',{'operation':'ozon_products','arguments':{}})
         self.assertEqual(result['headers']['Referrer-Policy'],'no-referrer')
     def test_null_origin_rejected_for_key_save_check_preview_logout(self):
         self.save()
         for path,data in (
-            ('/settings',{'provider':'wb','csrf':self.csrf,'api_token':'replacement'}),
-            ('/settings/check',{'provider':'wb','csrf':self.csrf}),
-            ('/settings/preview',{'provider':'wb','csrf':self.csrf}),
+            ('/settings',{'provider':'ozon','csrf':self.csrf,'client_id':'123', 'api_key':'replacement'}),
+            ('/settings/check',{'provider':'ozon','csrf':self.csrf}),
+            ('/settings/preview',{'provider':'ozon','csrf':self.csrf}),
             ('/logout',{'csrf':self.csrf})):
             response=self.request(path,'POST',data,headers={'HTTP_ORIGIN':'null'})
             self.assertTrue(response['status'].startswith('403'))
-        self.assertEqual(self.vault.read('wb')['api_token'],'test-secret-value')
+        self.assertEqual(self.vault.read('ozon')['api_key'],'test-secret-value')
         self.assertFalse(self.calls)

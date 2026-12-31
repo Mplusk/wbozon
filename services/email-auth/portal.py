@@ -20,14 +20,14 @@ if not _worker_cli:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from ui import document, CSP
     from app import LoginApp, smtp_mailer, send_login_email
-    import ozon_mcp, ozon_details, ozon_article_summary, wb_mcp, avito_mcp
+    import ozon_mcp, ozon_details, ozon_article_summary, avito_mcp
     import external_keys, external_mcp, oauth_mcp, market_actions, market_catalog, ozon_review_reply
     import expansion_gateway, market_health, market_history, market_archive, posting_discovery
     import cost_catalog, cost_integration
     import content_factory_budget_vault as budget_vault_errors
 
-FIELDS = {'ozon': ('client_id', 'api_key'), 'wb': ('api_token',)}
-CHECK_OPERATIONS = {'ozon':'ozon_products', 'wb':'wb_prices', 'avito':'avito_get_user_info_self'}
+FIELDS = {'ozon': ('client_id', 'api_key')}
+CHECK_OPERATIONS = {'ozon':'ozon_products', 'avito':'avito_get_user_info_self'}
 CHECK_PROVIDER_LIMIT, CHECK_PROVIDER_WINDOW = 1, 60
 CHECK_GLOBAL_LIMIT, CHECK_GLOBAL_WINDOW = 10, 3600
 CHECK_MESSAGES = {
@@ -39,7 +39,7 @@ CHECK_MESSAGES = {
 }
 # Stored in SQLite and read by the previous release after a rollback.
 BRIDGE_OPERATIONS = {'unknown':'операция не определена', 'ozon_products':'товары Ozon',
-    'ozon_prices':'цены Ozon', 'ozon_orders_analytics':'заказы Ozon', 'ozon_posting_status':'статусы отправлений Ozon', 'wb_products':'товары Wildberries',
+    'ozon_prices':'цены Ozon', 'ozon_orders_analytics':'заказы Ozon', 'ozon_posting_status':'статусы отправлений Ozon',
     'ozon_product_info':'идентификаторы товаров Ozon', 'ozon_accrual_types':'виды начислений Ozon',
     'ozon_posting_accruals':'начисления по отправлениям Ozon',
     'ozon_article_summary':'частичная сводка артикула Ozon',
@@ -47,8 +47,7 @@ BRIDGE_OPERATIONS = {'unknown':'операция не определена', 'oz
     'ozon_realization_article_month':'месячный отчёт реализации артикула Ozon',
     'ozon_accrual_day':'начисления Ozon за день по SKU',
     'ozon_return_events':'события возвратов Ozon',
-    'wb_prices':'цены Wildberries', 'wb_commissions':'комиссии Wildberries',
-    'wb_box_tariffs':'тарифы Wildberries', 'wb_sales_summary':'заказы и выкупы Wildberries'}
+}
 OAUTH_PATHS = frozenset(('/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server',
     '/oauth/register', '/oauth/authorize', '/oauth/token'))
@@ -161,7 +160,11 @@ class Vault:
         if source not in ('bridge','mcp'): raise ValueError('Invalid bridge source')
         with sqlite3.connect(self.path, timeout=0.5) as c:
             row=c.execute('SELECT operation,outcome,completed_at FROM bridge_activity WHERE source=?',(source,)).fetchone()
-        if row and (row[0] not in BRIDGE_OPERATIONS or row[1] not in BRIDGE_OUTCOMES): raise ValueError('Invalid bridge activity')
+        if row and row[1] not in BRIDGE_OUTCOMES:
+            raise ValueError('Invalid bridge activity')
+        # A session can outlive a retired operation. Never display its stored name.
+        if row and row[0] not in BRIDGE_OPERATIONS:
+            return None
         return row
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -199,9 +202,6 @@ def decode_provider_payload(raw, preserve_decimal=False, reject_duplicates=False
 def _provider_read(operation, args, creds, *, request_timeout=15, absolute_deadline=None):
     """Bounded, read-only provider requests, within one deadline worker."""
     started=time.monotonic()
-    if operation.startswith('wb_'):
-        import wb_mcp
-        return wb_mcp.read(operation, args, creds)
     import ozon_mcp, ozon_details, ozon_article_summary
     if operation not in ozon_mcp.OPERATIONS:
         raise ValueError('Unknown operation')
@@ -369,7 +369,7 @@ PROVIDER_STARTUP_SECONDS = 30
 FAST_READ_TOTAL_SECONDS = 24  # Reserve time for the enclosing 30-second HTTP worker.
 REPORT_WORKERS = (frozenset(market_specs.TOOLS) - finance_gate.FINANCE_OPERATIONS - {'mcp_health'}) | {'archive_market_day'}
 PREPARED_OPERATIONS = REPORT_WORKERS | frozenset(('market_api_read','market_api_propose','ozon_products',
-    'ozon_prices','ozon_product_marking','wb_products','wb_prices','wb_commissions','wb_box_tariffs'))
+    'ozon_prices','ozon_product_marking'))
 PROVIDER_WORKER = os.path.realpath(__file__)
 
 def _prepare_provider_worker(operation):
@@ -392,8 +392,6 @@ def _prepare_provider_worker(operation):
             import market_archive
     elif operation.startswith('ozon_'):
         import ozon_mcp
-    else:
-        import wb_mcp
     import market_transport  # Also used by the allowlisted request diagnostics.
     VerifiedHTTPS()
 
@@ -575,12 +573,6 @@ def _provider_worker():
                 import avito_mcp
                 return avito_mcp.read(request['operation'], request['args'], request['creds'],
                                       request['finance_gate_dir'], request['deadline_monotonic'])
-            if (request['operation']=='wb_sales_summary' and 'group_by' in request['args'] or
-                    request['operation']=='wb_prices' and 'vendor_code' in request['args']):
-                import expansion_gateway, wb_legacy_reports, wb_mcp
-                wire=expansion_gateway.make_wire('wb',request['creds'],request['finance_gate_dir'],request['deadline_monotonic'])
-                fn=wb_legacy_reports.sales if request['operation']=='wb_sales_summary' else wb_legacy_reports.prices
-                return fn(wb_mcp.validate_args(request['operation'],request['args']),wire)
             if request['operation']=='archive_market_day':
                 import market_archive
                 return market_archive.tick(request['args']['dataset'],request['creds'],request['finance_gate_dir'],request['deadline_monotonic'])
@@ -630,7 +622,7 @@ def _provider_worker():
                     (request['operation'] not in ('ozon_posting_accruals',ozon_unallocated.OPERATION) or
                      not request['args'].get('include_types',True))))
                  if is_finance else read())
-        if request['operation'] in market_specs.TOOLS or request['operation'] in ('wb_sales_summary','wb_prices','archive_market_day'):
+        if request['operation'] in market_specs.TOOLS or request['operation'] =='archive_market_day':
             def amounts(obj):
                 if isinstance(obj,Decimal) and obj.is_finite(): return str(obj)
                 raise TypeError('Unexpected projected value')
@@ -670,12 +662,12 @@ def _provider_worker():
         result={'kind':'failed'}
     sys.stdout.write(json.dumps(result,ensure_ascii=True,allow_nan=False))
 
-def render_preview(provider, result, fetched_at, sensitive_values=(), lookup_nm_id=None):
+def render_preview(provider, result, fetched_at, sensitive_values=()):
     """Render allowlisted normalized data only; upstream strings are untrusted text."""
     rows=result.get('items')
     if not isinstance(rows,list): raise ValueError('Invalid items')
-    if lookup_nm_id is not None and (provider!='wb' or type(lookup_nm_id) is not int or not 1<=lookup_nm_id<=9223372036854775807): raise ValueError('Invalid WB article')
-    title='Товар Wildberries по артикулу' if lookup_nm_id is not None else 'Первые товары Ozon' if provider=='ozon' else 'Первые цены Wildberries'
+    if provider != "ozon": raise ValueError("Invalid provider")
+    title="Первые товары Ozon"
     stamp=datetime.fromtimestamp(fetched_at,timezone.utc).strftime('%d.%m.%Y %H:%M:%S UTC')
     def text(value, maximum=256):
         if value is None: return 'не указано'
@@ -687,57 +679,35 @@ def render_preview(provider, result, fetched_at, sensitive_values=(), lookup_nm_
         return html.escape(rendered[:maximum],quote=True)
     def field_text(key,value):
         if key=='name': return text(value,1024)
-        if key=='currencyIsoCode4217':
-            # Display the provider's code verbatim, never assume RUB or convert prices.
-            if not isinstance(value,str) or not re.fullmatch(r'[A-Z]{3}',value): return 'не указано'
-        if key in ('price','discountedPrice','clubDiscountedPrice','discount','clubDiscount'):
-            # WB prices are JSON numbers, not truth values or numeric strings.
-            # Reject nonfinite values accepted by Python's permissive JSON parser.
-            if type(value) not in (int,float): return 'не указано'
-            if type(value) is float and not math.isfinite(value): return 'не указано'
-            if value<0 or (key in ('discount','clubDiscount') and value>100): return 'не указано'
         return text(value)
     def fields(row,labels):
         return '<dl>'+''.join('<dt>'+label+'</dt><dd>'+field_text(key,row.get(key))+'</dd>' for key,label in labels)+'</dl>'
     content='<main id="content"><p class="eyebrow">Данные маркетплейса</p><h1>'+title+'</h1><p>Получено: '+stamp+'.</p>'
-    if lookup_nm_id is not None:
-        content+='<p>Запрошен артикул Wildberries: '+str(lookup_nm_id)+'. Показан ответ только по этому артикулу, до одного товара. Это не отчёт об остатках или продажах. Данные только для чтения и могут измениться после запроса.</p>'
-    else:
-        content+='<p>Только первая страница, до 20 товаров. Это не полный ассортимент и не отчёт об остатках или продажах. Данные отображаются только для чтения; значения могут измениться после запроса.</p>'
+    content+='<p>Только первая страница, до 20 товаров. Это не полный ассортимент и не отчёт об остатках или продажах. Данные отображаются только для чтения; значения могут измениться после запроса.</p>'
     content+='<p><a href="/settings">Вернуться к настройкам</a></p>'
     if not rows:
-        content+='<p>Ответ API не содержит товар с этим артикулом. Проверьте артикул и выбранный кабинет; этот ответ не доказывает удаление товара.</p>' if lookup_nm_id is not None else '<p>В первой странице ответа нет товаров. Это не доказывает отсутствие всех товаров в кабинете.</p>'
+        content+='<p>В первой странице ответа нет товаров. Это не доказывает отсутствие всех товаров в кабинете.</p>'
     content+='<div class="data-grid">'
     for index,row in enumerate(rows[:20],1):
         if not isinstance(row,dict): raise ValueError('Invalid row')
         content+='<section><h2>Товар '+str(index)+'</h2>'
-        if provider=='ozon':
-            content+=fields(row,(('product_id','ID товара'),('offer_id','Артикул продавца'),('name','Название товара'),('archived','В архиве'),('is_fbo_visible','Видимость FBO по API'),('is_fbs_visible','Видимость FBS по API')))
-            skus=row.get('sku_candidates')
-            if skus is not None and not isinstance(skus,list):raise ValueError('Invalid product SKUs')
-            if skus:
-                content+='<p>Наблюдаемые SKU: '+', '.join(text(sku) for sku in skus)+'.</p>'
-            else:content+='<p>SKU карточки не получены или сопоставление не подтверждено.</p>'
-            statuses={'observed':'Название и SKU сопоставлены с текущим ответом Ozon.',
-                      'incomplete':'В карточке отсутствуют некоторые данные; список SKU может быть неполным.',
-                      'sku_conflict':'Обнаружен конфликт SKU; сопоставление не показано.',
-                      'sku_owner_incomplete':'Владельца SKU нельзя определить; сопоставление не показано.',
-                      'offer_mismatch':'Артикул карточки не совпал; сопоставление не показано.',
-                      'sku_mismatch':'SKU списка и карточки не совпали; сопоставление не показано.',
-                      'page_sku_unverifiable':'Формат SKU списка не удалось проверить.',
-                      'invalid_list_sku':'Формат SKU списка не удалось проверить.',
-                      'unavailable':'Данные карточки не получены или неоднозначны.'}
-            if row.get('identity_status') in statuses:
-                content+='<p>'+statuses[row['identity_status']]+'</p>'
-        else:
-            content+=fields(row,(('nmID','Артикул Wildberries'),('vendorCode','Артикул продавца'),('discount','Скидка по API, %'),('clubDiscount','Скидка WB Клуба по API, %'),('currencyIsoCode4217','Код валюты из API')))
-            sizes=row.get('sizes',[])
-            if not isinstance(sizes,list): raise ValueError('Invalid sizes')
-            content+='<p>Цены приведены без пересчёта, в валюте указанного кода из API. Если код не указан, валюту нужно уточнить в кабинете; рубли по умолчанию не подставляются. Показано не более 10 размеров на товар.</p>'
-            if not sizes: content+='<p>Информация о ценах и размерах не получена.</p>'
-            for size in sizes[:10]:
-                if not isinstance(size,dict): raise ValueError('Invalid size')
-                content+=fields(size,(('sizeID','ID размера'),('techSizeName','Размер'),('price','Цена'),('discountedPrice','Цена со скидкой'),('clubDiscountedPrice','Цена для WB Клуба')))
+        content+=fields(row,(('product_id','ID товара'),('offer_id','Артикул продавца'),('name','Название товара'),('archived','В архиве'),('is_fbo_visible','Видимость FBO по API'),('is_fbs_visible','Видимость FBS по API')))
+        skus=row.get('sku_candidates')
+        if skus is not None and not isinstance(skus,list):raise ValueError('Invalid product SKUs')
+        if skus:
+            content+='<p>Наблюдаемые SKU: '+', '.join(text(sku) for sku in skus)+'.</p>'
+        else:content+='<p>SKU карточки не получены или сопоставление не подтверждено.</p>'
+        statuses={'observed':'Название и SKU сопоставлены с текущим ответом Ozon.',
+                  'incomplete':'В карточке отсутствуют некоторые данные; список SKU может быть неполным.',
+                  'sku_conflict':'Обнаружен конфликт SKU; сопоставление не показано.',
+                  'sku_owner_incomplete':'Владельца SKU нельзя определить; сопоставление не показано.',
+                  'offer_mismatch':'Артикул карточки не совпал; сопоставление не показано.',
+                  'sku_mismatch':'SKU списка и карточки не совпали; сопоставление не показано.',
+                  'page_sku_unverifiable':'Формат SKU списка не удалось проверить.',
+                  'invalid_list_sku':'Формат SKU списка не удалось проверить.',
+                  'unavailable':'Данные карточки не получены или неоднозначны.'}
+        if row.get('identity_status') in statuses:
+            content+='<p>'+statuses[row['identity_status']]+'</p>'
         content+='</section>'
     content+='</div></main>'
     return document(title,content)
@@ -830,7 +800,7 @@ class Portal:
                 if name not in external_mcp.TOOL_NAMES or name=='mcp_health': raise ValueError('Unknown probe')
                 if name in market_specs.TOOLS: market_specs.validate(name,probe)
                 elif name in ozon_mcp.OPERATIONS: ozon_mcp.validate_args(name,probe)
-                else: wb_mcp.validate_args(name,probe)
+                else: raise ValueError('Unknown probe')
                 account=accounts(self.vault,name)
                 if account or name in cost_catalog.TOOLS:
                     try:
@@ -883,20 +853,6 @@ class Portal:
             for token in report.get("tokens",[]):
                 if token["category"]=="Ozon Seller":
                     token.update(allowed_methods=caps["ozon_roles"].get("allowed_methods"),roles_status=caps["ozon_roles"]["status"])
-                if token["category"]=="WB общий":
-                    token["subscriptions"]={"jam":caps["wb_jam"]}
-            if args.get("refresh_capabilities"):
-                from market_composites import observed
-                name="wb_seller_information"
-                route,_=market_specs.seller_reports.request(name,{"report":"news"})
-                account=market_catalog.read_credentials(self.vault,route)
-                if account:
-                    day=(datetime.now(timezone.utc)-market_specs.timedelta(days=30)).date().isoformat()
-                    news=observed(lambda:self.read_gateway(name,{"report":"news","input":{"query":{"from":day}}},account))
-                    items=(news.get("data") or {}).get("data") or []
-                    report.setdefault("api_updates",{})["wb_news"]={"status":news.get("status"),"source":route["path"],
-                        "data_as_of":news.get("data_as_of"),"items":[{k:item.get(k) for k in ("id","date","header")} for item in items
-                            if "api" in (str(item.get("header"))+" "+str(item.get("content"))).casefold()][:50]}
             if detail: report['probe']=detail
             return report
         durable_acts = self._durable_acceptance(operation, args)
@@ -921,7 +877,7 @@ class Portal:
     def _seller_read(self, operation, args, creds, report_subject):
         cost_card, calculator = None, None
         if (isinstance(self.vault, Vault) and isinstance(args, dict)
-                and {"article", "offer_id", "vendor_code", "offer_ids", "vendor_codes"} & args.keys()):
+                and {"article", "offer_id", "offer_ids"} & args.keys()):
             calculator_path = cost_catalog.database_path(self.vault.path)
             if cost_catalog.Store.exists(calculator_path):
                 calculator = cost_catalog.Store(calculator_path)
@@ -950,9 +906,6 @@ class Portal:
                 self._observe(operation,creds,value.get('status') or ('partial' if value.get('complete') is False else 'ok'))
             if self.gateway is provider_read:
                 value.setdefault('data_as_of',value.get('as_of') or (None if operation in market_specs.TOOLS else market_history.utc()))
-                if operation.startswith('wb_') and 'date_to' in args:
-                    boundary=(datetime.now(market_specs.MOSCOW).date()-market_specs.timedelta(days=1)).isoformat()
-                    value.setdefault('provisional_dates',[d for d in market_history.days_between(args['date_from'],args['date_to']) if d>=boundary])
         return value
 
     def _observe(self,operation,creds,status):
@@ -978,7 +931,7 @@ class Portal:
                 legacy_job = (operation in market_specs.FAST_SELLER_READS and
                               isinstance(args.get("task_id"), str) and args["task_id"].startswith("mcpjob_"))
                 batch_acts = operation == "ozon_supply_acts" and "supply_id" not in args
-                if ((operation in market_specs.RESUMABLE_READS or operation == "wb_sales_summary" or legacy_job or batch_acts) and os.name == "posix"
+                if ((operation in market_specs.RESUMABLE_READS or legacy_job or batch_acts) and os.name == "posix"
                         and os.environ.get("MCP_PREPARE_MARKET_WORKERS") == "1"):
                     import report_jobs
                     try:
@@ -990,21 +943,7 @@ class Portal:
                             deadline_aware=True,subject=report_subject)
                     except report_jobs.InvalidTask:
                         raise external_mcp.MCPToolError("invalid_arguments") from None
-                try:
-                    return provider_read(operation,args,creds,finance_gate_dir=self.finance_gate_dir)
-                except (TimeoutError, finance_gate.GateError) as exc:
-                    if operation != 'wb_supplies' or (isinstance(exc, finance_gate.GateError)
-                            and exc.reason not in ('busy', 'cooldown', 'retry_time_unknown')):
-                        raise
-                    import supply_history
-                    market_specs.validate(operation, args)
-                    wire = expansion_gateway.make_wire('wb', creds, self.finance_gate_dir, time.monotonic())
-                    page = supply_history.saved_wb_page(args, wire)
-                    if page is None:
-                        raise
-                    return dict(page, tool=operation, read_only=True, untrusted_data=True,
-                                refresh_reason=exc.reason if isinstance(exc, finance_gate.GateError) else 'provider_timeout',
-                                retry_after_seconds=getattr(exc, 'retry_after_seconds', None))
+                return provider_read(operation,args,creds,finance_gate_dir=self.finance_gate_dir)
             return self.gateway(operation,args,creds)
         finance_request_preflight(operation,args,creds)
         if self.gateway is provider_read:
@@ -1111,7 +1050,7 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path != CF_ANALYTICS_ACCOUNTS and path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/wb-lookup','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
+        if path != CF_ANALYTICS_ACCOUNTS and path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
@@ -1349,12 +1288,6 @@ class Portal:
                     if not creds and operation not in cost_catalog.TOOLS and operation != "article_map":
                         self._unconfigured_read(operation)
                         raise external_mcp.MCPToolError('not_configured')
-                    if operation=='market_api_read':
-                        route=market_catalog.routes()[args['operation_id']]
-                        if route['market']=='wb' and '/tasks/{task_id}/' in route['path']:
-                            task=args['input']['path']['task_id']
-                            if not market_actions.Store(self,subject=subject).owns_wb_report(key_id,route,task,creds):
-                                raise external_mcp.MCPToolError('invalid_arguments')
                     return self.read_gateway(operation,args,creds,report_subject=subject)
                 except market_actions.ActionError as exc:
                     return {'status':'action_unavailable','reason':str(exc)}
@@ -1443,10 +1376,6 @@ class Portal:
                     market_specs.validate(op,args)
                 elif op in market_specs.TOOLS: market_specs.validate(op,args)
                 elif op in ozon_mcp.OPERATIONS: ozon_mcp.validate_args(op,args)
-                elif op in wb_mcp.OPERATIONS:
-                    wb_mcp.validate_args(op,args)
-                    # Exact-article lookup is reserved for the browser flow.
-                    if op=='wb_prices' and 'nm_id' in args: raise ValueError()
                 else: raise ValueError()
             except (ValueError,TypeError,UnicodeError): return reply({'error':'invalid_request'},'400 Bad Request',True)
             try:
@@ -1480,7 +1409,7 @@ class Portal:
                                              report_mappings=snapshot, report_deadline=deadline, acceptance_job=job)
                     return reply(ozon_act_jobs.tick(store, dispatch_acceptance), json_response=True)
                 selection=args['dataset'] if op=='archive_market_day' else op
-                if op == "archive_market_day" and selection == "wb_orders":
+                if op == "archive_market_day" and selection == "ozon_sku_daily":
                     import cost_sync
                     try:
                         cost_sync.kick(self)
@@ -1492,7 +1421,7 @@ class Portal:
                         return reply(market_specs.seller_reports.execute(op,args,{},self.finance_gate_dir,time.monotonic()),json_response=True)
                     creds=market_catalog.read_credentials(self.vault,route)
                 else:
-                    creds=expansion_gateway.credentials(self.vault,{'ozon_availability':'ozon_stocks_analytics','wb_availability':'wb_stocks'}.get(selection,selection))
+                    creds=expansion_gateway.credentials(self.vault,{'ozon_availability':'ozon_stocks_analytics'}.get(selection,selection))
                 if not creds and op not in cost_catalog.TOOLS | {"mcp_health", "article_map"}:
                     record_bridge(op,'not_configured')
                     return reply({'error':'not_configured'},'409 Conflict',True)
@@ -1539,14 +1468,14 @@ class Portal:
             except Exception:
                 record_bridge(op,'failed')
                 return reply({'error':'read_failed'},'502 Bad Gateway',True)
-        if path in ('/settings/check','/settings/preview','/settings/wb-lookup') and method!='POST': return reply('Method not allowed','405 Method Not Allowed')
+        if path in ('/settings/check','/settings/preview') and method!='POST': return reply('Method not allowed','405 Method Not Allowed')
         if method not in ('GET','POST'): return reply('Method not allowed','405 Method Not Allowed')
         sid=self.login.cookies(e).get('__Host-sid','')
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}',sid): return reply('Войдите заново на главной странице.','401 Unauthorized')
         now=self.login.clock()
         try:
             with self.login.connect() as c:
-                if path in ('/settings/check','/settings/preview','/settings/wb-lookup'):
+                if path in ('/settings/check','/settings/preview'):
                     c.execute('PRAGMA busy_timeout=500')
                 session=c.execute('SELECT expires,csrf FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),now)).fetchone()
         except sqlite3.Error:
@@ -2238,18 +2167,12 @@ class Portal:
             except (ValueError,TypeError,UnicodeError): return reply('Проверьте введённые значения.','400 Bad Request')
             except sqlite3.Error: return reply('Не удалось изменить ключ. Повторите позже.','503 Service Unavailable')
             start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]); return [b'']
-        if path in ('/settings/check','/settings/preview','/settings/wb-lookup'):
+        if path in ('/settings/check','/settings/preview'):
             if e.get('HTTP_ORIGIN')!=self.login.origin: return reply('Forbidden','403 Forbidden')
             try:
                 form=parse_qs(body('application/x-www-form-urlencoded'),max_num_fields=2,keep_blank_values=True,strict_parsing=True)
-                lookup=path=='/settings/wb-lookup'
-                if set(form)!=({'nm_id','csrf'} if lookup else {'provider','csrf'}) or any(len(v)!=1 for v in form.values()): raise ValueError()
-                provider='wb' if lookup else form['provider'][0]; csrf=form['csrf'][0]
-                nm_id=None
-                if lookup:
-                    article=form['nm_id'][0]
-                    if not re.fullmatch(r'[1-9][0-9]{0,18}',article) or int(article)>9223372036854775807: raise ValueError()
-                    nm_id=int(article)
+                if set(form)!={'provider','csrf'} or any(len(v)!=1 for v in form.values()): raise ValueError()
+                provider=form['provider'][0]; csrf=form['csrf'][0]
                 if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
                 if provider not in CHECK_OPERATIONS or (provider=='avito' and path!='/settings/check'): raise ValueError()
             except (ValueError,TypeError,UnicodeError): return reply('Некорректный запрос.','400 Bad Request')
@@ -2268,11 +2191,8 @@ class Portal:
             try:
                 arguments={} if provider=='avito' else {'limit':20 if path=='/settings/preview' else 1}
                 if provider=='ozon' and path=='/settings/check': arguments['include_identity']=False
-                if lookup: arguments['nm_id']=nm_id
                 result=self.read_gateway(CHECK_OPERATIONS[provider],arguments,creds)
                 if not isinstance(result,dict) or not isinstance(result.get('items'),list): raise ValueError('Invalid response')
-                if lookup and (len(result['items'])>1 or any(not isinstance(row,dict) or type(row.get('nmID')) is not int or row['nmID']!=nm_id for row in result['items'])):
-                    raise ValueError('Unexpected article response')
                 outcome='ok'
             except urllib.error.HTTPError as exc:
                 outcome='denied' if exc.code in (401,403) else 'rate_limited' if exc.code==429 else 'unavailable' if 500<=exc.code<=599 else 'failed'
@@ -2281,7 +2201,7 @@ class Portal:
                 outcome='rate_limited' if exc.reason in ('busy','cooldown','retry_time_unknown') else 'unavailable'
             except (TimeoutError,urllib.error.URLError): outcome='unavailable'
             except Exception: outcome='failed'
-            if path in ('/settings/preview','/settings/wb-lookup'):
+            if path=='/settings/preview':
                 # Revalidate after the bounded upstream call: logout/expiry or key replacement
                 # must not return a snapshot from an old session/account.
                 try:
@@ -2296,7 +2216,7 @@ class Portal:
                     return reply('Ключ изменился во время запроса. Повторите просмотр. <a href="/settings">Настройки</a>','409 Conflict')
                 if outcome!='ok': return reply(CHECK_MESSAGES[outcome]+' <a href="/settings">Настройки</a>','502 Bad Gateway')
                 try:
-                    return reply(render_preview(provider,result,self.login.clock(),creds.values(),lookup_nm_id=nm_id if lookup else None))
+                    return reply(render_preview(provider,result,self.login.clock(),creds.values()))
                 except (ValueError,TypeError,KeyError):
                     return reply('Ответ маркетплейса не удалось отобразить. <a href="/settings">Настройки</a>','502 Bad Gateway')
             try:
@@ -2317,22 +2237,13 @@ class Portal:
                 fields=FIELDS.get(provider)
                 if provider in ('avito','performance'):
                     fields=('client_id','client_secret')
-                elif provider=='wb_digital':
-                    fields=('digital_token',)
-                elif provider in market_health.WB_CATEGORIES or provider=='wb_write' or provider in {v[0] for v in market_catalog.WB_EXTRA.values()}:
-                    fields=('api_token',)
                 elif provider=='ozon_write':
                     fields=FIELDS['ozon']
                 if not fields or set(form)!=set(fields)|{'csrf','provider'}: raise ValueError()
                 values={k:form[k] for k in fields}
-                if provider=='wb_digital':
-                    values['digital_token']=values['digital_token'].strip().removeprefix('Bearer ')
                 if any(not re.fullmatch(r'[!-~]{1,2048}',v) for v in values.values()): raise ValueError()
                 if provider in ('ozon','ozon_write') and not re.fullmatch(r'[0-9]{1,32}',values['client_id']): raise ValueError()
                 if provider=='avito' and len(values['client_id']) > 128: raise ValueError()
-                if provider == 'wb' or provider in market_health.WB_CATEGORIES:
-                    from market_transport import remember_wb_feed_credentials
-                    remember_wb_feed_credentials(self.finance_gate_dir,self.vault.read(provider),values)
                 self.vault.save(provider,values)
             except (ValueError,TypeError,UnicodeError): return reply('Проверьте введённые значения.','400 Bad Request')
             except Exception: return reply('Не удалось сохранить настройки.','503 Service Unavailable')
@@ -2342,7 +2253,7 @@ class Portal:
         except sqlite3.Error:
             return reply('Настройки временно недоступны. Повторите позже.','503 Service Unavailable')
         content='<main id="content"><p class="eyebrow">Интеграции</p><h1>Подключение кабинетов</h1>'
-        content+='<p class="intro">Подключите кабинеты Ozon, Wildberries и Авито. Для каждого кабинета используйте ключ с нужными правами чтения.</p>'
+        content+='<p class="intro">Подключите кабинеты Ozon и Авито. Для каждого кабинета используйте ключ с нужными правами чтения.</p>'
         content+='<p>Ключи хранятся зашифрованно и не отображаются после сохранения. Сохранение ключа не подтверждает его действительность и не подключает MCP автоматически.</p>'
         content+='<div class="steps" aria-label="Порядок подключения"><div class="step"><b><span>01</span>Добавьте ключ</b>Доступ только на чтение</div><div class="step"><b><span>02</span>Проверьте связь</b>Один безопасный запрос</div><div class="step"><b><span>03</span>Откройте данные</b>Первые товары и цены</div></div>'
         content+='<div class="session-note"><p>Сохранить ключ маркетплейса или создать ключ для ИИ можно в первые 5 минут после входа. Отозвать ключ для ИИ можно в любое время.</p>'
@@ -2356,12 +2267,12 @@ class Portal:
             label='Текущий сеанс' if digest==self.login.session_hash(sid) else 'Другой сеанс'
             content+='<li>'+label+' · до '+datetime.fromtimestamp(expires,timezone.utc).strftime('%d.%m.%Y %H:%M UTC')+'</li>'
         content+='</ul><form method="post" action="/logout"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><input type="hidden" name="scope" value="all"><label><input type="checkbox" required name="confirm" value="yes"> Завершить все сеансы в браузерах и отменить неиспользованные ссылки входа. Ключи MCP останутся активными.</label><button class="secondary">Выйти на всех устройствах</button></form></details>'
-        names={'ozon':'Ozon','wb':'Wildberries'}
-        labels={'client_id':'Идентификатор продавца (Client ID)', 'api_key':'API-ключ Ozon', 'api_token':'API-токен Wildberries'}
+        names={'ozon':'Ozon'}
+        labels={'client_id':'Идентификатор продавца (Client ID)', 'api_key':'API-ключ Ozon'}
         content+='<div class="market-grid">'
         for provider,fields in FIELDS.items():
             saved=provider in configured
-            content+=f'<section class="market-card {provider}" aria-labelledby="{provider}-title"><div class="market-head"><span class="market-icon" aria-hidden="true">{"O" if provider=="ozon" else "WB"}</span><div><h2 id="{provider}-title">{names[provider]}</h2><small>КАБИНЕТ ПРОДАВЦА</small></div></div>'
+            content+=f'<section class="market-card {provider}" aria-labelledby="{provider}-title"><div class="market-head"><span class="market-icon" aria-hidden="true">O</span><div><h2 id="{provider}-title">{names[provider]}</h2><small>КАБИНЕТ ПРОДАВЦА</small></div></div>'
             content+='<p class="status '+('status-saved' if saved else '')+'">Ключ: '+('сохранён зашифрованно' if saved else 'не добавлен')+'.</p>'
             try:
                 check=self.vault.check_status(provider) if saved else None
@@ -2370,7 +2281,7 @@ class Portal:
             if check:
                 outcome,checked_at=check
                 stamp=datetime.fromtimestamp(checked_at,timezone.utc).strftime('%d.%m.%Y %H:%M:%S UTC')
-                scope='список товаров Ozon' if provider=='ozon' else 'цены и скидки Wildberries'
+                scope='список товаров Ozon'
                 content+='<p>Последняя проверка: '+stamp+'. '+CHECK_MESSAGES[outcome]+'</p>'
                 content+='<p>Область проверки — только операция чтения: '+scope+'. Это результат на указанное время, не подтверждение всех прав или подключения MCP.</p>'
             else:
@@ -2390,26 +2301,17 @@ class Portal:
                 content+='</details>'
                 content+='<form class="secondary" method="post" action="/settings/check"><input type="hidden" name="provider" value="'+provider+'"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><button>Проверить подключение</button></form>'
                 content+='<p>Проверка прочитает до одной записи через API маркетплейса, не меняя товары, цены или заказы.</p>'
-                label='Показать первые товары Ozon' if provider=='ozon' else 'Показать первые цены Wildberries'
+                label='Показать первые товары Ozon'
                 content+='<form class="secondary" method="post" action="/settings/preview"><input type="hidden" name="provider" value="'+provider+'"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><button>'+label+'</button></form>'
                 content+='<p>Просмотр загрузит только первую страницу, до 20 товаров. Для Ozon название и SKU запрашиваются дополнительно из карточек. Данные не сохраняются в кабинете. Проверка и просмотр используют общий лимит: один запрос кабинета в минуту, всего не более 10 запросов в час.</p>'
-                if provider=='wb':
-                    content+='<form class="save-form" method="post" action="/settings/wb-lookup"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><label for="wb-lookup-id">Артикул Wildberries (nmID), не артикул продавца</label><input id="wb-lookup-id" type="text" name="nm_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" required><button>Показать цены этого товара</button></form><p>Поиск читает до одного товара по точному артикулу и использует тот же общий лимит проверки и просмотра. Товары, цены и заказы не изменяются.</p>'
             if provider=='ozon': content+='<p>Введите Client ID и API-ключ из кабинета продавца Ozon. Оба значения нужно сохранить вместе.</p>'
-            else: content+='<p>Введите API-токен из кабинета продавца Wildberries с правами чтения цен и скидок.</p><p>Для инструментов MCP выберите нужные категории доступа WB: Поставки, Статистика, Аналитика, Финансы, Продвижение, Вопросы и отзывы. Категория Контент нужна для поиска по артикулу.</p>'
             content+='<form class="save-form" method="post" action="/settings"><input type="hidden" name="provider" value="'+provider+'"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'">'
             for field in fields:
                 ident=provider+'-'+field
                 content+=f'<p class="field"><label for="{ident}">{labels[field]}</label><input id="{ident}" type="password" name="{field}" autocomplete="off" required maxlength="2048"></p>'
             content+='<button>'+('Заменить сохранённый ключ' if saved else 'Сохранить ключ')+'</button></form></section>'
-        content+='</div><section class="mcp-card"><h2>Ключи Wildberries по категориям</h2>'
-        if session[0]-43200 >= now-300:
-            content+='<form class="save-form" method="post" action="/settings"><input type="hidden" name="csrf" value="'+html.escape(session[1],quote=True)+'"><label for="wb-category">Категория токена</label><select name="provider" id="wb-category">'
-            for key,label in market_health.WB_CATEGORIES.items():
-                content+='<option value="'+key+'">'+label+(' (сохранён)' if key in configured else '')+'</option>'
-            content+='</select><label for="category-token">Токен WB</label><input id="category-token" name="api_token" type="password" autocomplete="off" maxlength="2048" required><button>Сохранить токен категории</button></form>'
-        else: content+='<p>Для сохранения отдельного токена войдите по новой ссылке из письма.</p>'
-        content+='</section><section class="market-card" aria-labelledby="avito-title"><h2 id="avito-title">Авито</h2>'
+        content+='</div>'
+        content+='<section class="market-card" aria-labelledby="avito-title"><h2 id="avito-title">Авито</h2>'
         content+='<p>Объявления, заказы, переписка и статистика своего кабинета через Avito API.</p>'
         csrf_value=html.escape(session[1], quote=True)
         if 'avito' in configured:

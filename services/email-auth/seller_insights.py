@@ -153,11 +153,6 @@ def _compensation_adjustment(row, report, ledger):
 
 
 def _units(row, read, period, ledger=None):
-    if row["marketplace"] != "ozon":
-        row["return_tariff_basis"] = "seller_stock_withdrawal_tariff_is_separate_from_actual_customer_return_cost"
-        _,last=seller_views.period(period)
-        row["seller_return_tariff"]=snapshot(read("wb_tariffs",{"date":last.isoformat(),"kind":"return","limit":5}))
-        return
     buyouts = read("ozon_buyout", period)
     row["ozon_own_purchases"] = dict(snapshot(buyouts), retail_realization_units=row.get("sold_units"),
         basis="UPD purchases by Ozon; retail gross sold units come from monthly realization")
@@ -232,14 +227,6 @@ def _slots(row, wire, read, deadline):
 def _plan(row, read, wire, args, deadline):
     through = row.get("orders_through")
     if not through:
-        return
-    if row["marketplace"] == "wb":
-        first = (date.fromisoformat(through)-timedelta(days=29)).isoformat()
-        current = read("wb_stocks_history", {"group_by":"warehouse"})
-        history = read("wb_stocks_history", {"date_from":first,"date_to":through,"group_by":"warehouse"})
-        row["warehouse_inventory"] = snapshot(current)
-        row["warehouse_availability_history"] = snapshot(history)
-        row["transit_tariffs"]=snapshot(read("wb_tariffs",{"kind":"transit","limit":10}))
         return
     stock = read("ozon_fbs_stocks", {})
     positions = stock.get("items", [])
@@ -344,8 +331,6 @@ def enrich(name,args,data,wires,mapping,creds,directory,deadline):
         if not row.get("article") or not getattr(wire,"gate_dir",None):
             continue
         selector = {"article":row["article"]}
-        if platform == "wb" and (mapping or {}).get("wb_nm_id"):
-            selector["nm_id"]=mapping["wb_nm_id"]
         def read(tool, query, *, budget=4):
             if time.monotonic() + 1 >= deadline:
                 return dict(status="pending", complete=False, source=tool, reason="request_deadline")
@@ -368,7 +353,6 @@ def enrich(name,args,data,wires,mapping,creds,directory,deadline):
         elif name == "supply_plan":
             _plan(row, read, wire, args, deadline)
         elif name == "sales_drop_check":
-            tools = (("wb_card_issues","wb_promotions") if platform == "wb" else
-                     ("ozon_card_quality","ozon_promotions","ozon_competitor_prices"))
+            tools = ("ozon_card_quality", "ozon_promotions", "ozon_competitor_prices")
             row["current_diagnostics"] = {tool:snapshot(read(tool, {})) for tool in tools}
             row["diagnostic_time_basis"] = "current_observation; historical causation unconfirmed"

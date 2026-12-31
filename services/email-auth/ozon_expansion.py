@@ -43,7 +43,6 @@ def _identity(row):
         "offer_id": row.get("offer_id"),
         "article": row.get("offer_id"),
         "sku": row.get("sku"),
-        "nm_id": None,
     }
 
 
@@ -175,7 +174,7 @@ def _items(args, request):
     raw = request("POST", BASE + ozon_fbo.ENDPOINTS[ozon_fbo.BUNDLE], body=params)
     data = ozon_fbo.project_response(ozon_fbo.BUNDLE, bundle_args, raw)
     items = [
-        dict(row, **{"article": row["offer_id"], "nm_id": None, "declared_quantity": row["quantity"]})
+        dict(row, **{"article": row["offer_id"], "declared_quantity": row["quantity"]})
         for row in data["items"]
     ]
     output = result(
@@ -422,7 +421,6 @@ def _daily(args, request):
                 date=day,
                 article=args.get("article"),
                 offer_id=args.get("article"),
-                nm_id=None,
                 currency=None,
             )
         )

@@ -57,7 +57,7 @@ def check(binary, root):
     site = portal.Portal(login,vault,hashlib.sha256(bridge.encode()).hexdigest(),gateway=no_provider)
     calculator=cost_catalog.Store(cost_catalog.database_path(vault.path))
     test_cost_calculator.seed(calculator)
-    sample=dict(article="3000030",marketplace="wb",date="2026-09-15")
+    sample=dict(article="3000030",marketplace="ozon",date="2026-09-15")
     expected=calculator.at("300030",sample["date"])["calculation"]["amount"]
     with make_server('127.0.0.1',0,site,handler_class=Quiet) as server:
         with socket.socket() as sock:

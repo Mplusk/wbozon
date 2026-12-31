@@ -24,7 +24,7 @@ BUDGET_ID = 'kUd3G9ZAaqVWWcdI'
 PRODUCTS_ID = 'zqJFSqVbdYPdfVLO'
 PRODUCTS_PATH = 'data-tables/' + PRODUCTS_ID + '/rows?limit=100'
 _PRODUCT_PHOTO = re.compile(
-    r'https://(?:[a-zA-Z0-9-]+\.)*(?:ozone\.ru|ozon\.ru|wbbasket\.ru|wbstatic\.net|wb\.ru|sidzen\.shop)/[^\s\\\x00-\x1f\x7f]+',
+    r'https://(?:[a-zA-Z0-9-]+\.)*(?:ozone\.ru|ozon\.ru|sidzen\.shop)/[^\s\\\x00-\x1f\x7f]+',
     re.ASCII | re.IGNORECASE)
 MAX_BYTES = 262144  # projected worker output
 MAX_HTTP_BYTES = 2 * 1024 * 1024  # unprojected API responses
@@ -118,6 +118,7 @@ def _product_catalog(token):
     for row in rows:
         key, name, facts, photo = (row.get(k) for k in ('product_key','product_name','verified_facts','reference_image_url'))
         if (isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9:_-]{1,100}', key) and counts[key] == 1
+                and (':' not in key or key.split(':', 1)[0].casefold() in ('ozon', 'site', 'avito'))
                 and row.get('status') in ('pilot','active')
                 and isinstance(name, str) and name.strip() and len(name) <= 200
                 and isinstance(facts, str) and facts.strip() and len(facts) <= 8000

@@ -149,7 +149,7 @@ class SupplyPlanV2Contracts(OfflineTest):
 
 
 class UnitEconomicsV2Contracts(OfflineTest):
-    def row(self, *, provider="wb", units=4, returned=1, figures=None,
+    def row(self, *, provider="ozon", units=4, returned=1, figures=None,
             cost=Decimal("20"), currency="RUB", cost_currency="RUB"):
         return market_composites.unit_row(provider, "synthetic-article", currency, units, returned,
                                           amounts() if figures is None else figures,
@@ -158,7 +158,7 @@ class UnitEconomicsV2Contracts(OfflineTest):
     def test_margin_uses_gross_sold_units_and_does_not_subtract_commission_twice(self):
         # for_pay=360 already includes commission; other expenses total 48.
         # (360-20-8-4-12-4)/4 - 20 = 58 per gross sold unit.
-        for provider in ("wb", "ozon"):
+        for provider in ("ozon",):
             with self.subTest(provider=provider):
                 row = self.row(provider=provider)
                 self.assertEqual(Decimal(str(row["per_sold_unit"]["for_pay"])), Decimal("90"))

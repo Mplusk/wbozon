@@ -25,8 +25,7 @@ def claims(token):
 
 
 def scope(provider, creds):
-    # Public account claims identify the archive only after authenticated data has been fetched.
-    identity = creds.get("client_id") if provider != "wb" else claims(creds.get("api_token")).get("sid")
+    identity = creds.get("client_id")
     identity = identity or creds.get("api_token") or creds.get("api_key")
     if not identity:
         raise ValueError("Missing account identity")
@@ -151,16 +150,6 @@ class History:
                 db.execute("SELECT day,observed FROM days WHERE scope=? AND dataset=?", (owner, dataset))
             )
 
-    def wb_funnel_product_coverage(self, owner):
-        with self.db() as db:
-            rows = db.execute(
-                "SELECT dataset, COUNT(*), MIN(day), MAX(day) FROM days "
-                "WHERE scope=? AND dataset GLOB 'wb_funnel_nm_[0-9]*' GROUP BY dataset ORDER BY dataset", (owner,)
-            ).fetchall()
-        return [dict(nm_id=int(product), days=count, first_day=first, last_day=last)
-                for dataset, count, first, last in rows
-                if (product := dataset.removeprefix('wb_funnel_nm_')).isascii() and product.isdecimal()]
-
     def record(self, creds, name, status):
         with self.db() as db:
             db.execute(
@@ -233,7 +222,7 @@ def grouped_orders(args, events, complete_days):
 
 
 def historical_read(history, owner, name, args):
-    from market_specs import MOSCOW, matches, result
+    from market_specs import matches, result
 
     pages = history.read_days(owner, name, args["date_from"], args["date_to"])
     days = days_between(args["date_from"], args["date_to"])
@@ -246,38 +235,18 @@ def historical_read(history, owner, name, args):
     offset, limit = args.get("offset", 0), args.get("limit", 100)
     selected = []
     unresolved = 0
-    check_article = name in ("ozon_sku_daily", "wb_orders") and "article" in args
+    check_article = name == "ozon_sku_daily" and "article" in args
     for day in sorted(pages):
         _, records = pages[day]
         for row in records:
             if check_article and not row.get("article"):
-                selector = "nm_id" if name == "wb_orders" else "sku"
+                selector = "sku"
                 identity = row.get(selector)
                 if selector not in args or identity is None or str(identity) == str(args[selector]):
                     unresolved += 1
             elif matches(row, args):
                 selected.append(row)
-    if name == "wb_orders" and "group_by" in args:
-        events = ((r.get("article"), r["date"][:10], order_event(r.get("cancelled")), r["quantity"])
-                  for r in selected)
-        selected = grouped_orders(args, events, pages)
-    elif name in ("wb_orders", "wb_sales") and args.get("mode") == "summary":
-        groups = {}
-        for r in selected:
-            key = (
-                r.get("article"),
-                r["date"][:10],
-                r.get("warehouse"),
-                r.get("region"),
-                r.get("event_type", order_event(r.get("cancelled"))),
-            )
-            groups[key] = groups.get(key, 0) + r["quantity"]
-        selected = [
-            dict(article=a, date=d, warehouse=w, region=region, event=e, units=n)
-            for (a, d, w, region, e), n in sorted(groups.items(), key=str)
-        ]
     more = offset + limit < len(selected)
-    provisional = (datetime.now(MOSCOW).date() - timedelta(days=1)).isoformat()
     return result(
         selected[offset : offset + limit],
         offset + limit if more else None,
@@ -292,5 +261,4 @@ def historical_read(history, owner, name, args):
         **({"issues": ["archived_article_identity_missing"], "unresolved_article_rows": unresolved}
            if unresolved else {}),
         data_as_of=min((s for s, _ in pages.values()), default=None),
-        provisional_dates=[d for d in pages if name.startswith("wb_") and d >= provisional],
     )

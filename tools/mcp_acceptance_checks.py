@@ -8,28 +8,22 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, localcontext
 from email.utils import parsedate_to_datetime
 
-OZ, WB = "300030", "3000030"
+OZ = "300030"
 MOSCOW = timezone(timedelta(hours=3))
-IDS = ("ozon_product_info", "wb_products")
+IDS = ("ozon_product_info",)
 SCENARIOS = {
-    1: (*IDS, "wb_supplies", "wb_supply_goods", "ozon_supply_orders", "ozon_supply_items"),
-    2: (*IDS, "wb_stocks", "ozon_stocks_by_cluster", "ozon_stocks", "supply_plan"),
-    3: (*IDS, "wb_orders", "ozon_fbo_postings_geo", "ozon_clusters"),
-    4: ("wb_acceptance_slots",),
-    5: (*IDS, "supply_plan", "wb_stocks", "ozon_stocks_by_cluster", "wb_orders", "ozon_fbo_postings_geo"),
-    6: ("wb_products", "wb_finance_report"),
+    1: (*IDS, "ozon_supply_orders", "ozon_supply_items"),
+    2: (*IDS, "ozon_stocks_by_cluster", "ozon_stocks", "supply_plan"),
+    3: (*IDS, "ozon_fbo_postings_geo", "ozon_clusters"),
+    5: (*IDS, "supply_plan", "ozon_stocks_by_cluster", "ozon_fbo_postings_geo"),
     7: ("ozon_cash_flow",),
-    8: (*IDS, "wb_ads", "ozon_ads"),
+    8: (*IDS, "ozon_ads"),
     9: ("ozon_product_info", "ozon_sku_daily", "ozon_stocks_by_cluster"),
 }
 CURSORS = dict.fromkeys(
     (
-        "wb_supply_goods",
-        "wb_stocks",
-        "wb_supplies",
         "ozon_stocks_by_cluster",
         "ozon_sku_daily",
-        "wb_ads",
         "ozon_ads",
     ),
     "offset",
@@ -41,26 +35,16 @@ CURSORS.update(
             "ozon_supply_items",
             "ozon_fbo_postings_geo",
             "ozon_stocks",
-            "wb_orders",
-            "wb_finance_report",
         ),
         "cursor",
     )
 )
 CURSORS["ozon_cash_flow"] = "page"
-ASYNC_TOOLS = {"wb_stocks", "ozon_ads"}
+ASYNC_TOOLS = {"ozon_ads"}
 CATEGORIES = {
-    "wb_products": "Контент",
-    "wb_supplies": "Поставки",
-    "wb_supply_goods": "Поставки",
-    "wb_stocks": "Аналитика",
-    "wb_orders": "Статистика",
-    "wb_acceptance_slots": "Любая категория WB",
-    "wb_finance_report": "Финансы",
-    "wb_ads": "Продвижение",
     "ozon_ads": "Ozon Performance",
     "ozon_product_info": "Каталог Ozon Seller",
-    "supply_plan": "Ozon FBO / WB FBW",
+    "supply_plan": "Ozon FBO",
 }
 
 
@@ -212,32 +196,6 @@ def mapping(r, opts):
             schemes[str(source["sku"])].add(source["source"].upper())
         identity.update(skus=skus, fbo={s for s in skus if schemes[s] != {"FBS"}})
         r.evidence["catalog_sku_count"] = len(skus)
-    if "wb_products" in r.names:
-        args, seen, nm_ids = {"limit": 100}, set(), set()
-        while True:
-            data = r.call("wb_products", args)
-            if not isinstance(data.get("items"), list):
-                raise Stop("partial", "wb_catalog_incomplete")
-            stat = r.evidence["tools"]["wb_products"]
-            stat["pages"] += 1
-            stat["rows"] += len(data["items"])
-            for row in data["items"]:
-                if row.get("vendorCode") == WB:
-                    nm_ids.add(positive(row["nmID"]))
-            cursor = data.get("cursor") or {}
-            count = cursor.get("total")
-            need(
-                type(count) is int and count == len(data["items"]) and count <= args["limit"],
-                "wb_catalog_completion_unknown",
-            )
-            if count < args["limit"]:
-                break
-            nxt = (cursor.get("updatedAt"), cursor.get("nmID"))
-            need(all(nxt) and nxt not in seen, "wb_catalog_cursor_invalid")
-            seen.add(nxt)
-            args.update(updated_at=nxt[0], nm_id=nxt[1])
-        need(len(nm_ids) == 1, "wb_article_not_unique")
-        identity["nm"] = nm_ids.pop()
     if identity:
         r.evidence["checks"].append("exact_catalog_identity")
     return identity
@@ -245,32 +203,9 @@ def mapping(r, opts):
 
 def supplies(r, opts, ids):
     dates = period(shifted_month(opts.as_of, -6), opts.as_of - timedelta(days=1))
-    r.evidence["period"] = {**dates, "wb": "creation_moscow", "ozon": "timeslot_utc"}
-    wb_matched = oz_matched = 0
+    r.evidence["period"] = {**dates, "ozon": "timeslot_utc"}
+    oz_matched = 0
     seen = set()
-    # A one-supply page preserves Retry-After when WB throttles its separate detail endpoint.
-    for page in r.pages("wb_supplies", **dates, mode="details", limit=1):
-        need(page.get("period_basis") == "supply_creation_moscow", "supply_period_mismatch")
-        for entry in page["items"]:
-            pre = not entry.get("supply_id")
-            sid = positive(entry.get("preorder_id") if pre else entry["supply_id"])
-            need((pre, sid) not in seen, "duplicate_supply")
-            seen.add((pre, sid))
-            for row in r.rows(
-                "wb_supply_goods",
-                supply_id=sid,
-                is_preorder=pre,
-                article=WB,
-                nm_id=ids["nm"],
-                mode="details",
-            ):
-                need(
-                    row.get("article") == WB and str(row.get("nm_id")) == str(ids["nm"]), "wb_item_mismatch"
-                )
-                units(row["quantity"])
-                units(row["accepted_quantity"])
-                wb_matched += 1
-    seen.clear()
     for page in r.pages("ozon_supply_orders", **dates, mode="details"):
         need(page.get("period_basis") == "timeslot_start_utc", "supply_period_mismatch")
         for order in page["items"]:
@@ -321,37 +256,17 @@ def supplies(r, opts, ids):
                     "receipt_missing_or_ambiguous",
                 )
                 oz_matched += len(declared)
-    need(wb_matched and oz_matched, "no_matched_supply_data")
-    r.evidence["matched_article_positions"] = {"wb": wb_matched, "ozon": oz_matched}
+    need(oz_matched, "no_matched_supply_data")
+    r.evidence["matched_article_positions"] = {"ozon": oz_matched}
     r.evidence["checks"].append("declared_and_accepted_positions_observed")
 
 
 def stock_rows(r, ids):
-    wb = r.rows("wb_stocks", article=WB, nm_id=ids["nm"], mode="details")
     oz = r.rows("ozon_stocks_by_cluster", article=OZ, mode="details")
-    need(wb and oz, "stock_not_observed")
+    need(oz, "stock_not_observed")
     need(ids["fbo"] <= {str(x.get("sku")) for x in oz}, "expected_sku_missing")
     positions = set()
-    stock = {"wb": defaultdict(int), "ozon": defaultdict(int)}
-    totals, by_variant, transit = {}, defaultdict(int), defaultdict(set)
-    for x in wb:
-        need(x.get("article") == WB and str(x.get("nm_id")) == str(ids["nm"]), "wb_item_mismatch")
-        n = units(x["quantity"])
-        key = (x.get("barcode"), x["kind"], x["warehouse"])
-        need(key[0] and key not in positions, "stock_identity_ambiguous")
-        positions.add(key)
-        if x["kind"] == "warehouse":
-            stock["wb"][x["warehouse"]] += n
-            by_variant[key[0]] += n
-        elif x["kind"] == "provider_total":
-            totals[key[0]] = n
-        else:
-            need(x["kind"] in ("in_transit_to_customer", "returning_from_customer"), "unknown_transit")
-            transit[key[0]].add(x["kind"])
-    need(stock["wb"] and by_variant == totals, "wb_stock_total_unverified")
-    if r.options.scenario == 2:
-        need(all(len(transit[variant]) == 2 for variant in totals), "wb_customer_transit_not_reported")
-    positions.clear()
+    stock = {"ozon": defaultdict(int)}
     clusters, inbound = {}, defaultdict(int)
     for x in oz:
         key = (str(x["sku"]), str(positive(x["warehouse_id"])))
@@ -367,13 +282,11 @@ def stock_rows(r, ids):
 
 def order_counts(r, opts, ids):
     levels = (7, 30, 90)
-    counts = {"wb": defaultdict(lambda: [0, 0, 0]), "ozon": defaultdict(lambda: [0, 0, 0])}
+    counts = {"ozon": defaultdict(lambda: [0, 0, 0])}
     r.evidence["order_period"] = {
         "windows_days": list(levels),
-        "wb_statistics": "preliminary_rolling_90_days",
     }
     for provider, tool, selector in (
-        ("wb", "wb_orders", {"article": WB, "nm_id": ids["nm"]}),
         ("ozon", "ozon_fbo_postings_geo", {"article": OZ}),
     ):
         end = opts.order_as_of[provider] - timedelta(days=1)
@@ -385,17 +298,10 @@ def order_counts(r, opts, ids):
         seen = {}
         for page in r.pages(tool, **window, **selector, mode="details"):
             for x in page["items"]:
-                if provider == "wb":
-                    need(x["article"] == WB and str(x["nm_id"]) == str(ids["nm"]), "wb_item_mismatch")
-                    if x["warehouse_type"] == "Склад продавца":
-                        continue
-                    need(x["warehouse_type"] == "Склад WB", "unknown_fulfillment_scheme")
-                    ident, location, stamp, zone = x["srid"], x["warehouse"], x["date"], MOSCOW
-                else:
-                    need(x["article"] == OZ and str(x["sku"]) in ids["skus"], "ozon_order_sku_mismatch")
-                    ident = (x["posting_number"], str(x["sku"]))
-                    need(ident[0], "order_id_missing")
-                    location, stamp, zone = str(positive(x["warehouse_id"])), x["created_at"], timezone.utc
+                need(x["article"] == OZ and str(x["sku"]) in ids["skus"], "ozon_order_sku_mismatch")
+                ident = (x["posting_number"], str(x["sku"]))
+                need(ident[0], "order_id_missing")
+                location, stamp, zone = str(positive(x["warehouse_id"])), x["created_at"], timezone.utc
                 need(ident and location, "order_identity_missing")
                 t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 need(t.tzinfo, "order_timezone_missing")
@@ -428,26 +334,26 @@ def plan(r, opts, ids, stocks, counts=None):
         "supply_plan",
         article="Вершина",
         horizon_days=21,
-        mapping={"ozon_offer_id": OZ, "wb_vendor_code": WB, "wb_nm_id": ids["nm"]},
+        mapping={"ozon_offer_id": OZ},
     )
     need(
         page.get("account_coverage") == "partial" and page.get("baseline_days") == 30, "plan_scope_mismatch"
     )
     platforms = {p["marketplace"]: p for p in page["items"]}
-    need(len(page["items"]) == 2 and set(platforms) == {"wb", "ozon"}, "marketplace_missing")
+    need(len(page["items"]) == 1 and set(platforms) == {"ozon"}, "marketplace_missing")
     for provider, p in platforms.items():
         need(
             p.get("complete") is True
             and p.get("scenario_recommendations_complete") is True
             and p.get("orders_through") == (opts.order_as_of[provider] - timedelta(days=1)).isoformat()
             and p.get("orders_date_basis")
-            == ("posting_creation_utc" if provider == "ozon" else "event_date_moscow")
-            and p.get("fulfillment_scope") == ("Ozon FBO" if provider == "ozon" else "Wildberries FBW"),
+            == "posting_creation_utc"
+            and p.get("fulfillment_scope") == "Ozon FBO",
             "plan_period_or_scope_incomplete",
         )
         locations, local_rows = {}, {}
         for row in p["locations"]:
-            loc = str(row["warehouse_id"]) if provider == "ozon" else row["warehouse"]
+            loc = str(row["warehouse_id"])
             need(loc not in locations, "duplicate_warehouse")
             locations[loc] = units(row["available_units"])
             local_rows[loc] = row
@@ -467,7 +373,7 @@ def plan(r, opts, ids, stocks, counts=None):
         r.evidence.setdefault("warehouses_reconciled", {})[provider] = len(locations)
         if counts is not None:
             need(counts[provider].keys() <= locations.keys(), "order_warehouse_missing")
-        destinations = p["clusters"] if provider == "ozon" else p["locations"]
+        destinations = p["clusters"]
         need(destinations, "plan_destination_missing")
         rollups = [(p["marketplace_total"], list(local_rows.values()))]
         if provider == "ozon":
@@ -519,7 +425,7 @@ def plan(r, opts, ids, stocks, counts=None):
                 ),
                 "coverage_mismatch",
             )
-            if provider == "wb" or (inbound != 0 and gross):
+            if inbound != 0 and gross:
                 need(row["confirmed_recommended_quantity"] is None, "inbound_scenario_claimed_as_confirmed")
         need(
             sum(x["recommendation_without_inbound"] for x in destinations)
@@ -533,123 +439,6 @@ def plan(r, opts, ids, stocks, counts=None):
             "destination_inbound_sum_mismatch",
         )
     r.evidence["checks"].append("warehouse_stock_coverage_and_scenarios_reconciled")
-
-
-def slots(r, opts):
-    if not opts.warehouse_id:
-        raise Stop("blocked", "warehouse_required")
-    days = {(opts.as_of + timedelta(days=i)).isoformat() for i in range(14)}
-    r.evidence["period"] = {
-        **period(opts.as_of, opts.as_of + timedelta(days=13)),
-        "timezone": "Europe/Moscow",
-    }
-    for warehouse in set(opts.warehouse_id):
-        (page,) = r.pages(
-            "wb_acceptance_slots", warehouse_id=warehouse, include_warehouses=True, mode="details"
-        )
-        need(
-            page.get("horizon_days") == 14
-            and page.get("warehouses_status") == "reported"
-            and any(str(x.get("warehouse_id")) == str(warehouse) for x in page["warehouses"]),
-            "slot_directory_unverified",
-        )
-        boxes = defaultdict(set)
-        for x in page["items"]:
-            coefficient = num(x["coefficient"])
-            box = positive(x["box_type_id"])
-            need(
-                str(x["warehouse_id"]) == str(warehouse)
-                and x["date"] in days
-                and x["date"] not in boxes[box]
-                and type(x["allow_unload"]) is bool
-                and x["available"] is (coefficient >= 0 and x["allow_unload"]),
-                "slot_observation_invalid",
-            )
-            boxes[box].add(x["date"])
-        need(boxes and all(observed == days for observed in boxes.values()), "slot_dates_missing")
-    r.evidence["checks"].append("fourteen_dates_for_each_reported_package_type")
-    r.evidence["verified_warehouses"] = len(set(opts.warehouse_id))
-
-
-def finance(r, opts, ids):
-    window = period(opts.month_start, opts.month_end)
-    r.evidence["period"] = {**window, "basis": "wb_finance_reporting_period"}
-    args = {**window, "article": WB, "nm_id": ids["nm"]}
-    (summary,) = r.pages("wb_finance_report", **args, mode="summary")
-    need(
-        summary.get("summary_scope") == "requested_period"
-        and summary.get("unit_basis") == "sold_units_before_returns"
-        and summary.get("period_from") == window["date_from"]
-        and summary.get("period_to") == window["date_to"],
-        "finance_scope_mismatch",
-    )
-    fields = (
-        "commission_ex_vat",
-        "commission_vat",
-        "delivery",
-        "rebilled_logistics",
-        "storage",
-        "acceptance",
-        "penalty",
-    )
-    costs = defaultdict(lambda: defaultdict(Decimal))
-    sold, returned, seen, unallocated = defaultdict(int), defaultdict(int), set(), 0
-    last = None
-    for page in r.pages("wb_finance_report", **args, mode="details"):
-        last = page.get("status")
-        unallocated += len(page.get("unallocated", []))
-        for row in page["items"]:
-            rid, currency = positive(row["rrd_id"]), row["currency"]
-            need(
-                rid not in seen
-                and row["article"] == WB
-                and str(row["nm_id"]) == str(ids["nm"])
-                and currency,
-                "finance_row_mismatch",
-            )
-            seen.add(rid)
-            doc = row["document"]
-            if doc == row["operation"] and doc in ("Продажа", "Возврат"):
-                qty = row["quantity"]
-                need(type(qty) is int, "finance_unit_count_unknown")
-                (sold if doc == "Продажа" else returned)[currency] += abs(qty)
-            for f in fields:
-                value = num(row[f])
-                if f.startswith("commission_") and value:
-                    need(doc in ("Продажа", "Возврат"), "commission_sign_unknown")
-                    value *= -1 if doc == "Возврат" else 1
-                costs[currency][f] += value
-    need(
-        last == "end_of_report"
-        and seen
-        and costs
-        and summary.get("rows_observed") == len(seen)
-        and summary.get("unallocated_rows") == unallocated,
-        "finance_end_or_row_count_unverified",
-    )
-    compared = set()
-    for x in summary["items"]:
-        c = x["currency"]
-        need(
-            c in costs
-            and c not in compared
-            and x["article"] == WB
-            and str(x["nm_id"]) == str(ids["nm"])
-            and x["sold_units"] == sold[c] > 0
-            and x["returned_units"] == returned[c],
-            "finance_denominator_mismatch",
-        )
-        compared.add(c)
-        costs[c]["commission_including_vat"] = costs[c]["commission_ex_vat"] + costs[c]["commission_vat"]
-        for f, total in costs[c].items():
-            need(
-                num(x["amounts"][f]) == total
-                and abs(num(x["per_sold_unit"][f]) * sold[c] - total) < Decimal("0.0000001"),
-                "per_unit_cost_mismatch",
-            )
-    need(compared == set(costs), "finance_currency_missing")
-    r.evidence.update(currency_groups_reconciled=len(compared), unallocated_rows=unallocated)
-    r.evidence["checks"].append("finance_end_currency_costs_and_gross_sold_units_reconciled")
 
 
 def payouts(r, opts):
@@ -716,11 +505,9 @@ def advertising(r, opts, ids):
     r.evidence["period"] = {**window, "basis": "selected_campaign_reporting_dates"}
     r.evidence["attribution_scope"] = "per_campaign_no_cross_campaign_deduplication"
     for tool, id_key, chosen, limit in (
-        ("wb_ads", "campaign_id", opts.wb_campaign_id, 50),
         ("ozon_ads", "id", opts.ozon_campaign_id, 10),
     ):
-        wb = tool == "wb_ads"
-        catalog = r.rows(tool, **window, **({"report": "campaigns"} if wb else {}))
+        catalog = r.rows(tool, **window)
         available = {positive(c[id_key]) for c in catalog}
         wanted = sorted(set(chosen) if chosen else available)
         need(wanted and set(wanted) <= available, "campaign_selection_incomplete")
@@ -728,7 +515,7 @@ def advertising(r, opts, ids):
         for i in range(0, len(wanted), limit):
             selected = wanted[i : i + limit]
             claimed, direct, direct_rows = {}, defaultdict(int), set()
-            args = {"article": WB, "nm_id": ids["nm"], "report": "statistics"} if wb else {"article": OZ}
+            args = {"article": OZ}
             for page in r.pages(
                 tool, **window, **args, campaign_ids=selected, include_order_share=True, mode="details"
             ):
@@ -738,8 +525,8 @@ def advertising(r, opts, ids):
                     and share.get("scope") == "selected_campaigns_separately",
                     "comparable_attribution_missing",
                 )
-                product_key = "nm_id" if wb else "sku"
-                expected = {str(ids["nm"])} if wb else ids["skus"]
+                product_key = "sku"
+                expected = ids["skus"]
                 ratios = set()
                 for line in share["rows"]:
                     campaign = positive(line["campaign_id"])
@@ -755,7 +542,7 @@ def advertising(r, opts, ids):
                         0 <= numerator <= denominator
                         and denominator > 0
                         and num(line["ordered_units"]) == denominator
-                        and (wb or num(line["unique_orders"]) == denominator)
+                        and num(line["unique_orders"]) == denominator
                         and abs(num(line["percent"]) * denominator - 100 * numerator)
                         < Decimal("0.0000001"),
                         "ad_share_mismatch",
@@ -779,13 +566,10 @@ def advertising(r, opts, ids):
                     )
                     num(row["spend"])
                     observed.add(key)
-                    if wb and row.get("conversion_type") in ("associated", "multicard"):
-                        continue
-                    need(not wb or row.get("conversion_type") == "direct", "ad_conversion_type_unknown")
                     position = (key, row["date"], row.get("placement"))
                     need(position not in direct_rows, "duplicate_ad_observation")
                     direct_rows.add(position)
-                    value = num(row["ordered_units"] if wb else row["orders"])
+                    value = num(row["orders"])
                     need(value >= 0 and value == value.to_integral(), "ad_order_count_unknown")
                     direct[key] += int(value)
             need(all(direct[k] == n for k, n in claimed.items()), "direct_attribution_mismatch")
@@ -893,12 +677,8 @@ def evaluate(r, opts):
                 observed_clusters=len(grouped), verified_cluster_windows=3 * len(grouped)
             )
             r.evidence["checks"].append("unique_gross_units_by_warehouse_and_cluster_windows_7_30_90")
-        elif opts.scenario == 4:
-            slots(r, opts)
         elif opts.scenario == 5:
             plan(r, opts, ids, stock_rows(r, ids), order_counts(r, opts, ids))
-        elif opts.scenario == 6:
-            finance(r, opts, ids)
         elif opts.scenario == 7:
             payouts(r, opts)
         elif opts.scenario == 8:
