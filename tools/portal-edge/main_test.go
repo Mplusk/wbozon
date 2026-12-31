@@ -55,7 +55,7 @@ func TestAccepted(t *testing.T) {
 		{"/auth/request", "email=owner%40example.org"}, {"/oauth/token", "grant_type=authorization_code&code=sample"},
 		{"/settings?tab=calculator&view=export", ""},
 		{"/settings?tab=calculator&view=card", "name=%D0%91%D1%83%D1%82%D0%BE%D0%BD&weight=11.2"},
-		{"/api/content-factory/analytics/accounts", ""},
+		{"/api/read", "{\"operation\":\"ozon_products\",\"arguments\":{}}"},
 		{"/mcp", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ozon_reviews\",\"arguments\":{\"query\":\"Лампа\"}}}"},
 		{"/mcp", "{\"file\":\"" + strings.Repeat("a", 180000) + "\"}"},
 	} {
@@ -87,7 +87,7 @@ func TestLargeBodyBudget(t *testing.T) {
 }
 func TestBoundaries(t *testing.T) {
 	e := fixture(t)
-	for _, path := range []string{"/internal/content-factory/catalog/refresh", "/private.txt", "/.env", "/settings/debug.json", "/settings//check", "/api/metrics"} {
+	for _, path := range []string{"/api/content-factory/analytics/accounts", "/internal/content-factory/catalog/refresh", "/private.txt", "/.env", "/settings/debug.json", "/settings//check", "/api/metrics"} {
 		if run(e, synthetic(path, "")).Code != 404 {
 			t.Fatal(path)
 		}

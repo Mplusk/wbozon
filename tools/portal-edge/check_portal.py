@@ -136,6 +136,11 @@ def check(binary, root):
             meta,_=request('/auth/confirm',200,fields,meta['Set-Cookie'].split(';')[0])
             session=meta['Set-Cookie'].split(';')[0]
             _,page=request('/settings',200,cookie=session)
+            if b'content-factory' in page or 'Контент-фабрика'.encode() in page:
+                raise AssertionError('retired workspace is still in navigation')
+            request('/settings?tab=content-factory',404,cookie=session)
+            request('/api/content-factory/schedule',404,cookie=session)
+            request('/settings/content-factory/connect',404,cookie=session)
             form=Form(page).fields
             _,catalog=request('/settings?tab=calculator',200,cookie=session)
             _,export=request('/settings?tab=calculator&view=export',200,cookie=session)

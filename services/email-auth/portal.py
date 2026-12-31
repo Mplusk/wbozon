@@ -24,7 +24,6 @@ if not _worker_cli:
     import external_keys, external_mcp, oauth_mcp, market_actions, market_catalog, ozon_review_reply
     import expansion_gateway, market_health, market_history, market_archive, posting_discovery
     import cost_catalog, cost_integration
-    import content_factory_budget_vault as budget_vault_errors
 
 FIELDS = {'ozon': ('client_id', 'api_key')}
 CHECK_OPERATIONS = {'ozon':'ozon_products', 'avito':'avito_get_user_info_self'}
@@ -51,14 +50,12 @@ BRIDGE_OPERATIONS = {'unknown':'операция не определена', 'oz
 OAUTH_PATHS = frozenset(('/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server',
     '/oauth/register', '/oauth/authorize', '/oauth/token'))
-CF_ACCOUNT_FORMS = {
-    '/settings/content-factory/accounts/' + action: action for action in ('add', 'select', 'remove')
-}
-CF_ACCOUNT_WORKER = {'/api/content-factory/accounts/pending', '/api/content-factory/accounts/result'}
-CF_ANALYTICS_ACCOUNTS = '/api/content-factory/analytics/accounts'
-CF_SCHEDULE_API = {'/api/content-factory/schedule' + suffix for suffix in
-                   ('', '/claim', '/begin', '/finish', '/skip', '/budget-lock', '/budget-release')}
-CF_SCHEDULES_FORM = '/settings/content-factory/schedules'
+PORTAL_PATHS = frozenset((
+    '/settings', '/settings/catalog', '/settings/check', '/settings/preview',
+    '/settings/mcp/create', '/settings/mcp/revoke', '/settings/yandex-backup',
+    '/settings/yandex-restore/list', '/settings/yandex-restore/submit', '/settings/yandex-restore/resume',
+    '/mcp', '/api/read', '/healthz',
+))
 BRIDGE_OUTCOMES = {'ok':'данные получены', 'not_configured':'ключ не добавлен', 'failed':'не удалось получить данные', 'rate_limited':'превышен лимит запросов'}
 
 def public_retry_delay(delay, creds):
@@ -714,32 +711,12 @@ def render_preview(provider, result, fetched_at, sensitive_values=()):
 
 class Portal:
     native_provider = staticmethod(provider_read)
-    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None, external_key_store=None, oauth_store=None, finance_gate_dir=None, ai_gateway=None, budget_gateway=None, write_token_setup=False, ai_gateway_inspector=None, model_config_enabled=False, ai_cutover=None, ai_cutover_jobs=None, budget_vault_feature=False, budget_vault_path=None,model_catalog=None,model_catalog_schedule_path=None,catalog_setup_feature=False,catalog_atomic=None,schedule_enabled=False,schedule_edit_enabled=False):
+    def __init__(self, login, vault, read_token_hash, gateway=provider_read, mcp_read_token_hash=None,
+                 external_key_store=None, oauth_store=None, finance_gate_dir=None):
         if not re.fullmatch(r'[0-9a-f]{64}',read_token_hash): raise ValueError('Expected SHA256 token hash')
         if mcp_read_token_hash is not None and (not re.fullmatch(r'[0-9a-f]{64}',mcp_read_token_hash) or hmac.compare_digest(read_token_hash,mcp_read_token_hash)):
             raise ValueError('Expected distinct SHA256 MCP token hash')
         self.login,self.vault,self.token_hash,self.gateway=login,vault,read_token_hash,gateway
-        self.ai_gateway=ai_gateway
-        self.ai_gateway_inspector=ai_gateway_inspector
-        self.model_config_enabled=model_config_enabled is True
-        self.schedule_enabled=schedule_enabled is True
-        self.schedule_edit_enabled=schedule_edit_enabled is True and self.schedule_enabled
-        self.model_catalog=model_catalog
-        self.catalog_atomic=catalog_atomic
-        self.model_catalog_schedule_path=model_catalog_schedule_path
-        self.catalog_setup_feature=catalog_setup_feature is True
-        self.ai_cutover=ai_cutover
-        self.ai_cutover_jobs=ai_cutover_jobs
-        self.budget_vault_feature=budget_vault_feature is True
-        if self.budget_vault_feature:
-            if ai_gateway is not None or budget_gateway is not None: raise ValueError('Budget vault feature conflicts with configured gateways')
-            import content_factory_budget_vault
-            self.budget_vault_path=budget_vault_path or content_factory_budget_vault.VAULT_PATH
-            budget_gateway=content_factory_budget_vault.Proxy(vault,expected_vault_path=self.budget_vault_path)
-        else:
-            self.budget_vault_path=None
-        self.budget_gateway=budget_gateway
-        self.write_token_setup = write_token_setup is True
         self.finance_gate_dir=(finance_gate_dir if finance_gate_dir is not None else
             os.path.join(os.path.dirname(os.path.abspath(vault.path)),'.ozon-finance-gates'))
         if not isinstance(self.finance_gate_dir,str) or not os.path.isabs(self.finance_gate_dir):
@@ -747,42 +724,6 @@ class Portal:
         self.mcp_token_hash=mcp_read_token_hash
         self.external_keys=external_key_store if external_key_store is not None else external_keys.KeyStore(vault.path)
         self.oauth=oauth_store if oauth_store is not None else oauth_mcp.OAuthStore(vault.path,signing_secret=login.secret,clock=login.clock)
-    def schedule_runtime_available(self):
-        if self.schedule_enabled: return True
-        import content_factory_live_schedule
-        return content_factory_live_schedule.activation(self.vault) is not None
-    def schedule_edit_available(self, snapshot):
-        if self.schedule_edit_enabled: return True
-        import content_factory_live_schedule
-        marker = content_factory_live_schedule.activation(self.vault)
-        workflow = snapshot.get('workflow') if isinstance(snapshot, dict) else None
-        return (marker is not None and isinstance(marker.get('edit_version'), str)
-                and isinstance(workflow, dict) and workflow.get('status') == 'active'
-                and workflow.get('active_version') == marker['edit_version'])
-    def accounts_edit_available(self, snapshot):
-        config = snapshot.get('workflow', {}).get('config', {})
-        return config.get('routes_instagram_accounts') is True and self.schedule_edit_available(snapshot)
-    def profile_schedules_available(self, snapshot):
-        config = snapshot.get('workflow', {}).get('config', {})
-        return config.get('per_profile_schedules') is True and self.accounts_edit_available(snapshot)
-    def product_schedules_available(self, snapshot):
-        return (snapshot.get('workflow', {}).get('config', {}).get('product_schedules') is True
-                and self.profile_schedules_available(snapshot))
-    def ai_gateway_available(self):
-        try:
-            return self.ai_gateway is not None and self.ai_gateway.ready() is True
-        except Exception:
-            return False
-    def budget_gateway_available(self):
-        try:
-            return self.budget_gateway is not None and self.budget_gateway.ready() is True
-        except Exception:
-            return False
-    def write_token_setup_available(self):
-        try:
-            return self.write_token_setup or (self.budget_vault_feature and self.budget_gateway.enabled())
-        except Exception:
-            return False
     def read_gateway(self, operation, args, creds, *, include_avito=False, report_subject=None):
         if operation in cost_catalog.TOOLS:
             market_specs.validate(operation, args)
@@ -953,12 +894,6 @@ class Portal:
         # Test/injected gateways use the same contract and serialization.
         return finance_gate.run(self.finance_gate_dir,creds.get('client_id'),
                                 lambda:self.gateway(operation,args,creds),(creds.get('api_key'),),read_recovery=True)
-    def model_catalog_ready(self):
-        return self.model_catalog is not None
-
-    def catalog_setup_pending(self):
-        return False
-
     def request_budget(self, provider, now):
         """Read-only local limiter snapshot. It neither reserves nor grants a request."""
         if provider not in CHECK_OPERATIONS: raise ValueError('Invalid provider')
@@ -1028,21 +963,6 @@ class Portal:
 
     def _route(self,e,start):
         path=e.get('PATH_INFO','/'); method=e.get('REQUEST_METHOD','GET')
-        if path == '/internal/content-factory/catalog/refresh':
-            import content_factory_catalog_endpoint
-            if not content_factory_catalog_endpoint.authenticate(e):
-                start('401 Unauthorized',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
-            if self.catalog_atomic is None:
-                start('503 Service Unavailable',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
-            try:
-                import content_factory_catalog_run
-                result=content_factory_catalog_run.run(self.catalog_atomic)
-                if (result.get('status') not in ('attempted','not_due')
-                        or any(value in ('unavailable','deadline') for value in result.get('providers',{}).values())):
-                    raise RuntimeError('Catalog unavailable')
-            except Exception:
-                start('503 Service Unavailable',[('Content-Length','0'),('Cache-Control','no-store')]); return [b'']
-            start('204 No Content',[('Cache-Control','no-store')]); return [b'']
         if path == '/' and method == 'GET' and e.get('HTTP_HOST') == urlsplit(self.login.origin).netloc:
             sid=self.login.cookies(e).get('__Host-sid','')
             if re.fullmatch(r'[A-Za-z0-9_-]{43}',sid):
@@ -1050,152 +970,13 @@ class Portal:
                     present=c.execute('SELECT 1 FROM sessions WHERE hash=? AND expires>?',(self.login.session_hash(sid),self.login.clock())).fetchone()
                 if present:
                     start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path != CF_ANALYTICS_ACCOUNTS and path != CF_SCHEDULES_FORM and path not in CF_SCHEDULE_API and path not in OAUTH_PATHS and path not in CF_ACCOUNT_FORMS and path not in CF_ACCOUNT_WORKER and path not in ('/settings','/settings/catalog','/settings/check','/settings/preview','/settings/mcp/create','/settings/mcp/revoke','/settings/yandex-backup','/settings/yandex-restore/list','/settings/yandex-restore/submit','/settings/yandex-restore/resume','/settings/content-factory/connect','/settings/content-factory/catalog/enable','/settings/content-factory/catalog/key','/settings/content-factory/models','/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable','/settings/content-factory/budget/prepare','/settings/content-factory/budget/confirm','/settings/content-factory/budget/refresh','/settings/content-factory/ai/write-token','/settings/content-factory/ai/reader-token','/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm','/settings/content-factory/ai/gateway','/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm','/settings/content-factory/ai/credentials/prepare','/settings/content-factory/ai/credentials/commit','/settings/content-factory/ai/credentials/provision/prepare','/settings/content-factory/ai/credentials/provision/commit','/settings/content-factory/ai/reconcile/inspect','/settings/content-factory/ai/reconcile/confirm','/settings/content-factory/ai/cutover/job','/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm','/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm','/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm','/api/content-factory/model-config','/api/content-factory/selected-models','/settings/content-factory/schedule','/mcp','/api/read','/healthz'):
+        if path not in OAUTH_PATHS and path not in PORTAL_PATHS:
             return self.login(e,start)
         def reply(text,code='200 OK',json_response=False,extra_headers=(),*,csp=CSP):
             if not json_response and not text.lstrip().lower().startswith('<!doctype'): text=document('Кабинет', '<main id="content" class="error-card"><h1>Кабинет</h1><p>'+text+'</p></main>')
             body=(json.dumps(text) if json_response else text).encode()
             start(code,[('Content-Type','application/json' if json_response else 'text/html; charset=utf-8'),('Content-Length',str(len(body))),('Cache-Control','no-store'),('Referrer-Policy','no-referrer' if json_response else 'strict-origin'),('X-Content-Type-Options','nosniff'),('Content-Security-Policy',csp)]+list(extra_headers)); return [body]
         if e.get('HTTP_HOST')!=urlsplit(self.login.origin).netloc: return reply('Invalid host','400 Bad Request')
-        if path == CF_ANALYTICS_ACCOUNTS:
-            import content_factory_accounts as accounts, content_factory_live_schedule as schedule
-            if method != 'GET' or e.get('QUERY_STRING', '') or e.get('CONTENT_LENGTH', '') not in ('', '0'):
-                return reply({'error':'invalid_request'}, '400 Bad Request', True)
-            if not schedule.authenticate_claim(self.vault, e.get('HTTP_AUTHORIZATION', '')):
-                return reply({'error':'unauthorized'}, '401 Unauthorized', True)
-            try:
-                if not self.login.permit('cf-analytics-accounts', 30, 60):
-                    return reply({'error':'rate_limited'}, '429 Too Many Requests', True)
-                state = accounts.public_state(self.vault)
-                return reply({'accounts':[{'id':a['instagram_account_id'],'username':a['username']}
-                                          for a in state['accounts'] if a['status'] == 'verified']}, json_response=True)
-            except Exception:
-                return reply({'error':'unavailable'}, '503 Service Unavailable', True)
-        if path in CF_ACCOUNT_WORKER:
-            import content_factory_accounts as accounts, content_factory_live_schedule as schedule
-            if method != 'POST' or e.get('QUERY_STRING'):
-                return reply({'error':'invalid_request'}, '400 Bad Request', True)
-            if not schedule.authenticate_claim(self.vault, e.get('HTTP_AUTHORIZATION', '')):
-                return reply({'error':'unauthorized'}, '401 Unauthorized', True)
-            if not self.schedule_runtime_available():
-                return reply({'error':'unavailable'}, '503 Service Unavailable', True)
-            try:
-                if not self.login.permit('cf-account-verification', 30, 60):
-                    return reply({'error':'rate_limited'}, '429 Too Many Requests', True)
-                length = int(e.get('CONTENT_LENGTH', '0'))
-                if not 0 < length <= 1024 or e.get('CONTENT_TYPE', '').split(';')[0] != 'application/json':
-                    raise ValueError()
-                raw = e['wsgi.input'].read(length)
-                if len(raw) != length: raise ValueError()
-                values = json.loads(raw.decode('utf-8'))
-                if path.endswith('/pending') and values == {}:
-                    result = accounts.challenge(self.vault)
-                elif path.endswith('/result') and isinstance(values, dict) and set(values) == {'instagram_account_id','nonce','status','username'}:
-                    result = accounts.complete(self.vault, values['instagram_account_id'], values['nonce'], values['status'], values['username'])
-                else:
-                    raise ValueError()
-                return reply(result, json_response=True)
-            except (ValueError, TypeError, UnicodeError):
-                return reply({'error':'invalid_request'}, '400 Bad Request', True)
-            except Exception:
-                return reply({'error':'unavailable'}, '503 Service Unavailable', True)
-        if path == '/api/content-factory/selected-models':
-            import content_factory_ai, content_factory_accounts as accounts, content_factory_live_schedule as schedule
-            if method != 'GET' or e.get('QUERY_STRING','') or e.get('CONTENT_LENGTH','') not in ('','0'):
-                return reply({'error':'invalid_request'},'400 Bad Request',True)
-            if not content_factory_ai.authenticate_reader(e.get('HTTP_AUTHORIZATION','')):
-                return reply({'error':'unauthorized'},'401 Unauthorized',True)
-            try:
-                if not self.login.permit('content-factory-selected-models',60,60):
-                    return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                protocol = e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS')
-                manual = accounts.manual_product(self.vault, datetime.now(timezone.utc)) if protocol == '3' else None
-                selected = manual['instagram_account_id'] if manual else accounts.selected_account_id(self.vault)
-                if (schedule.restore_blocked(self.vault) or (protocol != '3' and accounts.products_configured(self.vault))
-                        or (protocol not in ('2','3') and accounts.schedules_configured(self.vault))
-                        or (selected != accounts.LEGACY_ACCOUNT_ID and
-                            (protocol not in ('1', '2','3') or not self.schedule_runtime_available()))):
-                    return reply({'error':'account_routing_unavailable'}, '409 Conflict', True)
-                result = content_factory_ai.selected_models(self.vault)
-                if manual:
-                    result.update(manual)
-                elif protocol in ('1', '2'):
-                    result['instagram_account_id'] = selected
-                return reply(result,json_response=True)
-            except content_factory_ai.UnsupportedSelection as error:
-                return reply({'error':'unsupported_selection', 'field':error.field},'422 Unprocessable Entity',True)
-            except Exception:
-                return reply({'error':'unavailable'},'503 Service Unavailable',True)
-        if path in CF_SCHEDULE_API:
-            if not self.schedule_runtime_available():
-                return reply({'error':'unavailable'},'404 Not Found',True)
-            expected_method = 'GET' if path.endswith('/schedule') else 'POST'
-            if method != expected_method or e.get('QUERY_STRING',''):
-                return reply({'error':'invalid_request'},'400 Bad Request',True)
-            if path.endswith('/claim') and e.get('CONTENT_LENGTH', '') not in ('', '0'):
-                return reply({'error':'invalid_request'},'400 Bad Request',True)
-            import content_factory_ai, content_factory_live_schedule, content_factory_accounts as accounts
-            auth = e.get('HTTP_AUTHORIZATION','')
-            authorized = (content_factory_live_schedule.authenticate_claim(self.vault, auth)
-                          if expected_method == 'POST' else content_factory_ai.authenticate_reader(auth))
-            if not authorized:
-                return reply({'error':'unauthorized'},'401 Unauthorized',True)
-            try:
-                if not self.login.permit('content-factory-schedule-reader',120,60):
-                    return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                protocol = e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS')
-                if path.endswith(('/begin', '/finish', '/skip', '/budget-lock', '/budget-release')):
-                    if e.get('CONTENT_TYPE','').split(';')[0] != 'application/json': raise ValueError()
-                    length = int(e.get('CONTENT_LENGTH','0'))
-                    if not 0 < length <= 1024: raise ValueError()
-                    raw = e['wsgi.input'].read(length)
-                    if len(raw) != length: raise ValueError()
-                    values = json.loads(raw.decode('utf-8'))
-                    if path.endswith(('/budget-lock', '/budget-release')) or (path.endswith('/begin') and protocol in ('2','3')):
-                        required = {'instagram_account_id','local_date','revision','execution_id'}
-                        release = path.endswith('/budget-release')
-                        if release: required.add('outcome')
-                        if protocol not in ('2','3') or not isinstance(values, dict) or set(values) != required:
-                            return reply({'error':'invalid_request'},'400 Bad Request',True)
-                        operation = (content_factory_live_schedule.release_budget if release else
-                                     content_factory_live_schedule.begin_budget if path.endswith('/begin') else content_factory_live_schedule.acquire_budget)
-                        args = [self.vault, values['execution_id'], values['instagram_account_id'],
-                                values['local_date'], values['revision'], datetime.now(timezone.utc)]
-                        result = operation(*args, **({'outcome':values['outcome']} if release else {}))
-                        return reply(result, json_response=True)
-                    if not isinstance(values, dict) or set(values) not in ({'local_date','revision'}, {'local_date','revision','instagram_account_id'}): raise ValueError()
-                    account_id = values.get('instagram_account_id', accounts.LEGACY_ACCOUNT_ID)
-                    if not isinstance(account_id, str) or not re.fullmatch(r'[1-9][0-9]{0,31}', account_id): raise ValueError()
-                    operation = (content_factory_live_schedule.begin_claim if path.endswith('/begin') else
-                                 content_factory_live_schedule.skip_claim if path.endswith('/skip') else
-                                 content_factory_live_schedule.finish_claim)
-                    result = operation(self.vault, account_id, values['local_date'], values['revision'], datetime.now(timezone.utc))
-                elif path.endswith('/claim') and protocol == '3':
-                    result = content_factory_live_schedule.claim_due_multi(self.vault, datetime.now(timezone.utc), products=True)
-                elif path.endswith('/claim') and accounts.products_configured(self.vault):
-                    return reply({'error':'product_routing_unavailable'}, '409 Conflict', True)
-                elif path.endswith('/claim') and protocol == '2':
-                    result = content_factory_live_schedule.claim_due_multi(self.vault, datetime.now(timezone.utc))
-                elif path.endswith('/claim'):
-                    result = content_factory_live_schedule.claim_due(self.vault, accounts.LEGACY_ACCOUNT_ID, datetime.now(timezone.utc),
-                              registry=True, account_aware=e.get('HTTP_X_CONTENT_FACTORY_ACCOUNTS') == '1')
-                else:
-                    result = content_factory_live_schedule.read(self.vault)
-                if result is None: raise ValueError('Schedule unavailable')
-                return reply(result,json_response=True)
-            except Exception:
-                return reply({'error':'unavailable'},'503 Service Unavailable',True)
-        if path == '/api/content-factory/model-config':
-            if not self.model_config_enabled: return reply({'error':'unavailable'},'404 Not Found',True)
-            if method != 'GET' or e.get('QUERY_STRING',''): return reply({'error':'invalid_request'},'400 Bad Request',True)
-            import content_factory_model_config
-            if not content_factory_model_config.authenticate(self.vault,e.get('HTTP_AUTHORIZATION','')):
-                return reply({'error':'unauthorized'},'401 Unauthorized',True)
-            try:
-                if not self.login.permit('content-factory-model-reader',60,60): return reply({'error':'rate_limited'},'429 Too Many Requests',True)
-                return reply(content_factory_model_config.read(self.vault),json_response=True)
-            except Exception:
-                return reply({'error':'unavailable'},'503 Service Unavailable',True)
         if path in OAUTH_PATHS:
             return oauth_mcp.handle(e,start,self.oauth,self.external_keys,self.login.origin)
         if path=='/mcp':
@@ -1533,580 +1314,14 @@ class Portal:
             except (sqlite3.Error,OSError):
                 return reply('Не удалось сохранить настройки резервирования. <a href="/settings">Настройки</a>','503 Service Unavailable')
             start('303 See Other',[('Location','/settings'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/connect':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения ключа n8n войдите заново по письму.','403 Forbidden')
+        if path == '/settings':
             try:
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=4096),max_num_fields=2,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf','api_key'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                csrf, api_key = form['csrf'][0], form['api_key'][0]
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if not re.fullmatch(r'[!-~]{16,2048}',api_key): raise ValueError()
-                self.vault.save('n8n', {'api_key':api_key})
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте ключ доступа n8n.', '400 Bad Request')
-            except (sqlite3.Error,OSError):
-                return reply('Не удалось сохранить ключ n8n.', '503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/ai/reader-token':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения ключа войдите заново по письму.','403 Forbidden')
-            if not self.model_config_enabled: return reply('Настройка ключа недоступна.','503 Service Unavailable')
-            try:
-                if not self.login.permit('cf-reader-token:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=512),max_num_fields=1,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                csrf=form['csrf'][0]
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                import content_factory_model_config
-                content_factory_model_config.create_reader_token(self.vault)
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте ключ чтения моделей.','400 Bad Request')
-            except Exception: return reply('Не удалось сохранить ключ чтения моделей.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path in ('/settings/content-factory/budget/vault-enable','/settings/content-factory/budget/vault-disable'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения подключения войдите заново по письму.','403 Forbidden')
-            if not self.budget_vault_feature: return reply('Подключение бюджета недоступно.','503 Service Unavailable')
-            try:
-                if not self.login.permit('cf-budget-setup:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=8192),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
-                if any(len(v)!=1 for v in form.values()): raise ValueError()
-                form={k:v[0] for k,v in form.items()}
-                csrf=form.get('csrf','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                import content_factory_budget_vault
-                if path.endswith('/vault-enable'):
-                    if set(form)!={'csrf','api_key','ack_scope','ack_estimate'} or form['ack_scope']!='understood' or form['ack_estimate']!='understood': raise ValueError()
-                    content_factory_budget_vault.enable(self.vault,form['api_key'],confirm_scope=True,confirm_estimate=True,expected_vault_path=self.budget_vault_path)
-                else:
-                    if set(form)!={'csrf'}: raise ValueError()
-                    content_factory_budget_vault.disable(self.vault,expected_vault_path=self.budget_vault_path)
-            except budget_vault_errors.GatewayBusyError: return reply('Шлюз занят другой операцией; остановка или изменение подключения не выполнены. Дождитесь завершения операции и проверьте состояние.','503 Service Unavailable')
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте настройки подключения бюджета.','400 Bad Request')
-            except Exception: return reply('Не удалось изменить подключение бюджета.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/ai/write-token':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения ключа войдите заново по письму.','403 Forbidden')
-            if self.budget_vault_feature or not self.write_token_setup_available(): return reply('Настройка ключа управления недоступна.','503 Service Unavailable')
-            try:
-                if not self.login.permit('cf-write-token:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=4096),max_num_fields=2,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf','api_key'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                csrf, api_key = form['csrf'][0], form['api_key'][0]
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                import content_factory_gateway_token
-                content_factory_gateway_token.save(self.vault, api_key)
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте ключ управления n8n.','400 Bad Request')
-            except Exception:
-                return reply('Не удалось сохранить ключ управления n8n.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path in ('/settings/content-factory/budget/prepare', '/settings/content-factory/budget/confirm', '/settings/content-factory/budget/refresh'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения бюджета войдите заново по письму.','403 Forbidden')
-            if not self.budget_gateway_available(): return reply('Изменение бюджета пока недоступно.','503 Service Unavailable')
-            try:
-                import content_factory_budget_ui
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=2048),max_num_fields=3,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form = {k:v[0] for k,v in form.items()}
-                csrf = form.get('csrf', '')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                owner = self.login.digest(sid)
-                action = path.rsplit('/',1)[-1]
-                stable_owner = self.login.digest('cf-owner:' + self.login.recipient)
-                if (not self.login.permit('cf-budget-owner:'+action+':'+stable_owner,10,300)
-                        or not self.login.permit('cf-budget-global:'+action,30,300)):
-                    return reply('Слишком много попыток.','429 Too Many Requests')
-                if path.endswith('/refresh'):
-                    if set(form) != {'csrf'} or getattr(self.budget_gateway, 'source', None) != 'n8n_live': raise ValueError()
-                    self.budget_gateway.refresh()
-                    start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-                if path.endswith('/prepare'):
-                    if set(form) != {'csrf','revision','monthly_limit_usd'} or not re.fullmatch(r'(?:0|[1-9][0-9]{0,7})(?:[.,][0-9]{1,2})?', form['monthly_limit_usd']) or not re.fullmatch(r'(?:0|[1-9][0-9]{0,9})',form['revision']): raise ValueError()
-                    parts = form['monthly_limit_usd'].replace(',','.').split('.')
-                    cents = int(parts[0])*100 + int((parts[1] if len(parts)>1 else '').ljust(2,'0'))
-                    if cents > content_factory_budget_ui.MAX_CENTS: raise ValueError()
-                    proposal = self.budget_gateway.prepare(owner, int(form['revision']), cents)
-                    if not isinstance(proposal, dict) or set(proposal) != {'proposal_id','before_cents','after_cents'} or proposal['after_cents'] != cents: raise ValueError()
-                    page = content_factory_budget_ui.render_budget_confirmation(csrf, proposal['proposal_id'], proposal['before_cents'], proposal['after_cents'], source=getattr(self.budget_gateway, 'source', None))
-                    return reply(document('Подтверждение бюджета', '<main id="content">' + page + '</main>', content_factory=True))
-                if set(form) != {'csrf','proposal_id'} or not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-            except budget_vault_errors.GatewayBusyError:
-                return reply('Шлюз занят другой операцией; изменение не выполнено.','503 Service Unavailable')
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте значение бюджета.','400 Bad Request')
-            except Exception:
-                return reply('Не удалось подготовить изменение бюджета.','503 Service Unavailable')
-            try:
-                if self.budget_gateway.confirm(owner, form['proposal_id']) is not True: raise RuntimeError()
-            except budget_vault_errors.GatewayBusyError:
-                return reply('Шлюз занят другой операцией; это изменение не отправлено.','503 Service Unavailable')
-            except Exception:
-                return reply('Результат сохранения неизвестен. Проверьте настройки перед повтором.','503 Service Unavailable')
-            if getattr(self.budget_gateway, 'source', None) == 'n8n_live':
-                return reply('Оценочный лимит n8n изменён. Фактические списания поставщиков могут отличаться.')
-            return reply('Бюджет кабинета сохранён. Ограничение n8n не включается автоматически.')
-        if path == '/settings/content-factory/ai/gateway':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            selected_gateway = self.ai_gateway or self.budget_gateway
-            if not self.write_token_setup_available() or selected_gateway is None: return reply('Шлюз недоступен.','503 Service Unavailable')
-            try:
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=512),max_num_fields=3,keep_blank_values=True,strict_parsing=True)
-                if not {'csrf','action'}.issubset(form) or set(form)-{'csrf','action','ack_recovery'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                csrf, action = form['csrf'][0], form['action'][0]
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if action not in ('arm','halt'): raise ValueError()
-                if action == 'arm' and session[0]-43200 < now-300: return reply('Для включения войдите заново по письму.','403 Forbidden')
-                if self.budget_vault_feature and action == 'arm' and form.get('ack_recovery') != ['understood']: raise ValueError()
-                if 'ack_recovery' in form and form['ack_recovery'] != ['understood']: raise ValueError()
-                if not self.login.permit('cf-gateway:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                if action == 'halt':
-                    if self.budget_vault_feature: selected_gateway.owner_halt()
-                    else: selected_gateway.fence.halt()
-                else:
-                    if self.budget_vault_feature: selected_gateway.owner_arm()
-                    else:
-                        selected_gateway.token_reader()  # Require a separate stored write token.
-                        selected_gateway.fence.arm(lambda: True)
-            except budget_vault_errors.GatewayBusyError: return reply('Шлюз занят другой операцией; остановка или включение не выполнены. Дождитесь завершения операции и проверьте состояние.','503 Service Unavailable')
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте запрос.','400 Bad Request')
-            except Exception: return reply('Шлюз недоступен или требуется сверка неопределённого исхода.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/ai/cutover/job':
-            if method != 'GET': return reply('Method not allowed','405 Method Not Allowed')
-            if self.ai_cutover_jobs is None: return reply('Задача недоступна.','503 Service Unavailable')
-            try:
-                query=parse_qs(e.get('QUERY_STRING',''),max_num_fields=1,keep_blank_values=True,strict_parsing=True)
-                if set(query) != {'job'} or len(query['job']) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',query['job'][0]): raise ValueError()
-                ident=query['job'][0]; owner=self.login.digest('cf-owner:' + self.login.recipient)
-                job=self.ai_cutover_jobs.status(owner,ident)
-                import content_factory_cutover_ui
-                if job['state'] in ('queued','running'):
-                    page='<h1>Идёт проверка</h1><p>Обновите страницу через некоторое время.</p><a href="/settings/content-factory/ai/cutover/job?job='+html.escape(ident,quote=True)+'">Обновить</a>'
-                elif job['state'] == 'unknown':
-                    page='<h1>Результат не подтверждён</h1><p>Не повторяйте действие до сверки состояния n8n.</p>'
-                elif job['state'] == 'completed' and isinstance(job['result'],dict):
-                    result=job['result']; kind=result.get('kind')
-                    if kind == 'pause_preview': page=content_factory_cutover_ui.pause_preview(session[1],result['proposal_id'],result['version'])
-                    elif kind == 'pause_result' and result.get('status') == 'verified' and result.get('receipt'):
-                        page=content_factory_cutover_ui.pause_done(session[1],result['receipt'])
-                    elif kind == 'restore_preview': page=content_factory_cutover_ui.restore_preview(session[1],result['proposal_id'],result['receipt'])
-                    elif kind == 'restore_result' and result.get('status') == 'verified':
-                        page='<h1>Прежняя версия восстановлена</h1><p>n8n подтвердил прежнюю активную версию и настройки.</p>'
-                    elif kind == 'draft_preview': page=content_factory_cutover_ui.draft_preview(session[1],result['proposal_id'],result['version'],result['changes'],result['pause_receipt'])
-                    elif kind == 'draft_result' and result.get('status') == 'verified' and result.get('receipt'):
-                        page=content_factory_cutover_ui.draft_saved(session[1],result['receipt'])
-                    elif kind == 'publish_preview': page=content_factory_cutover_ui.publish_preview(session[1],result['proposal_id'],result['receipt'])
-                    elif kind == 'publish_result' and result.get('status') == 'verified':
-                        page='<h1>Версия опубликована</h1><p>n8n подтвердил указанную версию. Работоспособность ключей и стоимость моделей отдельно не проверены.</p>'
-                    elif kind == 'rejected_before_send': page='<h1>Проверка не пройдена</h1><p>Изменение не отправлено. Проверьте настройки, наличие ожидающих выполнений и доступ к n8n.</p>'
-                    else: page='<h1>Результат не подтверждён</h1><p>Не повторяйте действие до сверки состояния n8n.</p>'
-                else: raise ValueError()
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте номер задачи.','400 Bad Request')
-            except Exception: return reply('Задача недоступна.','503 Service Unavailable')
-            return reply(document('Подключение сценария','<main id="content">'+page+'</main>',content_factory=True))
-        if path in ('/settings/content-factory/ai/cutover/pause/prepare','/settings/content-factory/ai/cutover/pause/confirm', '/settings/content-factory/ai/cutover/restore/prepare','/settings/content-factory/ai/cutover/restore/confirm','/settings/content-factory/ai/cutover/draft/prepare','/settings/content-factory/ai/cutover/draft/confirm', '/settings/content-factory/ai/cutover/publish/prepare','/settings/content-factory/ai/cutover/publish/confirm'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения сценария войдите заново по письму.','403 Forbidden')
-            if not self.model_config_enabled or self.ai_cutover is None or self.ai_cutover_jobs is None or not self.ai_gateway_available(): return reply('Подключение сценария недоступно.','503 Service Unavailable')
-            try:
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=8192),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form={k:v[0] for k,v in form.items()}
-                csrf=form.get('csrf','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if not self.login.permit('cf-cutover:'+self.login.digest(sid),12,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                import content_factory_model_config, content_factory_cutover_jobs
-                content_factory_model_config.read(self.vault)
-                if not isinstance(self.vault.read(content_factory_model_config.READER_SLOT),dict): raise ValueError()
-                owner=self.login.digest('cf-owner:' + self.login.recipient)
-                if path.endswith('/pause/prepare'):
-                    if set(form) != {'csrf'}: raise ValueError()
-                    operation,payload='pause_prepare',{}
-                elif path.endswith('/pause/confirm'):
-                    if set(form) != {'csrf','proposal_id','ack_pause'} or form['ack_pause'] != 'understood': raise ValueError()
-                    if not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-                    operation,payload='pause_confirm',{'proposal_id':form['proposal_id']}
-                elif path.endswith('/restore/prepare'):
-                    if set(form) != {'csrf','receipt'}: raise ValueError()
-                    receipt=json.loads(form['receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='restore_prepare',{'receipt':receipt}
-                elif path.endswith('/restore/confirm'):
-                    if set(form) != {'csrf','proposal_id','receipt'} or not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-                    receipt=json.loads(form['receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='restore_confirm',{'proposal_id':form['proposal_id'],'receipt':receipt}
-                elif path.endswith('/draft/prepare'):
-                    if set(form) != {'csrf','pause_receipt'}: raise ValueError()
-                    receipt=json.loads(form['pause_receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='draft_prepare',{'pause_receipt':receipt}
-                elif path.endswith('/draft/confirm'):
-                    if set(form) != {'csrf','proposal_id','pause_receipt'} or not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-                    receipt=json.loads(form['pause_receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='draft_confirm',{'proposal_id':form['proposal_id'],'pause_receipt':receipt}
-                elif path.endswith('/publish/prepare'):
-                    if set(form) != {'csrf','receipt'}: raise ValueError()
-                    receipt=json.loads(form['receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='publish_prepare',{'receipt':receipt}
-                else:
-                    if set(form) != {'csrf','proposal_id','receipt','ack_cost'} or form['ack_cost'] != 'understood': raise ValueError()
-                    if not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-                    receipt=json.loads(form['receipt'])
-                    if not isinstance(receipt,dict): raise ValueError()
-                    operation,payload='publish_confirm',{'proposal_id':form['proposal_id'],'receipt':receipt}
-                ident=content_factory_cutover_jobs.start(self.ai_cutover_jobs,owner,operation,payload)
-                page=('<h1>Проверка запущена</h1><p>Задача выполняется отдельно от кабинета.</p>'
-                      '<a href="/settings/content-factory/ai/cutover/job?job='+html.escape(ident,quote=True)+'">Открыть состояние</a>')
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте запрос или состояние сценария.','400 Bad Request')
-            except Exception: return reply('Не удалось подтвердить состояние сценария. Не повторяйте запись вслепую.','503 Service Unavailable')
-            return reply(document('Подключение сценария', '<main id="content">'+page+'</main>', content_factory=True))
-        if path in ('/settings/content-factory/ai/reader-credential/prepare','/settings/content-factory/ai/reader-credential/confirm'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для подключения войдите заново по письму.','403 Forbidden')
-            if not self.model_config_enabled or not self.ai_gateway_available(): return reply('Подключение недоступно.','503 Service Unavailable')
-            try:
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=1024),max_num_fields=2,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form={k:v[0] for k,v in form.items()}
-                csrf=form.get('csrf','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if not self.login.permit('cf-reader-credential:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                owner=self.login.digest('cf-owner:' + self.login.recipient)
-                import content_factory_model_config, content_factory_ai_controls
-                provisioner=content_factory_model_config.ReaderProvision(self.vault,self.ai_gateway)
-                if path.endswith('/prepare'):
-                    if set(form) != {'csrf'}: raise ValueError()
-                    proposal=provisioner.prepare(owner)
-                    page=content_factory_ai_controls.render_reader_confirmation(csrf,proposal)
-                else:
-                    if set(form) != {'csrf','proposal_id'} or not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']): raise ValueError()
-                    outcome=provisioner.confirm(owner,form['proposal_id'])
-                    if outcome not in ('accepted_unconfirmed','unknown'): outcome='unknown'
-                    page=content_factory_ai_controls.render_result(outcome,csrf,form['proposal_id'])
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте запрос подключения.','400 Bad Request')
-            except Exception: return reply('Подключение недоступно; проверьте состояние шлюза.','503 Service Unavailable')
-            return reply(document('Подключение чтения', '<main id="content">'+page+'</main>', content_factory=True))
-        if path in ('/settings/content-factory/ai/models/prepare','/settings/content-factory/ai/models/confirm'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения моделей войдите заново по письму.','403 Forbidden')
-            if not self.model_config_enabled or not self.ai_gateway_available(): return reply('Настройка моделей недоступна.','503 Service Unavailable')
-            try:
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=2048),max_num_fields=6,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form={k:v[0] for k,v in form.items()}
-                csrf=form.get('csrf','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if not self.login.permit('cf-model-settings:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                owner=self.login.digest('cf-owner:' + self.login.recipient)
-                models={'text':form.get('text_model'), 'image':form.get('image_model')}
-                if form.get('ack_estimate') != 'understood': raise ValueError()
-                import content_factory_model_config, content_factory_ai_controls
-                control=content_factory_model_config.Control(self.vault,self.ai_gateway.fence)
-                if path.endswith('/prepare'):
-                    if set(form) != {'csrf','text_model','image_model','ack_estimate'}: raise ValueError()
-                    proposal=control.prepare(owner,models,acknowledge_estimate=True)
-                    page=content_factory_ai_controls.render_model_confirmation(csrf,proposal['proposal_id'],proposal['changes'],revision=proposal['revision'])
-                else:
-                    if set(form) != {'csrf','proposal_id','revision','text_model','image_model','ack_estimate'}: raise ValueError()
-                    if not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',form['proposal_id']) or not re.fullmatch(r'0|[1-9][0-9]{0,15}',form['revision']): raise ValueError()
-                    outcome=control.confirm(owner,form['proposal_id'],int(form['revision']),models,acknowledge_estimate=True)
-                    page=('<h1>Конфигурация сохранена</h1><p>Сценарий n8n начнёт её читать только после отдельного подключения и проверки контроля расходов.</p>'
-                          if outcome == 'verified' else '<h1>Результат не подтверждён</h1><p>Повторное изменение заблокировано до выяснения состояния.</p>')
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте настройки моделей.','400 Bad Request')
-            except Exception: return reply('Изменение недоступно; проверьте состояние шлюза.','503 Service Unavailable')
-            return reply(document('Настройки моделей', '<main id="content">'+page+'</main>', content_factory=True))
-        if path in ('/settings/content-factory/ai/reconcile/inspect', '/settings/content-factory/ai/reconcile/confirm'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для сверки войдите заново по письму.','403 Forbidden')
-            if not self.write_token_setup or self.ai_gateway is None or not callable(self.ai_gateway_inspector): return reply('Сверка недоступна.','503 Service Unavailable')
-            try:
-                form=parse_qs(body('application/x-www-form-urlencoded',maximum=1024),max_num_fields=3,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form={k:v[0] for k,v in form.items()}
-                csrf=form.get('csrf','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                proposal=form.get('proposal_id','')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{20,128}',proposal): raise ValueError()
-                owner=self.login.digest('cf-owner:' + self.login.recipient)
-                if not self.login.permit('cf-reconcile:'+self.login.digest(sid),5,300): return reply('Слишком много попыток.','429 Too Many Requests')
-                import content_factory_ai_controls
-                if path.endswith('/inspect'):
-                    if set(form) != {'csrf','proposal_id'}: raise ValueError()
-                    self.ai_gateway.fence.halt()
-                    observation=self.ai_gateway.fence.inspect_unknown(proposal,owner,lambda: True,self.ai_gateway_inspector)
-                    page=content_factory_ai_controls.render_reconciliation(csrf,proposal,observation)
-                else:
-                    if set(form) != {'csrf','proposal_id','risk'} or form['risk'] != 'understood': raise ValueError()
-                    self.ai_gateway.fence.confirm_unknown(proposal,owner,lambda: True,self.ai_gateway_inspector,risk_confirmed=True)
-                    page='<h1>Сверка записана</h1><p>Неопределённый исход зафиксирован. Шлюз остаётся остановлен до выяснения результата.</p>'
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте запрос сверки.','400 Bad Request')
-            except Exception: return reply('Сверка недоступна или состояние изменилось. Шлюз остаётся остановлен.','503 Service Unavailable')
-            return reply(document('Сверка изменения', '<main id="content">'+page+'</main>', content_factory=True))
-        if path in ('/settings/content-factory/ai/credentials/prepare', '/settings/content-factory/ai/credentials/commit', '/settings/content-factory/ai/credentials/provision/prepare', '/settings/content-factory/ai/credentials/provision/commit'):
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения ключей ИИ войдите заново по письму.','403 Forbidden')
-            # Refuse before reading the body when the real gateway is unavailable.
-            if not self.ai_gateway_available(): return reply('Шлюз изменения ключей ИИ недоступен.','503 Service Unavailable')
-            try:
-                import content_factory_ai_controls
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=8192),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form = {k:v[0] for k,v in form.items()}
-                csrf = form.get('csrf', '')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                provider = form.get('provider')
-                if provider not in ('openai', 'gemini'): raise ValueError()
-                owner = self.login.digest('cf-owner:' + self.login.recipient)
-                provision = '/provision/' in path
-                if path.endswith('/prepare'):
-                    if set(form) != {'csrf','provider'}: raise ValueError()
-                    proposal = (self.ai_gateway.prepare_provision(owner, provider) if provision else self.ai_gateway.prepare_credential(owner, provider))
-                    page = content_factory_ai_controls.render_key_confirmation(csrf, proposal, provider, provision=provision)
-                    return reply(document('Подтверждение ключа', '<main id="content">' + page + '</main>', content_factory=True))
-                if set(form) != {'csrf','provider','proposal_id','api_key'}: raise ValueError()
-                if not re.fullmatch(r'[A-Za-z0-9_-]{20,128}', form['proposal_id']): raise ValueError()
-                if not re.fullmatch(r'[!-~]{16,2048}', form['api_key']): raise ValueError()
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте запрос изменения ключа ИИ.','400 Bad Request')
-            except Exception:
-                return reply('Не удалось подготовить изменение ключа ИИ.','503 Service Unavailable')
-            try:
-                outcome = (self.ai_gateway.commit_provision(owner, form['proposal_id'], provider, form['api_key']) if provision
-                           else self.ai_gateway.commit_credential(owner, form['proposal_id'], provider, form['api_key']))
-            except Exception:
-                # Any exception after dispatch could conceal a successful write.
-                outcome = 'unknown'
-            if outcome == 'cancelled': outcome = 'rejected_before_send'
-            if outcome not in ('verified','accepted_unconfirmed','rejected_before_send','unknown'): outcome = 'unknown'
-            page = content_factory_ai_controls.render_result(outcome, csrf, form['proposal_id'])
-            return reply(document('Результат изменения ключа', '<main id="content">' + page + '</main>', content_factory=True))
-        if path == '/settings/content-factory/catalog/enable':
-            return reply('Каталог моделей недоступен.','404 Not Found')
-        if path == '/settings/content-factory/catalog/key':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if not self.model_catalog_ready(): return reply('Каталог моделей недоступен.','503 Service Unavailable')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения ключа войдите заново по письму.','403 Forbidden')
-            try:
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=8192),max_num_fields=3,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf','provider','api_key'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                form = {k:v[0] for k,v in form.items()}
-                csrf = form['csrf']
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                import content_factory_model_catalog_control
-                content_factory_model_catalog_control.save_catalog_key(self.vault,form['provider'],form['api_key'])
-            except (ValueError,TypeError,UnicodeError): return reply('Проверьте ключ каталога.','400 Bad Request')
-            except Exception: return reply('Не удалось сохранить ключ каталога.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == CF_SCHEDULES_FORM:
-            import content_factory, content_factory_accounts as accounts, content_factory_schedule_ui as editor
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin or e.get('QUERY_STRING'): return reply('Forbidden','403 Forbidden')
-            try:
-                form = parse_qs(body('application/x-www-form-urlencoded', maximum=96*1024), max_num_fields=1105,
-                                keep_blank_values=True, strict_parsing=True)
-                token = form.get('csrf', [])
-                if len(token) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{32}', token[0]) or not hmac.compare_digest(token[0], session[1]):
-                    return reply('Forbidden','403 Forbidden')
-                products = 'editor_version' in form
-                revision, schedule_revision, rows = editor.schedule_fields(form, products=products)
-                if not self.login.permit('cf-profile-schedules-owner', 30, 300):
-                    return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
-                snapshot = content_factory.snapshot(self.vault)
-                if not self.profile_schedules_available(snapshot):
-                    return reply('Не удалось подтвердить версию конвейера. Обновите страницу.', '503 Service Unavailable')
-                if products != self.product_schedules_available(snapshot):
-                    return reply('Форма расписаний изменилась. Обновите страницу.', '409 Conflict')
-                if products:
-                    catalog = snapshot.get('products', {})
-                    if catalog.get('status') != 'available':
-                        return reply('Не удалось загрузить каталог товаров. Обновите страницу.', '503 Service Unavailable')
-                    accounts.save_product_schedules(self.vault, revision, schedule_revision, rows,
-                                                    {p['key'] for p in catalog['items']},
-                                                    rights_confirmed=form.get('rights_confirmed') == ['1'])
-                else:
-                    accounts.save_schedules(self.vault, revision, schedule_revision, rows)
-            except accounts.AccountConflict:
-                return reply('Аккаунты или расписания изменились. Обновите страницу перед сохранением.', '409 Conflict')
-            except (ValueError, TypeError, UnicodeError):
-                return reply('Проверьте время и дни публикации. При смене товара выберите доступную карточку и подтвердите права.', '400 Bad Request')
-            except Exception:
-                return reply('Не удалось сохранить расписания Instagram.', '503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory#schedules'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path in CF_ACCOUNT_FORMS:
-            import content_factory, content_factory_accounts as accounts
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin or e.get('QUERY_STRING'): return reply('Forbidden','403 Forbidden')
-            try:
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=1024),max_num_fields=3,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf','revision','account_id'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}', form['csrf'][0]) or not hmac.compare_digest(form['csrf'][0], session[1]):
-                    return reply('Forbidden','403 Forbidden')
-                if not re.fullmatch(r'0|[1-9][0-9]{0,15}', form['revision'][0]): raise ValueError()
-                if not self.login.permit('cf-account-owner', 30, 300):
-                    return reply('Слишком много изменений. Попробуйте позже.', '429 Too Many Requests')
-                snapshot = content_factory.snapshot(self.vault)
-                multi = self.profile_schedules_available(snapshot)
-                if (not self.accounts_edit_available(snapshot) or (not multi and accounts.schedules_configured(self.vault))
-                        or (not self.product_schedules_available(snapshot) and accounts.products_configured(self.vault))):
-                    return reply('Сейчас не удалось подтвердить подключение конвейера. Обновите страницу.', '503 Service Unavailable')
-                selector = accounts.select_manual if multi else accounts.select
-                action = {'add':accounts.add, 'select':selector, 'remove':accounts.remove}[CF_ACCOUNT_FORMS[path]]
-                action(self.vault, form['account_id'][0], int(form['revision'][0]))
-            except accounts.AccountConflict:
-                return reply('Список изменился. Обновите страницу и повторите действие.', '409 Conflict')
-            except (ValueError, TypeError, UnicodeError):
-                return reply('Проверьте ID и статус аккаунта. Перед удалением выключите его расписание и выберите другой профиль для ручного запуска.', '400 Bad Request')
-            except Exception:
-                return reply('Не удалось сохранить подключение Instagram.', '503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory#instagram'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/schedule':
-            import content_factory, content_factory_live_schedule, content_factory_accounts as accounts
-            snapshot = content_factory.snapshot(self.vault)
-            if self.profile_schedules_available(snapshot) or accounts.schedules_configured(self.vault):
-                return reply('Откройте актуальную форму расписаний аккаунтов.', '409 Conflict')
-            if not self.schedule_edit_available(snapshot):
-                return reply('Настройка расписания недоступна.','503 Service Unavailable')
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            try:
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=4096),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
-                if set(form) != {'csrf','revision','generation_time','publication_time'} or any(len(v) != 1 for v in form.values()): raise ValueError()
-                form = {k:v[0] for k,v in form.items()}
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',form['csrf']) or not hmac.compare_digest(form['csrf'],session[1]):
-                    return reply('Forbidden','403 Forbidden')
-                if not re.fullmatch(r'[1-9][0-9]{0,15}',form['revision']): raise ValueError()
-                content_factory_live_schedule.compare_and_save(self.vault, int(form['revision']), form['generation_time'], form['publication_time'])
-            except content_factory_live_schedule.UnreachableSchedule:
-                return reply('Публикация должна быть позже ближайшей проверки создания контента. Например, при создании в 10:01 укажите публикацию не раньше 10:06.','400 Bad Request')
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте расписание и обновите страницу перед повторной попыткой.','400 Bad Request')
-            except Exception:
-                return reply('Не удалось сохранить расписание.','503 Service Unavailable')
-            if not self.schedule_edit_available(content_factory.snapshot(self.vault)):
-                return reply('Расписание сохранено, но связь со сценарием не подтверждена. Проверьте настройки перед повторным изменением.','503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings/content-factory/models':
-            if method != 'POST': return reply('Method not allowed','405 Method Not Allowed')
-            if e.get('HTTP_ORIGIN') != self.login.origin: return reply('Forbidden','403 Forbidden')
-            if session[0]-43200 < now-300: return reply('Для изменения настроек ИИ войдите заново по письму.','403 Forbidden')
-            try:
-                import content_factory_ai
-                form = parse_qs(body('application/x-www-form-urlencoded',maximum=8192),max_num_fields=4,keep_blank_values=True,strict_parsing=True)
-                if any(len(v) != 1 for v in form.values()): raise ValueError()
-                form = {k:v[0] for k,v in form.items()}
-                csrf = form.get('csrf', '')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{32}',csrf) or not hmac.compare_digest(csrf,session[1]): return reply('Forbidden','403 Forbidden')
-                if set(form) == {'csrf','text_model','image_model','video_model'}:
-                    content_factory_ai.save_models(self.vault, form['text_model'], form['image_model'], form['video_model'])
-                else: raise ValueError()
-            except content_factory_ai.UnsupportedSelection as error:
-                messages = {'text':'Для текста выберите текстовую модель OpenAI.',
-                            'image':'Для изображений выберите модель GPT Image или Gemini с поддержкой редактирования.',
-                            'video':'Для видео выберите Gemini Omni или оставьте поле пустым.'}
-                return reply(messages[error.field], '400 Bad Request')
-            except (ValueError,TypeError,UnicodeError):
-                return reply('Проверьте настройки ИИ.', '400 Bad Request')
-            except (sqlite3.Error,OSError):
-                return reply('Не удалось сохранить настройки ИИ.', '503 Service Unavailable')
-            except Exception:
-                # Do not expose errors from encryption or storage, or the submitted values.
-                return reply('Не удалось сохранить настройки ИИ.', '503 Service Unavailable')
-            start('303 See Other',[('Location','/settings?tab=content-factory'),('Cache-Control','no-store'),('Content-Length','0')]);return [b'']
-        if path == '/settings' and 'tab=content-factory' in e.get('QUERY_STRING', ''):
-            if method != 'GET': return reply('Method not allowed','405 Method Not Allowed')
-            try:
-                parsed = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=4, keep_blank_values=True)
-                if (set(parsed) - {'tab','instagram_account'} or parsed.get('tab') != ['content-factory']
-                        or len(parsed.get('instagram_account', ['all'])) != 1):
-                    raise ValueError()
-                analytics_account = parsed.get('instagram_account', ['all'])[0]
-                if analytics_account != 'all' and not re.fullmatch(r'[1-9][0-9]{0,31}', analytics_account):
-                    raise ValueError()
-                import content_factory, content_factory_ui
-                snapshot = content_factory.snapshot(self.vault)
-                import content_factory_live_schedule, content_factory_accounts as accounts
-                try:
-                    snapshot['accounts_editable'] = self.accounts_edit_available(snapshot)
-                    snapshot['schedules_editable'] = self.profile_schedules_available(snapshot)
-                    if snapshot['schedules_editable'] or accounts.schedules_configured(self.vault):
-                        product_graph = self.product_schedules_available(snapshot)
-                        snapshot['show_product_schedules'] = product_graph or accounts.products_configured(self.vault)
-                        if snapshot['show_product_schedules']:
-                            snapshot['schedules_editable'] = product_graph
-                        snapshot['profile_schedules'] = accounts.schedule_state(self.vault, products=snapshot['show_product_schedules'])
-                        snapshot['instagram_accounts'] = snapshot['profile_schedules']
-                        snapshot['accounts_editable'] = snapshot['schedules_editable']
-                    else:
-                        snapshot['instagram_accounts'] = accounts.public_state(self.vault)
-                except Exception:
-                    snapshot['instagram_accounts'] = None
-                known_accounts = (snapshot['instagram_accounts'] or {}).get('accounts', [])
-                if analytics_account != 'all' and not any(a['instagram_account_id'] == analytics_account for a in known_accounts):
-                    raise ValueError()
-                snapshot['analytics_account'] = analytics_account
-                import content_factory_analytics
-                analytics = content_factory_analytics.snapshot(self.vault)
-                publications = analytics['publications']
-                snapshot['analytics'] = {
-                    'accounts':[{'id':a['instagram_account_id'], 'username':a['username']}
-                                for a in known_accounts if a['status'] == 'verified'],
-                    'publications_status':publications['status'],
-                    'publications':publications['items'], 'has_more':publications['has_more'],
-                    'insights':analytics['insights']}
-                snapshot['schedule_restore_blocked'] = content_factory_live_schedule.restore_blocked(self.vault)
-                schedule_ready = False
-                if self.schedule_runtime_available():
-                    snapshot['schedule'] = content_factory_live_schedule.read(self.vault)
-                    destination = (snapshot['instagram_accounts'] or {}).get('selected_account_id')
-                    if snapshot.get('profile_schedules'):
-                        claims = content_factory_live_schedule.claim_statuses_all(self.vault, datetime.now(timezone.utc))
-                        snapshot['budget_reconciliation'] = claims.get('budget_reconciliation')
-                    else:
-                        claims = (content_factory_live_schedule.claim_statuses(self.vault, destination, datetime.now(timezone.utc))
-                                  if destination else {'latest': None, 'unresolved': []})
-                    snapshot['schedule_claim'] = claims['latest']
-                    snapshot['schedule_unresolved'] = claims['unresolved']
-                    schedule_ready = self.schedule_edit_available(snapshot) and snapshot['schedule'] is not None
-                import content_factory_ai
-                snapshot.update(content_factory_ai.snapshot(self.vault))
-                catalog_ready = self.model_catalog_ready()
-                if catalog_ready:
-                    try:
-                        import content_factory_model_catalog_control
-                        snapshot['model_catalog'] = content_factory_model_catalog_control.snapshot(self.vault,self.model_catalog,schedule_path=self.model_catalog_schedule_path)
-                    except Exception:
-                        snapshot['model_catalog'] = {}
-                budget_ready = self.budget_gateway_available()
-                budget_settings = self.budget_gateway.settings() if budget_ready else None
-                write_setup = self.write_token_setup_available()
-                token_present = write_setup and 'n8n_content_factory_write' in self.vault.present()
-                budget_configured = self.budget_gateway is not None and (not self.budget_vault_feature or self.budget_gateway.enabled())
-                return reply(document('Контент-фабрика', content_factory_ui.render(snapshot, csrf=session[1], ai_gateway_ready=self.ai_gateway_available(), budget_gateway_ready=budget_ready, budget_settings=budget_settings, write_token_setup=write_setup, write_token_present=token_present, budget_gateway_configured=budget_configured, ai_gateway_configured=self.ai_gateway is not None, model_config_enabled=self.model_config_enabled, cutover_configured=self.ai_cutover is not None, budget_vault_feature=self.budget_vault_feature, budget_vault_enabled=budget_configured,catalog_ready=catalog_ready,schedule_ready=schedule_ready,catalog_setup_feature=self.catalog_setup_feature,catalog_setup_pending=self.catalog_setup_pending() if not catalog_ready else False), content_factory=True))
-            except (ValueError, TypeError, UnicodeError):
+                tab = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=20, keep_blank_values=True).get('tab')
+            except ValueError:
                 return reply('Проверьте параметры запроса.', '400 Bad Request')
-            except (sqlite3.Error, OSError):
-                return reply('Данные контент-фабрики временно недоступны.', '503 Service Unavailable')
-            except Exception:
-                return reply('Данные контент-фабрики временно недоступны.', '503 Service Unavailable')
-        if path == '/settings' and 'tab=waf' in e.get('QUERY_STRING', ''):
+            if tab and tab not in (['calculator'], ['waf']):
+                return reply('Раздел не найден.', '404 Not Found')
+        if path == '/settings' and tab == ['waf']:
             import waf_dashboard
             try:
                 query = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=2, keep_blank_values=True)
@@ -2119,7 +1334,7 @@ class Portal:
             except (ValueError, OSError, json.JSONDecodeError):
                 summary = None
             return reply(document('Безопасность и WAF', waf_dashboard.render(summary), waf=True))
-        if path == '/settings' and 'tab=calculator' in e.get('QUERY_STRING', ''):
+        if path == '/settings' and tab == ['calculator']:
             import calculator_ui
             try:
                 parsed = parse_qs(e.get('QUERY_STRING', ''), max_num_fields=20)
@@ -2375,49 +1590,8 @@ def create_portal():
     login=LoginApp(os.environ['DATABASE_PATH'],secret_file('SESSION_SECRET_FILE'),os.environ.get('BASE_URL','https://3dprinta.shop'),mailer=file_smtp_mailer,totp_key=seed)
     vault=Vault(os.environ['VAULT_PATH'],secret_file('VAULT_KEY_FILE',True))
     mcp_hash=secret_file('MCP_READ_TOKEN_HASH_FILE') if 'MCP_READ_TOKEN_HASH_FILE' in os.environ else None
-    import content_factory_gateway_config
-    control, inspector, write_token_setup = content_factory_gateway_config.configure(os.environ, vault, secret_file)
-    import content_factory_budget_config
-    budget_control = content_factory_budget_config.configure_budget(os.environ, vault, secret_file, control)
-    import content_factory_budget_vault
-    budget_vault_feature = (content_factory_budget_vault.FEATURE_AVAILABLE is True and control is None and budget_control is None)
-    write_token_setup = write_token_setup or budget_control is not None
-    model_config_flag = os.environ.get('CF_MODEL_CONFIG_ENABLED','0')
-    if model_config_flag not in ('0','1'): raise ValueError('Invalid model configuration flag')
-    if model_config_flag == '1' and (os.environ.get('CF_MODEL_CONFIG_STAGING_VERIFIED') != '1' or control is None
-                                     or control.model_reader_id is None):
-        raise ValueError('Model configuration staging and gateway required')
-    cutover_flag=os.environ.get('CF_CUTOVER_ENABLED','0')
-    if cutover_flag not in ('0','1'): raise ValueError('Invalid cutover flag')
-    cutover=None
-    cutover_jobs=None
-    if cutover_flag == '1':
-        if (model_config_flag != '1' or control is None or os.environ.get('CF_CUTOVER_STAGING_VERIFIED') != '1'
-                or os.environ.get('CF_CUTOVER_JOB_STAGING_VERIFIED') != '1'):
-            raise ValueError('Verified model configuration cutover required')
-        from content_factory_cutover import Cutover, BoundedWire
-        from content_factory_cutover_jobs import Store
-        from content_factory_gateway_wiring import bounded_cutover_preflight
-        ids={**control.ids,'reader':control.model_reader_id}
-        cutover=Cutover(control.fence,BoundedWire(control.token_reader),ids,
-                        lambda stage, targets: bounded_cutover_preflight(control.token_reader(),stage,targets))
-        cutover_jobs=Store(control.fence.path,control.fence.key)
-    model_catalog = None
-    catalog_atomic = None
-    try:
-        import content_factory_catalog_adapter
-        configured_catalog = content_factory_catalog_adapter.configure(vault)
-        if configured_catalog is not None:
-            catalog_atomic, model_catalog = configured_catalog
-    except Exception:
-        # Optional catalogue must never prevent the portal from starting.
-        model_catalog = None
-        catalog_atomic = None
     return Portal(login,vault,secret_file('READ_TOKEN_HASH_FILE'),mcp_read_token_hash=mcp_hash,
-                  finance_gate_dir=os.environ.get('OZON_FINANCE_GATE_DIR'), ai_gateway=control,
-                  ai_gateway_inspector=inspector, budget_gateway=budget_control, write_token_setup=write_token_setup,
-                  model_config_enabled=model_config_flag == '1', ai_cutover=cutover, ai_cutover_jobs=cutover_jobs,
-                  budget_vault_feature=budget_vault_feature,model_catalog=model_catalog,catalog_atomic=catalog_atomic)
+                  finance_gate_dir=os.environ.get('OZON_FINANCE_GATE_DIR'))
 
 if _worker_cli:
     if sys.argv[2:]:

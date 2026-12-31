@@ -27,7 +27,9 @@ OZON_FAIR_SCAN = (b'    # Continue acceptance orders with adaptive account pacin
     b'    # Shared act cooldown, queue priorities and paginated finance.\n'
     b"    'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307',\n"
     b'    # One inbox row per Ozon article and retirement of the secondary seller catalog.\n'
-    b"    '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627',\n")
+    b"    '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627',\n"
+    b'    # Retire the content workspace, scheduler and associated API.\n'
+    b"    'fe476d2c25919b4f5550048e3866509045d9430ba93b779dc95ed8bda1f80f64',\n")
 OZON_ADDITION = (b'    # Ozon numbered realization reports, marking and catalog updates.\n'
                  + ("    '" + OZON_INVENTORY + "',\n").encode('ascii'))
 ANALYTICS_CONTROLLER_SHA = '2a036cabac15362c5fe2a3593e141d2d02301a647a550be6834e43342c4fc937'

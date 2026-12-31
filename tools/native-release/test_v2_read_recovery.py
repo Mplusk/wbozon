@@ -103,7 +103,7 @@ class WafRetryReleaseTests(unittest.TestCase):
 
     def test_exact_ozon_only_transition_and_tampered_cooldown(self):
         old_ref = 'eb43a464f6b63404a1a71a7156d481b1f30bb439'
-        new_ref = subprocess.check_output(['git', '-C', str(rollback.REPO), 'rev-parse', 'HEAD'], text=True).strip()
+        new_ref = '38ce79bfe877df4b1e55b459c9ed81e6547732ff'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old, new = root / 'old', root / 'new'

@@ -14,14 +14,6 @@ COPY seller_views.py seller_ozon_views.py seller_workbooks.py seller_insights.py
 COPY ozon_account_quota.py ozon_act_finance.py ozon_act_jobs.py ozon_act_policy.py ozon_act_runtime.py ozon_acts_scheduler.py ./
 COPY market_archive.py market_composites.py market_diagnostics.py market_health.py market_history.py posting_discovery.py ./
 COPY calculator_ui.py cost_catalog.py cost_integration.py cost_sync.py waf_dashboard.py retry_policy.py ./
-COPY content_factory.py content_factory_ui.py content_factory_ai.py content_factory_ai_controls.py content_factory_budget_ui.py content_factory_gateway_token.py content_factory_gateway_wiring.py content_factory_gateway_config.py content_factory_control.py content_factory_fence.py content_factory_n8n_write.py ./
-COPY content_factory_analytics.py content_factory_analytics_ui.py ./
-COPY content_factory_budget_config.py content_factory_n8n_budget.py content_factory_model_config.py content_factory_cutover.py content_factory_cutover_jobs.py content_factory_cutover_ui.py content_factory_workflow_plan.py ./
-COPY content_factory_budget_vault.py content_factory_budget_vault_ui.py ./
-COPY content_factory_model_catalog.py content_factory_model_catalog_control.py ./
-COPY content_factory_catalog_adapter.py content_factory_catalog_atomic.py content_factory_catalog_endpoint.py content_factory_catalog_fetch.py content_factory_catalog_helper.py content_factory_catalog_invocation.py content_factory_catalog_run.py ./
-COPY content_factory_live_schedule.py content_factory_schedule_cli.py content_factory_schedule_pipe_cli.py content_factory_schedule_ui.py ./
-COPY content_factory_accounts.py content_factory_accounts_ui.py ./
 COPY yandex_backup_admin.py yandex_restore_admin.py ./
 USER 10001:10001
 EXPOSE 8000

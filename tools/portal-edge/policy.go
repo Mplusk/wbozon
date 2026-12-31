@@ -48,9 +48,6 @@ func profile(r *http.Request) string {
 	if strings.HasPrefix(p, "/settings/") {
 		return "save"
 	}
-	if strings.HasPrefix(p, "/api/content-factory/") {
-		return "api"
-	}
 	return ""
 }
 

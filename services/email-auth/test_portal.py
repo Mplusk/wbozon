@@ -30,6 +30,24 @@ class Tests(unittest.TestCase):
         result['body']=b''.join(self.app(e,start)).decode();return result
     def save(self,**kw):return self.request(method='POST',data={'provider':'ozon','csrf':self.csrf,'client_id':'123', 'api_key':'test-secret-value'},**kw)
     def test_anonymous_settings(self): self.assertTrue(self.request(cookie=False)['status'].startswith('401'))
+    def test_retired_workspace_is_unavailable_even_to_signed_in_clients(self):
+        page = self.request()['body']
+        self.assertIn('tab=calculator', page)
+        self.assertIn('tab=waf', page)
+        self.assertNotIn('content-factory', page)
+        self.assertNotIn('Контент-фабрика', page)
+        for method in ('GET','POST'):
+            for path in ('/api/content-factory/schedule', '/api/content-factory/selected-models',
+                         '/internal/content-factory/catalog/refresh', '/settings/content-factory/connect',
+                         '/settings/content-factory/budget/confirm', '/settings/content-factory/accounts/add'):
+                result = self.request(path, method, data={'csrf': self.csrf}, auth=self.token)
+                self.assertEqual(result['status'], '404 Not Found', (path, method))
+            for query in ('tab=content-factory','tab=content%2Dfactory'):
+                result = self.request('/settings', method, headers={'QUERY_STRING':query})
+                self.assertEqual(result['status'], '404 Not Found')
+        self.assertFalse(self.calls)
+        self.assertFalse(self.vault.present())
+
     def test_save_encrypted_and_never_echo(self):
         self.assertTrue(self.save()['status'].startswith('200'))
         self.assertEqual(self.vault.read('ozon')['api_key'],'test-secret-value')

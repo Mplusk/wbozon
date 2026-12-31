@@ -121,6 +121,8 @@ MARKET_REPORT_SUCCESSORS = (
     'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307',
     # One inbox row per Ozon article and retirement of the secondary seller catalog.
     '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627',
+    # Retire the content workspace, scheduler and associated API.
+    'fe476d2c25919b4f5550048e3866509045d9430ba93b779dc95ed8bda1f80f64',
 )
 
 

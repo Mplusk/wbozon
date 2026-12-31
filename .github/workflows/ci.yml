@@ -103,8 +103,6 @@ jobs:
           done
       - name: Run offline tests
         run: python3 -m unittest -v
-      - name: Check content factory models, products, formats and Instagram account routing
-        run: node --test tools/content-factory/*.test.cjs
 
   email-auth:
     name: Email auth tests and isolated smoke
@@ -299,7 +297,7 @@ jobs:
           set -euo pipefail
           previous="$RUNNER_TEMP/ozon-quota-fast-previous"
           mkdir -p "$previous"
-          git -c core.autocrlf=false archive eb43a464f6b63404a1a71a7156d481b1f30bb439:services/email-auth | tar -x -C "$previous"
+          git -c core.autocrlf=false archive 38ce79bfe877df4b1e55b459c9ed81e6547732ff:services/email-auth | tar -x -C "$previous"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_ozon_quota_pair.py \
             --python "$RUNNER_TEMP/native-candidate-venv/bin/python" --previous "$previous" \
             --candidate "$RUNNER_TEMP/native-candidate/service"
@@ -575,6 +573,9 @@ jobs:
           ozon_pages="$RUNNER_TEMP/ozon-pages/service"
           mkdir -p "$ozon_pages"
           git -c core.autocrlf=false archive eb43a464f6b63404a1a71a7156d481b1f30bb439:services/email-auth | tar -x -C "$ozon_pages"
+          ozon_only="$RUNNER_TEMP/ozon-only/service"
+          mkdir -p "$ozon_only"
+          git -c core.autocrlf=false archive 38ce79bfe877df4b1e55b459c9ed81e6547732ff:services/email-auth | tar -x -C "$ozon_only"
           packaged="$RUNNER_TEMP/native-candidate/service"
           python3 -B -I tools/native-release/check_v2_rollback.py --current-service "$previous" \
             --candidate-service "$deployed" --candidate-commit b151124d70320946c17d22b08b1daa63964018de \
@@ -636,9 +637,12 @@ jobs:
             --successor 9ae33b76aa5ed939ce08c784c82b8e7e8d7ca81f "$ozon_quota_active" \
             --successor 3fa3ee48d87f1d289478237837560cc88755f7c0 "$ozon_fair_scan" \
             --successor eb43a464f6b63404a1a71a7156d481b1f30bb439 "$ozon_pages" \
+            --successor 38ce79bfe877df4b1e55b459c9ed81e6547732ff "$ozon_only" \
             --successor "$GITHUB_SHA" "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
-          "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_factory_gateway_rollback.py \
-            --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$packaged" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
+          # Rehearse historical gateway transitions against the final release that included it.
+          git show 38ce79bfe877df4b1e55b459c9ed81e6547732ff:tools/native-release/check_factory_gateway_rollback.py > "$RUNNER_TEMP/check_legacy_gateway.py"
+          "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I "$RUNNER_TEMP/check_legacy_gateway.py" \
+            --previous "$content_factory_deployed" --model-predecessor "$factory_selection" --accounts-predecessor "$factory_schedule" --profile-predecessor "$factory_accounts" --product-predecessor "$factory_profiles" --candidate "$ozon_only" --python "$RUNNER_TEMP/native-candidate-venv/bin/python"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$active" "$scoped"
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_avito_rollback.py "$scoped" "$packaged" --catalog
           "$RUNNER_TEMP/native-candidate-venv/bin/python" -B -I tools/native-release/check_ozon_quota_rollback.py \
@@ -803,7 +807,9 @@ jobs:
           check_pair "$ozon_quota_active" "$ozon_fair_scan"
           ozon_pages="$RUNNER_TEMP/ozon-pages/service"
           check_pair "$ozon_fair_scan" "$ozon_pages"
-          check_pair "$ozon_pages" "$packaged"
+          ozon_only="$RUNNER_TEMP/ozon-only/service"
+          check_pair "$ozon_pages" "$ozon_only"
+          check_pair "$ozon_only" "$packaged"
           check_pair "$packaged" "$packaged"
       - name: Package candidate with source provenance and hashes
         shell: bash

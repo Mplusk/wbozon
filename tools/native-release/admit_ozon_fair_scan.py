@@ -1,4 +1,4 @@
-"""Admit only the reviewed Ozon catalog and calculator inbox release."""
+"""Admit the reviewed portal deployment without the content workspace."""
 import hashlib
 import os
 import re
@@ -7,12 +7,12 @@ import stat
 import sys
 import types
 
-PREVIOUS = 'c8b27edf6271a451db69eb8d3a0a558592f1feb8dd849fdff8f61d4a534a0307'
-APPROVED = '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627'
-CONTROLLER_SHA = '4d13b435f7efc7f87d05e6581c66dcab52b87c86e74ea6b16beed5a1989523f3'
+PREVIOUS = '6e95bce0b062fbf92183d3a43dd5f97718536e9e46a367b61b3eded5586a1627'
+APPROVED = 'fe476d2c25919b4f5550048e3866509045d9430ba93b779dc95ed8bda1f80f64'
+CONTROLLER_SHA = '6df7c6e19a686be18fb27f4d5c35cd69a1e50f13b1c3bcd0306f6feb9ba9b112'
 ARTIFACT_SHA = '9ff5960bfb3ce387888a3887805117ebb850b4e48adb68d31f1408adad63ecfc'
 BUNDLE = Path('/var/lib/3dprinta-catalog-upgrade-v1')
-STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v10')
+STAGE = Path('/var/lib/3dprinta-ozon-fair-scan-v11')
 GUARDS = {
     'controller_upgrade.py': '4489a89ee0eea062200dd0f78c108b82567c41b08df89127cecf8cc2d1da3ecc',
     'release_gate.py': '2e87e55f21cbd9c0562917727c40237f97e1a74379598a012368162d53832ee5',
@@ -26,7 +26,7 @@ def digest(data):
 
 def candidate(current):
     previous = ("    '" + PREVIOUS + "',\n").encode('ascii')
-    new_prefix = b"    # One inbox row per Ozon article and retirement of the secondary seller catalog.\n"
+    new_prefix = b"    # Retire the content workspace, scheduler and associated API.\n"
     anchor = previous + b")\n"
     successor = previous + new_prefix + ("    '" + APPROVED + "',\n)\n").encode('ascii')
     base = current.replace(successor, anchor, 1) if current.count(successor) == 1 else current
@@ -98,7 +98,7 @@ def main():
             guards._sync(guards.INSTALLED)
             if guards.read(controller, 0, {0o644}) != new:
                 raise ValueError('Controller readback differs')
-        print('Verified Ozon catalog controller', sys.argv[1], digest(new))
+        print('Verified portal controller', sys.argv[1], digest(new))
     finally:
         os.close(fd)
 
