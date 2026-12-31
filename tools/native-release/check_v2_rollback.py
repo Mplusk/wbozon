@@ -835,6 +835,13 @@ def category_child():
 
 
 def check_category_wire(python, old, new, root):
+    if not (new / 'wb_mcp.py').is_file():
+        # A retired category must not reappear through a generic API key.
+        rows = [json.loads(line) for line in (new / 'market_routes.jsonl').read_text(encoding='utf8').splitlines()]
+        if not rows or any(row['market'] != 'ozon' or row['operation_id'].startswith('wb_') for row in rows):
+            raise AssertionError('unexpected retired route in seller catalog')
+        print('PASS only Ozon routes in the seller catalog', flush=True)
+        return
     for reply in ('known429', 'unknown429'):
         data = root / ('category-' + reply)
         data.mkdir(mode=0o700)
@@ -954,8 +961,7 @@ def check_pairs(python, pairs, root):
         check_state(python, source, target, pair_root, previous_is_v2=previous_is_v2)
         check_finance(python, source, target, pair_root)
         check_cooldowns(python, source, target, pair_root)
-        if (target / 'wb_mcp.py').is_file():
-            check_category_wire(python, source, target, pair_root)
+        check_category_wire(python, source, target, pair_root)
         print('PASS complete offline recovery pair', label, flush=True)
 
     # Each pair uses its own directory and subprocesses; source releases remain read-only.
