@@ -57,7 +57,14 @@ def check(binary, root):
     site = portal.Portal(login,vault,hashlib.sha256(bridge.encode()).hexdigest(),gateway=no_provider)
     calculator=cost_catalog.Store(cost_catalog.database_path(vault.path))
     test_cost_calculator.seed(calculator)
-    sample=dict(article="3000030",marketplace="ozon",date="2026-09-15")
+    import cost_sync
+    cards = {}
+    for sku in ("42", "43"):
+        cost_sync._merge_variant(cards, cost_sync._record("ozon", dict(
+            offer_id="300304", name="Крючки", sku_candidates=[sku])))
+    with calculator.connect() as conn:
+        cost_sync.publish(calculator, conn, "ozon", cards)
+    sample=dict(article="5215904379",marketplace="ozon",date="2026-09-15")
     expected=calculator.at("300030",sample["date"])["calculation"]["amount"]
     with make_server('127.0.0.1',0,site,handler_class=Quiet) as server:
         with socket.socket() as sock:
@@ -134,6 +141,9 @@ def check(binary, root):
             _,export=request('/settings?tab=calculator&view=export',200,cookie=session)
             if b'300030' not in catalog or b'300030' not in export:
                 raise AssertionError('missing calculator sample')
+            _,inbox=request('/settings?tab=calculator&view=inbox',200,cookie=session)
+            if inbox.count(b'name="id"') != 1 or b'300304' not in inbox or 'Габариты'.encode() in inbox:
+                raise AssertionError('expected one inbox choice for both product variants')
             with patch.object(waf_dashboard, 'read_summary', return_value={
                     'version':1,'traffic':{'total':2},'decisions':{'geo':1},
                     'countries':{'CN':1},'geo':{'status':'available','release':'2026-12'},
